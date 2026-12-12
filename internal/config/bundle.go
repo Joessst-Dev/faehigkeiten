@@ -61,12 +61,15 @@ type Bundle struct {
 	// Source and Ref link the bundle to a bundle repository: its skills are
 	// read from the bundle file (see BundleFileNames) of the branch or tag
 	// Ref of Source whenever the bundle is loaded, and Skills is empty.
-	Source string        `yaml:"source,omitempty"`
-	Ref    string        `yaml:"ref,omitempty"`
-	Skills []BundleSkill `yaml:"skills,omitempty"`
+	Source string `yaml:"source,omitempty"`
+	Ref    string `yaml:"ref,omitempty"`
+	// RepoBundle names the bundle of the bundle file that a linked bundle
+	// uses, when the file lists several (see BundleFile.Multi).
+	RepoBundle string        `yaml:"bundle,omitempty"`
+	Skills     []BundleSkill `yaml:"skills,omitempty"`
 }
 
-// BundleFileNames are the names of the file that defines the bundle of a
+// BundleFileNames are the names of the file that defines the bundles of a
 // bundle repository, in its root directory.
 var BundleFileNames = []string{".bundle.yaml", ".bundle.yml", ".bundle.json"}
 
@@ -104,8 +107,14 @@ var (
 
 // checkLinked rejects a linked bundle that also lists skills.
 func checkLinked(b Bundle) error {
-	if b.Linked() && len(b.Skills) > 0 {
+	switch {
+	case b.Linked() && len(b.Skills) > 0:
 		return fmt.Errorf("bundle %s has a source and skills: the skills of a linked bundle come from its bundle file", b.Name)
+	case b.RepoBundle == "":
+	case !b.Linked():
+		return fmt.Errorf("bundle %s names a bundle of a bundle file but has no source", b.Name)
+	default:
+		return ValidateBundleName(b.RepoBundle)
 	}
 	return nil
 }
@@ -343,21 +352,82 @@ func ParseBundle(data []byte) (Bundle, error) {
 	return b, nil
 }
 
+// BundleFile is the content of the bundle file of a bundle repository.
+type BundleFile struct {
+	// Bundles are the bundles the file defines, in its order.
+	Bundles []Bundle
+	// Multi records that the file has a list of bundles rather than the
+	// skills of a single one, so a bundle linked to it names the one it uses.
+	Multi bool
+}
+
+// Find returns the bundle of f named name, ignoring case.
+func (f BundleFile) Find(name string) (Bundle, bool) {
+	i := slices.IndexFunc(f.Bundles, func(b Bundle) bool { return strings.EqualFold(b.Name, name) })
+	if i < 0 {
+		return Bundle{}, false
+	}
+	return f.Bundles[i], true
+}
+
+// Names returns the names of the bundles of f.
+func (f BundleFile) Names() []string {
+	names := make([]string, len(f.Bundles))
+	for i, b := range f.Bundles {
+		names[i] = b.Name
+	}
+	return names
+}
+
 // ParseBundleFile decodes and checks the bundle file of a bundle repository
-// (see BundleFileNames; JSON is read as YAML). Its name is optional and
-// defaults to fallbackName. Skills without a url are skills of the bundle
-// repository itself and come from the same checkout, so they have no ref;
-// the caller resolves them and the other urls.
-func ParseBundleFile(data []byte, fallbackName string) (Bundle, error) {
-	var b Bundle
-	if err := yaml.Unmarshal(data, &b); err != nil {
-		return Bundle{}, err
+// (see BundleFileNames; JSON is read as YAML). It defines one bundle, with
+// the fields of an exported one, or several in a list under "bundles". The
+// name of a single bundle is optional and defaults to fallbackName. Skills
+// without a url are skills of the bundle repository itself and come from the
+// same checkout, so they have no ref; the caller resolves them and the other
+// urls.
+func ParseBundleFile(data []byte, fallbackName string) (BundleFile, error) {
+	var f struct {
+		Bundle  `yaml:",inline"`
+		Bundles []Bundle `yaml:"bundles"`
 	}
-	if b.Linked() || b.Ref != "" {
-		return Bundle{}, errors.New("a bundle file cannot have a source or ref of its own: list its skills")
+	if err := yaml.Unmarshal(data, &f); err != nil {
+		return BundleFile{}, err
 	}
-	if b.Name == "" {
-		b.Name = fallbackName
+	if f.Bundles == nil {
+		if f.Name == "" {
+			f.Name = fallbackName
+		}
+		b, err := checkFileBundle(f.Bundle)
+		if err != nil {
+			return BundleFile{}, err
+		}
+		return BundleFile{Bundles: []Bundle{b}}, nil
+	}
+	if f.Name != "" || f.Description != "" || f.Skills != nil {
+		return BundleFile{}, errors.New("a bundle file lists either the skills of one bundle or several bundles, not both")
+	}
+	out := BundleFile{Multi: true}
+	for i, b := range f.Bundles {
+		if b.Name == "" {
+			return BundleFile{}, fmt.Errorf("bundle %d has no name", i+1)
+		}
+		checked, err := checkFileBundle(b)
+		if err != nil {
+			return BundleFile{}, fmt.Errorf("bundle %s: %w", b.Name, err)
+		}
+		if _, dup := out.Find(b.Name); dup {
+			return BundleFile{}, fmt.Errorf("bundle %s is defined twice", b.Name)
+		}
+		out.Bundles = append(out.Bundles, checked)
+	}
+	return out, nil
+}
+
+// checkFileBundle checks a bundle of a bundle file.
+func checkFileBundle(b Bundle) (Bundle, error) {
+	if b.Linked() || b.Ref != "" || b.RepoBundle != "" {
+		return Bundle{}, errors.New("a bundle file cannot link to a source of its own: list the skills of its bundles")
 	}
 	if err := ValidateBundleName(b.Name); err != nil {
 		return Bundle{}, err

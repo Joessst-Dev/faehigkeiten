@@ -1100,6 +1100,44 @@ var _ = Describe("TUI", func() {
 			Expect(picker.View()).NotTo(ContainSubstring("team"))
 		})
 
+		It("picks the bundles to link from a repository that defines several", func() {
+			bundleDir := filepath.Join(filepath.Dir(origin), "bundles")
+			_, err := testutil.InitRepo(bundleDir, map[string]string{
+				".bundle.yaml": "bundles:\n" +
+					"  - {name: go, skills: [{name: ours, path: skills/ours}]}\n" +
+					"  - {name: web, skills: [{name: ours, path: skills/ours}]}\n" +
+					"  - {name: docs, skills: []}\n",
+				"skills/ours/SKILL.md": testutil.SkillMD("ours", "Our skill", "1.0.0"),
+			})
+			Expect(err).NotTo(HaveOccurred())
+			Expect(a.Config.CreateBundle(config.Bundle{Name: "docs"})).To(Succeed())
+			Expect(a.Config.Save()).To(Succeed())
+
+			d.keys("down", "down")
+			openBundles()
+			d.keys("i")
+			d.m.top().(*bundleFileScreen).form.inputs[0].SetValue(bundleDir + "#web")
+			d.keys("enter")
+			Expect(d.view()).To(ContainSubstring("imported web from bundles#web (1 skill)"))
+			Expect(saved("web")).To(Equal(config.Bundle{Name: "web", Source: bundleDir, RepoBundle: "web"}))
+
+			d.keys("i")
+			d.m.top().(*bundleFileScreen).form.inputs[0].SetValue(bundleDir)
+			d.keys("enter")
+			v := d.view()
+			Expect(v).To(ContainSubstring("bundles defines 3 bundles. Which should be linked?"))
+			Expect(v).To(MatchRegexp(`docs.*name taken`))
+			d.keys("space", "down", "space", "enter") // go and web
+			Expect(d.view()).To(ContainSubstring("bundle already exists: web"))
+			d.keys("space", "enter") // go only
+			Expect(d.view()).To(ContainSubstring("imported go from bundles#go (1 skill)"))
+			Expect(saved("go").RepoBundle).To(Equal("go"))
+
+			By("installing a bundle of the repository")
+			d.keys("/", "go", "enter", "enter")
+			Expect(d.view()).To(ContainSubstring("1 skill from bundles#go"))
+		})
+
 		It("saves the installed skills as a bundle and adds single ones", func() {
 			addRepo()
 			d.keys("a", "enter", "enter", "enter", "enter", "enter", "enter", "enter") // install alpha and beta

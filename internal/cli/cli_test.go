@@ -1150,6 +1150,67 @@ var _ = Describe("CLI", func() {
 				Expect(errOut).To(ContainSubstring("is not a bundle repository"))
 			})
 
+			Describe("with several bundles", func() {
+				BeforeEach(func() {
+					Expect(testutil.Commit(bundleRepo, bundleDir, map[string]string{
+						".bundle.yaml": "bundles:\n" +
+							"  - name: go\n    description: Go services\n    skills:\n      - {name: ours, path: skills/ours}\n" +
+							"  - name: web\n    skills:\n      - {name: alpha, url: " + origin + ", path: skills/alpha}\n      - {name: beta, url: " + origin + ", path: skills/beta}\n",
+					}, "several")).To(Succeed())
+				})
+
+				It("imports all of them or the one named", func() {
+					code, _, errOut := run("bundle", "import", bundleURL, "--name", "x")
+					Expect(code).To(Equal(1))
+					Expect(errOut).To(ContainSubstring("--name needs a single bundle, and"))
+					Expect(errOut).To(ContainSubstring("name one as " + bundleURL + "#<bundle>"))
+
+					code, out, errOut := run("bundle", "import", bundleURL)
+					Expect(code).To(Equal(0), errOut)
+					from := source.DisplayName(bundleURL)
+					Expect(out).To(Equal("imported bundle go from " + from + "#go (1 skills)\nimported bundle web from " + from + "#web (2 skills)\n"))
+					Expect(bundle("go")).To(Equal(config.Bundle{Name: "go", Source: bundleURL, RepoBundle: "go"}))
+					_, out, _ = run("bundle", "list")
+					Expect(out).To(MatchRegexp(`web\s+-\s+` + regexp.QuoteMeta(from+"#web")))
+
+					code, out, errOut = run("bundle", "import", bundleURL+"#web", "--name", "frontend")
+					Expect(code).To(Equal(0), errOut)
+					Expect(out).To(Equal("imported bundle frontend from " + from + "#web (2 skills)\n"))
+					code, _, errOut = run("bundle", "import", bundleURL+"#rust")
+					Expect(code).To(Equal(1))
+					Expect(errOut).To(ContainSubstring("defines no bundle rust (it has go, web)"))
+
+					code, out, errOut = run("bundle", "install", "frontend", "-p", project, "-a", "claude-code")
+					Expect(code).To(Equal(0), errOut)
+					Expect(out).To(ContainSubstring("installed alpha"))
+					Expect(out).To(ContainSubstring("installed beta"))
+					alpha, _ := lockfile().Get("alpha")
+					Expect(alpha.Bundles).To(Equal([]string{"frontend"}))
+				})
+
+				It("shows and installs them without importing", func() {
+					code, out, errOut := run("bundle", "show", bundleDir)
+					Expect(code).To(Equal(0), errOut)
+					Expect(out).To(HavePrefix("bundle repository team-bundle defines 2 bundles; show one with " + bundleDir + "#<bundle>\n"))
+					Expect(out).To(MatchRegexp(`go\s+1\s+Go services`))
+					Expect(out).To(MatchRegexp(`web\s+2\s`))
+
+					code, out, errOut = run("bundle", "show", bundleDir+"#web")
+					Expect(code).To(Equal(0), errOut)
+					Expect(out).To(HavePrefix("bundle web from team-bundle#web\n"))
+					Expect(out).To(ContainSubstring("skills/beta"))
+
+					code, _, errOut = run("bundle", "install", bundleDir, "-p", project)
+					Expect(code).To(Equal(1))
+					Expect(errOut).To(ContainSubstring("defines several bundles (go, web)"))
+					code, out, errOut = run("bundle", "install", bundleDir+"#go", "-p", project, "-a", "claude-code")
+					Expect(code).To(Equal(0), errOut)
+					Expect(out).To(Equal("installed ours (version 1.0.0) for claude-code\n"))
+					ours, _ := lockfile().Get("ours")
+					Expect(ours.Bundles).To(Equal([]string{"go"}))
+				})
+			})
+
 			It("imports under another name and refuses to replace bundles", func() {
 				succeed("bundle", "create", "team")
 				code, _, errOut := run("bundle", "import", bundleDir)

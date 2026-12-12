@@ -64,21 +64,12 @@ func addToBundle(e *env, name string, skills []config.BundleSkill) (string, erro
 func bundleDesc(b config.Bundle) string {
 	desc := plural(len(b.Skills), "skill", "skills")
 	if b.Linked() {
-		desc = "from " + linkedFrom(b)
+		desc = "from " + app.LinkedFrom(b)
 	}
 	if b.Description != "" {
 		desc += " • " + b.Description
 	}
 	return desc
-}
-
-// linkedFrom describes the bundle repository of the linked bundle b.
-func linkedFrom(b config.Bundle) string {
-	s := source.DisplayName(b.Source)
-	if b.Ref != "" {
-		s += "@" + b.Ref
-	}
-	return s
 }
 
 // bundleBadge describes which version of s a bundle installs.
@@ -397,11 +388,12 @@ type bundleFileScreen struct {
 	onDone  func(msg string)
 }
 
-// bundleRepoMsg reports a bundle repository read for import.
+// bundleRepoMsg reports a bundle repository read for import, and the bundle
+// of it that was named, if any.
 type bundleRepoMsg struct {
-	bundle config.Bundle
-	skills []config.BundleSkill
-	err    error
+	repo *app.BundleRepo
+	pick string
+	err  error
 }
 
 // newBundleFileScreen exports the bundle named bundle to a file, or with an
@@ -454,16 +446,24 @@ func (s *bundleFileScreen) Update(msg tea.Msg) tea.Cmd {
 		if s.left {
 			return nil
 		}
-		err := msg.err
-		if err == nil {
-			err = s.put(msg.bundle)
-		}
-		if err != nil {
-			s.form.err = err
+		if msg.err != nil {
+			s.form.err = msg.err
 			return nil
 		}
-		s.onDone(fmt.Sprintf("imported %s from %s (%s)", msg.bundle.Name, linkedFrom(msg.bundle), plural(len(msg.skills), "skill", "skills")))
-		return pop
+		r, name := msg.repo, s.form.value(1)
+		if msg.pick == "" && len(r.File.Bundles) > 1 {
+			return replace(newBundleRepoPicker(s.env, r, name, s.onDone))
+		}
+		fb, err := r.Bundle(msg.pick)
+		if err == nil {
+			var done string
+			if done, err = linkBundles(s.env, r, []config.Bundle{fb}, name, "enter another name"); err == nil {
+				s.onDone(done)
+				return pop
+			}
+		}
+		s.form.err = err
+		return nil
 	}
 	k, ok := msg.(tea.KeyMsg)
 	if !ok || s.loading {
@@ -504,19 +504,132 @@ func (s *bundleFileScreen) Update(msg tea.Msg) tea.Cmd {
 	return s.form.Update(k)
 }
 
-// importRepo links the bundle repository src, or reports that src is neither
-// a file nor a source.
+// importRepo links the bundle repository src (or one of its bundles, as
+// repo#bundle), or reports that src is neither a file nor a source.
 func (s *bundleFileScreen) importRepo(src string) tea.Cmd {
-	if _, err := source.Normalize(src); err != nil {
+	repo, pick := app.SplitBundleSource(src)
+	if _, err := source.Normalize(repo); err != nil {
 		s.form.err = fmt.Errorf("%s is neither a file nor a bundle repository", src)
 		return nil
 	}
 	s.loading, s.form.err = true, nil
-	e, name, ref := s.env, s.form.value(1), s.form.value(2)
+	e, ref := s.env, s.form.value(2)
 	return tea.Batch(s.spin.Tick, async(s, func() tea.Msg {
-		b, skills, err := e.app.BundleFromSource(e.ctx, src, ref, name)
-		return bundleRepoMsg{bundle: b, skills: skills, err: err}
+		r, err := e.app.ReadBundleRepo(e.ctx, repo, ref, true)
+		return bundleRepoMsg{repo: r, pick: pick, err: err}
 	}))
+}
+
+// linkBundles saves bundles linked to the bundles chosen of r, the only one
+// named name if it is set, unless a bundle has the name of one of them (then
+// the error ends with hint), and describes what it did.
+func linkBundles(e *env, r *app.BundleRepo, chosen []config.Bundle, name, hint string) (string, error) {
+	if len(chosen) > 1 && name != "" {
+		return "", errors.New("a name only applies to a single bundle: choose one, or leave the name empty")
+	}
+	linked := make([]config.Bundle, len(chosen))
+	for i, fb := range chosen {
+		b, err := r.Link(fb, name)
+		if err != nil {
+			return "", err
+		}
+		linked[i] = b
+	}
+	err := commit(e, func(cfg *config.Config) error {
+		for _, b := range linked {
+			if _, exists := cfg.Bundle(b.Name); exists {
+				return fmt.Errorf("%w: %s; %s", config.ErrBundleExists, b.Name, hint)
+			}
+			if err := cfg.PutBundle(b); err != nil {
+				return err
+			}
+		}
+		return nil
+	})
+	if err != nil {
+		return "", err
+	}
+	if len(chosen) == 1 {
+		return fmt.Sprintf("imported %s from %s (%s)", linked[0].Name, app.LinkedFrom(linked[0]), plural(len(chosen[0].Skills), "skill", "skills")), nil
+	}
+	names := make([]string, len(linked))
+	for i, b := range linked {
+		names[i] = b.Name
+	}
+	return "imported " + strings.Join(names, ", ") + " from " + r.Name(), nil
+}
+
+// ---- pick bundles of a bundle repository ----
+
+type bundleRepoPicker struct {
+	env    *env
+	repo   *app.BundleRepo
+	name   string // name for a single bundle, if any
+	list   *pickList
+	onDone func(msg string)
+	err    error
+}
+
+// newBundleRepoPicker links the bundles of r that the user picks, named name
+// if there is one, and reports the result with onDone.
+func newBundleRepoPicker(e *env, r *app.BundleRepo, name string, onDone func(string)) *bundleRepoPicker {
+	items := make([]pickItem, len(r.File.Bundles))
+	for i, b := range r.File.Bundles {
+		items[i] = pickItem{Title: b.Name, Desc: bundleDesc(b), Value: b}
+		if _, exists := e.app.Config.Bundle(b.Name); exists && name == "" {
+			items[i].Badge = "name taken"
+		}
+	}
+	return &bundleRepoPicker{env: e, repo: r, name: name, list: newPickList(items, true), onDone: onDone}
+}
+
+func (s *bundleRepoPicker) Init() tea.Cmd { return nil }
+func (s *bundleRepoPicker) Title() string { return "Import from " + s.repo.Name() }
+func (s *bundleRepoPicker) Help() string {
+	return "space select • a all • enter import selected (or the current one) • / filter"
+}
+
+func (s *bundleRepoPicker) Update(msg tea.Msg) tea.Cmd {
+	k, ok := msg.(tea.KeyMsg)
+	if !ok {
+		return nil
+	}
+	if handled, cmd := s.list.Update(k); handled {
+		return cmd
+	}
+	switch k.String() {
+	case "esc":
+		return pop
+	case "enter":
+		var chosen []config.Bundle
+		for _, it := range s.list.Checked() {
+			chosen = append(chosen, it.Value.(config.Bundle))
+		}
+		if len(chosen) == 0 {
+			it, ok := s.list.Current()
+			if !ok {
+				return nil
+			}
+			chosen = []config.Bundle{it.Value.(config.Bundle)}
+		}
+		msg, err := linkBundles(s.env, s.repo, chosen, s.name, "rename it first, or link this bundle alone under another name")
+		if err != nil {
+			s.err = err
+			return nil
+		}
+		s.onDone(msg)
+		return pop
+	}
+	return nil
+}
+
+func (s *bundleRepoPicker) View() string {
+	v := s.repo.Name() + " defines " + plural(len(s.repo.File.Bundles), "bundle", "bundles") + ". Which should be linked?\n\n" +
+		s.list.View(s.env.bodyWidth(), s.env.bodyHeight()-3)
+	if s.err != nil {
+		v += "\n" + errStyle.Render(s.err.Error())
+	}
+	return v
 }
 
 // put saves the imported bundle b, unless a bundle has its name.
@@ -563,7 +676,7 @@ func (s *bundleFileScreen) importFile(path, name string) (string, error) {
 		return "", err
 	}
 	if b.Linked() {
-		return "imported " + b.Name + " from " + linkedFrom(b), nil
+		return "imported " + b.Name + " from " + app.LinkedFrom(b), nil
 	}
 	return fmt.Sprintf("imported %s (%s)", b.Name, plural(len(b.Skills), "skill", "skills")), nil
 }
@@ -577,7 +690,8 @@ func (s *bundleFileScreen) View() string {
 	}
 	return s.form.View("Import a bundle exported with x on the bundles screen or `faehigkeiten bundle export`, or link\n" +
 		"a bundle repository: a git repository or directory with a " + strings.Join(config.BundleFileNames, ", ") + "\n" +
-		"file listing its skills. Linked bundles follow the repository whenever they are opened.")
+		"file listing its skills. Linked bundles follow the repository whenever they are opened. If the\n" +
+		"file defines several bundles, pick them next, or name one as repo#bundle.")
 }
 
 // ---- one bundle ----
@@ -636,7 +750,7 @@ func (s *bundleScreen) load(refresh bool) tea.Cmd {
 
 func (s *bundleScreen) setItems() {
 	if s.bundle.Linked() {
-		s.list.emptyMsg = "the bundle file of " + linkedFrom(s.bundle) + " lists no skills"
+		s.list.emptyMsg = "the bundle file of " + app.LinkedFrom(s.bundle) + " lists no skills"
 	}
 	items := make([]pickItem, 0, len(s.items))
 	for i, it := range s.items {
@@ -753,7 +867,7 @@ func (s *bundleScreen) View() string {
 	}
 	head := plural(len(s.items), "skill", "skills")
 	if s.bundle.Linked() {
-		head += " from " + linkedFrom(s.bundle)
+		head += " from " + app.LinkedFrom(s.bundle)
 	}
 	if s.bundle.Description != "" {
 		head = s.bundle.Description + " • " + head

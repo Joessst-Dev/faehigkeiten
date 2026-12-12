@@ -81,9 +81,24 @@ var _ = Describe("Bundles", func() {
 			Expect(err).NotTo(HaveOccurred())
 		})
 
+		// link reads the bundle repository src and links its bundle pick (or
+		// its only one) under name, returning the skills the file lists.
+		link := func(src, pick, name string) (config.Bundle, []config.BundleSkill, error) {
+			r, err := a.ReadBundleRepo(context.Background(), src, "", true)
+			if err != nil {
+				return config.Bundle{}, nil, err
+			}
+			fb, err := r.Bundle(pick)
+			if err != nil {
+				return config.Bundle{}, nil, err
+			}
+			b, err := r.Link(fb, name)
+			return b, fb.Skills, err
+		}
+
 		It("links a bundle to a repository and loads the skills of its bundle file", func() {
 			u := testutil.FileURL(bundleDir) // cloned into the cache, unlike a local directory
-			b, skills, err := a.BundleFromSource(context.Background(), u, "", "")
+			b, skills, err := link(u, "", "")
 			Expect(err).NotTo(HaveOccurred())
 			Expect(b).To(Equal(config.Bundle{Name: "my-bundle", Source: u}), "named after the repository")
 			Expect(skills).To(Equal([]config.BundleSkill{
@@ -113,10 +128,10 @@ var _ = Describe("Bundles", func() {
 			Expect(items).To(HaveLen(1))
 			Expect(items[0].Selector()).To(Equal(app.Selector{Version: "1.0.0"}))
 
-			b, _, err = a.BundleFromSource(context.Background(), u, "", "")
+			b, _, err = link(u, "", "")
 			Expect(err).NotTo(HaveOccurred())
 			Expect(b.Name).To(Equal("team"), "the name of the bundle file")
-			b, _, err = a.BundleFromSource(context.Background(), u, "", "other")
+			b, _, err = link(u, "", "other")
 			Expect(err).NotTo(HaveOccurred())
 			Expect(b.Name).To(Equal("other"))
 		})
@@ -125,12 +140,12 @@ var _ = Describe("Bundles", func() {
 			Expect(testutil.WriteFiles(bundleDir, map[string]string{
 				".bundle.yaml": "skills:\n  - {name: gamma, url: ../other, path: gamma}\n",
 			})).To(Succeed())
-			_, skills, err := a.BundleFromSource(context.Background(), bundleDir, "", "")
+			_, skills, err := link(bundleDir, "", "")
 			Expect(err).NotTo(HaveOccurred())
 			Expect(skills[0].URL).To(Equal(other))
 
 			Expect(testutil.Commit(repo, bundleDir, map[string]string{}, "relative")).To(Succeed())
-			_, _, err = a.BundleFromSource(context.Background(), testutil.FileURL(bundleDir), "", "")
+			_, _, err = link(testutil.FileURL(bundleDir), "", "")
 			Expect(err).To(MatchError(ContainSubstring("only works in a bundle directory")))
 		})
 
@@ -138,7 +153,7 @@ var _ = Describe("Bundles", func() {
 			func(files map[string]string, msg string) {
 				Expect(os.Remove(filepath.Join(bundleDir, ".bundle.yaml"))).To(Succeed())
 				Expect(testutil.WriteFiles(bundleDir, files)).To(Succeed())
-				_, _, err := a.BundleFromSource(context.Background(), bundleDir, "", "")
+				_, _, err := link(bundleDir, "", "")
 				Expect(err).To(MatchError(ContainSubstring(msg)))
 				_, _, err = a.LoadBundle(context.Background(), config.Bundle{Name: "b", Source: bundleDir}, false)
 				Expect(err).To(MatchError(ContainSubstring(msg)))
@@ -148,6 +163,58 @@ var _ = Describe("Bundles", func() {
 			Entry("invalid", map[string]string{".bundle.json": `{"skills": [{"path": "x"}]}`}, ".bundle.json of my-bundle: skill 1 has no name"),
 			Entry("bad source", map[string]string{".bundle.yaml": "skills:\n  - {name: x, url: 'http://example.com/x'}"}, "skill x: refusing insecure source"),
 		)
+
+		It("reads several bundles from one bundle file", func() {
+			Expect(testutil.Commit(repo, bundleDir, map[string]string{
+				".bundle.yaml": "bundles:\n" +
+					"  - {name: go, description: Go, skills: [{name: ours, path: skills/ours}]}\n" +
+					"  - {name: web, skills: [{name: ours, path: skills/ours, version: 1.0.0}, {name: gamma, url: " + testutil.FileURL(other) + ", path: gamma}]}\n",
+			}, "several")).To(Succeed())
+			u := testutil.FileURL(bundleDir)
+			r, err := a.ReadBundleRepo(context.Background(), u, "", true)
+			Expect(err).NotTo(HaveOccurred())
+			Expect(r.File.Names()).To(Equal([]string{"go", "web"}))
+			_, err = r.Bundle("")
+			Expect(err).To(MatchError(ContainSubstring("defines several bundles (go, web): name one as " + u + "#<bundle>")))
+			_, err = r.Bundle("rust")
+			Expect(err).To(MatchError(ContainSubstring("defines no bundle rust (it has go, web)")))
+
+			fb, err := r.Bundle("WEB")
+			Expect(err).NotTo(HaveOccurred())
+			b, err := r.Link(fb, "frontend")
+			Expect(err).NotTo(HaveOccurred())
+			Expect(b).To(Equal(config.Bundle{Name: "frontend", Source: u, RepoBundle: "web"}))
+			Expect(app.LinkedFrom(b)).To(Equal(source.DisplayName(u) + "#web"))
+
+			got, items, err := a.LoadBundle(context.Background(), b, false)
+			Expect(err).NotTo(HaveOccurred())
+			Expect(got.Name).To(Equal("frontend"))
+			Expect(items).To(HaveLen(2))
+			Expect(items[0].Selector()).To(Equal(app.Selector{Version: "1.0.0"}))
+			Expect(items[1].Skill.Name).To(Equal("gamma"))
+
+			By("naming the bundle of a repository given directly")
+			got, err = a.ResolveBundle(context.Background(), config.Bundle{Source: u, RepoBundle: "go"}, false)
+			Expect(err).NotTo(HaveOccurred())
+			Expect(got.Name).To(Equal("go"))
+			Expect(got.Description).To(Equal("Go"))
+			_, err = a.ResolveBundle(context.Background(), config.Bundle{Name: "old", Source: u}, false)
+			Expect(err).To(MatchError(ContainSubstring("defines several bundles")))
+		})
+
+		It("splits repo#bundle", func() {
+			split := func(arg string) []string {
+				repo, b := app.SplitBundleSource(arg)
+				return []string{repo, b}
+			}
+			Expect(split("my-org/bundles#go")).To(Equal([]string{"my-org/bundles", "go"}))
+			Expect(split("my-org/bundles")).To(Equal([]string{"my-org/bundles", ""}))
+			Expect(split("my-org/bundles#bad name")).To(Equal([]string{"my-org/bundles#bad name", ""}))
+			dir := filepath.Join(GinkgoT().TempDir(), "odd#dir")
+			Expect(os.MkdirAll(dir, 0o755)).To(Succeed())
+			Expect(split(dir)).To(Equal([]string{dir, ""}), "an existing path is kept")
+			Expect(app.IsBundleSource("my-org/bundles#go")).To(BeTrue())
+		})
 
 		It("tells bundle repositories from bundle names", func() {
 			Expect(app.IsBundleSource("owner/repo")).To(BeTrue())

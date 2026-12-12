@@ -105,6 +105,7 @@ fgk bundle export go-starter -o go-starter.yaml            # share a bundle…
 fgk bundle import go-starter.yaml --name team-go           # …and import it elsewhere
 fgk bundle import my-org/go-bundle                         # link a bundle repository
 fgk bundle install my-org/go-bundle -p ~/code/new-service  # …or install one without importing it
+fgk bundle import my-org/bundles#web                       # one of the bundles of a repository
 fgk list --bundle go-starter                               # installed skills that came from a bundle
 fgk repo add my-org/skills --ref main
 fgk agents                                                 # supported agents and their directories
@@ -297,12 +298,37 @@ skills:
     version: 1.2.0                     # optional: install pinned at this version
 ```
 
+A bundle file can also define **several bundles**, which share the skills of the repository, in a list under
+`bundles` (each with its own `name`, optional `description` and `skills`, and nothing else at the top level):
+
+```yaml
+bundles:
+  - name: go
+    description: Go services
+    skills:
+      - name: our-conventions
+        path: skills/our-conventions
+      - name: golang-cli
+        url: samber/cc-skills-golang
+        path: skills/golang-cli
+  - name: web
+    skills:
+      - name: our-conventions
+        path: skills/our-conventions
+```
+
+Name one of them as `<repository>#<bundle>`, e.g. `my-org/bundles#web`, wherever a bundle repository is accepted.
+
 - `fgk bundle import <repository>` (or <kbd>i</kbd> on the TUI's bundles screen) **links** the bundle: the
   configuration stores only the repository (and `--ref`), and its skills are read from the bundle file again
   whenever the bundle is shown or installed, so they follow the repository. Change them in the bundle file, not
-  with `fgk bundle add` or `rm`; the name and description can still be changed locally.
+  with `fgk bundle add` or `rm`; the name and description can still be changed locally. Of a repository with
+  several bundles, `import` links all of them under their own names, or only `<repository>#<bundle>` (which
+  `--name` can rename); the TUI lets you pick them. The configuration records which one a linked bundle uses
+  (`bundle: web`).
 - `fgk bundle install <repository>` and `fgk bundle show <repository>` use a bundle repository without importing
-  it. A saved bundle of the same name takes precedence; write a directory in the working directory as
+  it; with several bundles, name one as `<repository>#<bundle>` (`show` without one lists them). A saved bundle
+  of the same name takes precedence; write a directory in the working directory as
   `./my-bundle` unless it has a bundle file.
 - Skills of the repository itself come from the same branch or tag as the bundle file, so they have no `ref`.
   Installed, they record the bundle repository as their `source` in the lockfile and are updated like any other
@@ -365,6 +391,9 @@ bundles:                     # your skill bundles (`fgk bundle`, or Skill bundle
   - name: team               # linked to a bundle repository (`fgk bundle import`)
     source: https://github.com/my-org/go-bundle
     ref: main                # optional: branch or tag
+  - name: frontend
+    source: https://github.com/my-org/bundles
+    bundle: web              # the bundle it uses, when the bundle file defines several
 ```
 
 Repositories are cloned shallowly into the user cache directory. `FAEHIGKEITEN_CONFIG_DIR` and

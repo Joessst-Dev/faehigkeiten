@@ -181,17 +181,36 @@ var _ = Describe("Bundles", func() {
 
 	Describe("bundle files", func() {
 		It("reads skills of the repository itself, the source alias and JSON", func() {
-			b, err := config.ParseBundleFile([]byte(`{"description": "D", "skills": [
+			f, err := config.ParseBundleFile([]byte(`{"description": "D", "skills": [
 				{"name": "ours", "path": "skills/ours/"},
 				{"name": "pdf", "source": "owner/repo", "path": "skills/pdf", "ref": "v1", "version": "1.0.0"}]}`), "my-bundle")
 			Expect(err).NotTo(HaveOccurred())
-			Expect(b).To(Equal(config.Bundle{Name: "my-bundle", Description: "D", Skills: []config.BundleSkill{
+			Expect(f).To(Equal(config.BundleFile{Bundles: []config.Bundle{{Name: "my-bundle", Description: "D", Skills: []config.BundleSkill{
 				{Name: "ours", Path: "skills/ours"},
 				{Name: "pdf", URL: "owner/repo", Path: "skills/pdf", Ref: "v1", Version: "1.0.0"},
-			}}))
-			b, err = config.ParseBundleFile([]byte("name: team\n"), "my-bundle")
+			}}}}))
+			f, err = config.ParseBundleFile([]byte("name: team\n"), "my-bundle")
 			Expect(err).NotTo(HaveOccurred())
-			Expect(b.Name).To(Equal("team"))
+			Expect(f.Names()).To(Equal([]string{"team"}))
+		})
+
+		It("reads several bundles", func() {
+			f, err := config.ParseBundleFile([]byte(`bundles:
+  - name: go
+    description: Go
+    skills:
+      - {name: ours, path: skills/ours}
+  - name: web
+    skills: []
+`), "fallback")
+			Expect(err).NotTo(HaveOccurred())
+			Expect(f.Multi).To(BeTrue())
+			Expect(f.Names()).To(Equal([]string{"go", "web"}))
+			b, ok := f.Find("GO")
+			Expect(ok).To(BeTrue())
+			Expect(b).To(Equal(config.Bundle{Name: "go", Description: "Go", Skills: []config.BundleSkill{{Name: "ours", Path: "skills/ours"}}}))
+			_, ok = f.Find("rust")
+			Expect(ok).To(BeFalse())
 		})
 
 		DescribeTable("rejects invalid bundle files",
@@ -199,12 +218,26 @@ var _ = Describe("Bundles", func() {
 				_, err := config.ParseBundleFile([]byte(doc), "fallback")
 				Expect(err).To(MatchError(ContainSubstring(msg)))
 			},
-			Entry("source", "source: owner/repo", "cannot have a source"),
+			Entry("source", "source: owner/repo", "cannot link to a source"),
 			Entry("bad name", "name: a b", "invalid bundle name"),
 			Entry("url and source", "skills:\n  - {name: x, url: a, source: b}", "has both url and source"),
 			Entry("ref without url", "skills:\n  - {name: x, path: p, ref: main}", "has a ref but no url"),
 			Entry("duplicate", "skills:\n  - {name: x, path: p}\n  - {name: y, path: /p}", "listed twice"),
+			Entry("skills and bundles", "skills: []\nbundles:\n  - {name: a}", "not both"),
+			Entry("unnamed bundle", "bundles:\n  - {skills: []}", "bundle 1 has no name"),
+			Entry("bundle twice", "bundles:\n  - {name: a}\n  - {name: A}", "bundle A is defined twice"),
+			Entry("bad bundle", "bundles:\n  - {name: a, skills: [{path: p}]}", "bundle a: skill 1 has no name"),
+			Entry("linked bundle", "bundles:\n  - {name: a, source: x}", "bundle a: a bundle file cannot link"),
 		)
+	})
+
+	It("checks the bundle a linked bundle uses", func() {
+		Expect(cfg.PutBundle(config.Bundle{Name: "a", Source: url, RepoBundle: "go"})).To(Succeed())
+		Expect(cfg.PutBundle(config.Bundle{Name: "b", RepoBundle: "go"})).To(MatchError(ContainSubstring("has no source")))
+		Expect(cfg.PutBundle(config.Bundle{Name: "c", Source: url, RepoBundle: "a b"})).To(MatchError(ContainSubstring("invalid bundle name")))
+		data, err := config.MarshalBundle(config.Bundle{Name: "a", Source: url, RepoBundle: "go"})
+		Expect(err).NotTo(HaveOccurred())
+		Expect(string(data)).To(Equal("name: a\nsource: " + url + "\nbundle: go\n"))
 	})
 
 	It("keeps bundles when other settings change through a reloaded file", func() {
