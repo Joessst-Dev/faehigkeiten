@@ -382,11 +382,11 @@ func (f BundleFile) Names() []string {
 // ParseBundleFile decodes and checks the bundle file of a bundle repository
 // (see BundleFileNames; JSON is read as YAML). It defines one bundle, with
 // the fields of an exported one, or several in a list under "bundles". The
-// name of a single bundle is optional and defaults to fallbackName. Skills
-// without a url are skills of the bundle repository itself and come from the
-// same checkout, so they have no ref; the caller resolves them and the other
-// urls.
-func ParseBundleFile(data []byte, fallbackName string) (BundleFile, error) {
+// name of a single bundle is optional: without one it is named after
+// repoName, made a valid bundle name (see BundleNameFrom). Skills without a
+// url are skills of the bundle repository itself and come from the same
+// checkout, so they have no ref; the caller resolves them and the other urls.
+func ParseBundleFile(data []byte, repoName string) (BundleFile, error) {
 	var f struct {
 		Bundle  `yaml:",inline"`
 		Bundles []Bundle `yaml:"bundles"`
@@ -395,24 +395,31 @@ func ParseBundleFile(data []byte, fallbackName string) (BundleFile, error) {
 		return BundleFile{}, err
 	}
 	if f.Bundles == nil {
-		if f.Name == "" {
-			f.Name = fallbackName
-		}
-		b, err := checkFileBundle(f.Bundle)
+		named := f.Name != ""
+		b, err := checkFileBundle(f.Bundle, named)
 		if err != nil {
 			return BundleFile{}, err
 		}
+		if !named {
+			// Only a name written in the file is checked: the name a bundle
+			// is saved or installed under can still be chosen.
+			b.Name = BundleNameFrom(repoName)
+		}
 		return BundleFile{Bundles: []Bundle{b}}, nil
 	}
-	if f.Name != "" || f.Description != "" || f.Skills != nil {
-		return BundleFile{}, errors.New("a bundle file lists either the skills of one bundle or several bundles, not both")
+	top := f.Bundle
+	if top.Name != "" || top.Description != "" || top.Skills != nil || top.Linked() || top.Ref != "" || top.RepoBundle != "" {
+		return BundleFile{}, errors.New("a bundle file lists either the skills of one bundle or several bundles, not both: move the other fields into its bundles")
+	}
+	if len(f.Bundles) == 0 {
+		return BundleFile{}, errors.New("the bundles list is empty: add a bundle, or list the skills of a single one")
 	}
 	out := BundleFile{Multi: true}
 	for i, b := range f.Bundles {
 		if b.Name == "" {
 			return BundleFile{}, fmt.Errorf("bundle %d has no name", i+1)
 		}
-		checked, err := checkFileBundle(b)
+		checked, err := checkFileBundle(b, true)
 		if err != nil {
 			return BundleFile{}, fmt.Errorf("bundle %s: %w", b.Name, err)
 		}
@@ -424,13 +431,15 @@ func ParseBundleFile(data []byte, fallbackName string) (BundleFile, error) {
 	return out, nil
 }
 
-// checkFileBundle checks a bundle of a bundle file.
-func checkFileBundle(b Bundle) (Bundle, error) {
+// checkFileBundle checks a bundle of a bundle file, and its name if named.
+func checkFileBundle(b Bundle, named bool) (Bundle, error) {
 	if b.Linked() || b.Ref != "" || b.RepoBundle != "" {
 		return Bundle{}, errors.New("a bundle file cannot link to a source of its own: list the skills of its bundles")
 	}
-	if err := ValidateBundleName(b.Name); err != nil {
-		return Bundle{}, err
+	if named {
+		if err := ValidateBundleName(b.Name); err != nil {
+			return Bundle{}, err
+		}
 	}
 	skills, err := checkBundleSkills(b.Skills, true)
 	if err != nil {
@@ -438,6 +447,22 @@ func checkFileBundle(b Bundle) (Bundle, error) {
 	}
 	b.Skills = skills
 	return b, nil
+}
+
+var notInBundleName = regexp.MustCompile(`[^A-Za-z0-9._-]+`)
+
+// BundleNameFrom makes a valid bundle name of s, such as the name of a
+// repository: characters a name cannot have become "-", and characters it
+// cannot start or end with are dropped. It returns "bundle" if nothing is
+// left.
+func BundleNameFrom(s string) string {
+	s = notInBundleName.ReplaceAllString(s, "-")
+	s = strings.TrimLeft(s, "._-")
+	s = strings.TrimRight(s, "-")
+	if s == "" {
+		return "bundle"
+	}
+	return s
 }
 
 // checkBundleSkills normalises the paths of skills and checks that each has

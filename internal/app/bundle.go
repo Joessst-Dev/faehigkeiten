@@ -3,7 +3,9 @@ package app
 import (
 	"cmp"
 	"context"
+	"errors"
 	"fmt"
+	"io/fs"
 	"os"
 	"path/filepath"
 	"strings"
@@ -216,15 +218,64 @@ func ReadBundleFile(co *source.Checkout, ref string) (config.BundleFile, error) 
 }
 
 // bundleSkillSource normalizes the url of a skill in the bundle file of co.
+// The working directory never matters. A bundle fetched from elsewhere can
+// only name git URLs and owner/repo: it must not point at directories of the
+// machine it is installed on. Bundles on this machine (a directory, or a
+// repository given as a file:// URL) can also name local sources; in a bundle
+// directory, relative paths are relative to it.
 func bundleSkillSource(co *source.Checkout, url string) (string, error) {
 	rel := filepath.FromSlash(url)
-	if rel == "." || rel == ".." || strings.HasPrefix(rel, "."+string(filepath.Separator)) || strings.HasPrefix(rel, ".."+string(filepath.Separator)) {
-		if !source.IsLocal(co.URL) {
-			return "", fmt.Errorf("the relative source %s only works in a bundle directory, not in a git repository", url)
+	explicit := rel == "." || rel == ".." || strings.HasPrefix(rel, "."+string(filepath.Separator)) || strings.HasPrefix(rel, ".."+string(filepath.Separator))
+	switch {
+	case source.IsLocal(co.URL):
+		if filepath.IsAbs(rel) || strings.HasPrefix(url, "file://") {
+			return source.Normalize(url)
 		}
-		url = filepath.Join(co.Dir, rel)
+		dir := filepath.Join(co.Dir, rel)
+		if fi, err := os.Stat(dir); err == nil && fi.IsDir() {
+			return dir, nil
+		}
+		if explicit {
+			return "", fmt.Errorf("%s is not a directory next to the bundle file", url)
+		}
+	case explicit:
+		return "", fmt.Errorf("the relative source %s only works in a bundle directory, not in a git repository", url)
+	case strings.HasPrefix(co.URL, "file://"):
+		if filepath.IsAbs(rel) || strings.HasPrefix(url, "file://") {
+			return source.Normalize(url)
+		}
 	}
-	return source.Normalize(url)
+	return source.NormalizeRemote(url)
+}
+
+// CheckImportPath reports when arg, given to import a bundle from a file or a
+// bundle repository, is clearly a file path that does not exist (it ends in
+// .yaml, .yml or .json, or its directory exists) or cannot be read, so that
+// a mistyped path is not taken for owner/repo. It returns nil when arg exists
+// or may be a source, also as repo#bundle.
+func CheckImportPath(arg string) error {
+	arg, _ = SplitBundleSource(arg)
+	_, err := os.Stat(arg)
+	switch {
+	case err == nil:
+		return nil
+	case !errors.Is(err, fs.ErrNotExist):
+		return err
+	}
+	file := false
+	switch strings.ToLower(filepath.Ext(arg)) {
+	case ".yaml", ".yml", ".json":
+		file = true
+	}
+	if dir := filepath.Dir(arg); dir != "." {
+		if fi, err := os.Stat(dir); err == nil && fi.IsDir() {
+			file = true
+		}
+	}
+	if file {
+		return fmt.Errorf("%s does not exist", arg)
+	}
+	return nil
 }
 
 // LinkedFrom describes the bundle repository of the linked bundle b, as

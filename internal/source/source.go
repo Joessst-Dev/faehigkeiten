@@ -45,12 +45,42 @@ func Normalize(input string) (string, error) {
 	if strings.HasPrefix(in, "file://") {
 		return in, nil
 	}
-	if lower := strings.ToLower(in); strings.HasPrefix(lower, "http://") || strings.HasPrefix(lower, "git://") {
-		return "", fmt.Errorf("refusing insecure source %q: use https:// or ssh", input)
+	if err := checkSecure(input, in); err != nil {
+		return "", err
 	}
 	if fi, err := os.Stat(in); err == nil && fi.IsDir() {
 		return filepath.Abs(in)
 	}
+	return normalizeRemote(input, in)
+}
+
+// NormalizeRemote is Normalize for sources that must not be on this machine,
+// such as those named by a file fetched from elsewhere: it never looks at the
+// file system, and refuses absolute paths and file:// URLs.
+func NormalizeRemote(input string) (string, error) {
+	in := strings.TrimSpace(input)
+	if in == "" {
+		return "", errors.New("empty source")
+	}
+	if err := checkSecure(input, in); err != nil {
+		return "", err
+	}
+	if strings.HasPrefix(in, "file://") || filepath.IsAbs(in) || strings.HasPrefix(in, "/") {
+		return "", fmt.Errorf("refusing local source %q here: use owner/repo or a git URL", input)
+	}
+	return normalizeRemote(input, in)
+}
+
+func checkSecure(input, in string) error {
+	if lower := strings.ToLower(in); strings.HasPrefix(lower, "http://") || strings.HasPrefix(lower, "git://") {
+		return fmt.Errorf("refusing insecure source %q: use https:// or ssh", input)
+	}
+	return nil
+}
+
+// normalizeRemote normalizes the trimmed input in as a git URL or GitHub
+// shorthand.
+func normalizeRemote(input, in string) (string, error) {
 	if strings.HasPrefix(in, "git@") || strings.Contains(in, "://") {
 		return strings.TrimSuffix(in, "/"), nil
 	}

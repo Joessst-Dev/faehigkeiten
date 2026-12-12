@@ -18,6 +18,10 @@ import (
 	"github.com/Joessst-Dev/faehigkeiten/internal/testutil"
 )
 
+// absDir is an absolute path on every platform; entries of a table cannot
+// use the directories made before each spec.
+var absDir, _ = filepath.Abs(filepath.Join(string(filepath.Separator), "abs", "x"))
+
 var _ = Describe("Bundles", func() {
 	var (
 		a          *app.App
@@ -147,6 +151,52 @@ var _ = Describe("Bundles", func() {
 			Expect(testutil.Commit(repo, bundleDir, map[string]string{}, "relative")).To(Succeed())
 			_, _, err = link(testutil.FileURL(bundleDir), "", "")
 			Expect(err).To(MatchError(ContainSubstring("only works in a bundle directory")))
+		})
+
+		It("never resolves skill sources against the working directory", func() {
+			GinkgoT().Chdir(filepath.Dir(one)) // has the directories one and other
+			Expect(testutil.WriteFiles(bundleDir, map[string]string{
+				".bundle.yaml":     "skills:\n  - {name: t, url: tools, path: t}\n  - {name: o, url: x/other, path: o}\n",
+				"tools/t/SKILL.md": testutil.SkillMD("t", "T", ""),
+			})).To(Succeed())
+			Expect(os.MkdirAll(filepath.Join(filepath.Dir(one), "x", "other"), 0o755)).To(Succeed())
+			_, skills, err := link(bundleDir, "", "")
+			Expect(err).NotTo(HaveOccurred())
+			Expect(skills[0].URL).To(Equal(filepath.Join(bundleDir, "tools")), "relative to the bundle directory")
+			Expect(skills[1].URL).To(Equal("https://github.com/x/other"), "not the directory x/other of the working directory")
+		})
+
+		DescribeTable("refuses local sources in bundles fetched from elsewhere",
+			func(url, msg string) {
+				co := &source.Checkout{URL: "https://example.com/bundles", Dir: bundleDir}
+				Expect(testutil.WriteFiles(bundleDir, map[string]string{".bundle.yaml": "skills:\n  - {name: x, url: '" + url + "', path: p}\n"})).To(Succeed())
+				_, err := app.ReadBundleFile(co, "")
+				Expect(err).To(MatchError(ContainSubstring(msg)))
+			},
+			Entry("an absolute path", absDir, "refusing local source"),
+			Entry("a file URL", testutil.FileURL(absDir), "refusing local source"),
+			Entry("a relative path", "./other", "only works in a bundle directory"),
+		)
+
+		It("allows remote sources in bundles fetched from elsewhere", func() {
+			co := &source.Checkout{URL: "https://example.com/bundles", Dir: bundleDir}
+			Expect(testutil.WriteFiles(bundleDir, map[string]string{".bundle.yaml": "skills:\n  - {name: x, url: owner/repo, path: p}\n  - {name: y, path: q}\n"})).To(Succeed())
+			f, err := app.ReadBundleFile(co, "v1")
+			Expect(err).NotTo(HaveOccurred())
+			Expect(f.Bundles[0].Skills).To(Equal([]config.BundleSkill{
+				{Name: "x", URL: "https://github.com/owner/repo", Path: "p"},
+				{Name: "y", URL: co.URL, Ref: "v1", Path: "q"},
+			}))
+		})
+
+		It("tells mistyped file paths from sources", func() {
+			GinkgoT().Chdir(filepath.Dir(one))
+			Expect(app.CheckImportPath("one/team.txt")).To(MatchError("one/team.txt does not exist"), "its directory exists")
+			Expect(app.CheckImportPath("exports/team.yaml")).To(MatchError(ContainSubstring("does not exist")))
+			Expect(app.CheckImportPath("owner/repo")).To(Succeed())
+			Expect(app.CheckImportPath("one")).To(Succeed(), "it exists")
+			Expect(app.CheckImportPath(bundleDir+"#go")).To(Succeed(), "a bundle of a repository that exists")
+			Expect(app.CheckImportPath("https://github.com/owner/repo")).To(Succeed())
 		})
 
 		DescribeTable("rejects repositories without exactly one valid bundle file",

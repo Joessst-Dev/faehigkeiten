@@ -4,7 +4,6 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"io/fs"
 	"os"
 	"slices"
 	"strconv"
@@ -711,11 +710,11 @@ type bundleImport struct {
 func readImport(cmd *cobra.Command, arg, ref, name string) ([]bundleImport, error) {
 	fi, statErr := os.Stat(arg)
 	if arg != "-" && (statErr != nil || fi.IsDir()) {
+		if err := app.CheckImportPath(arg); err != nil {
+			return nil, err
+		}
 		repo, pick := app.SplitBundleSource(arg)
 		if _, err := source.Normalize(repo); err != nil {
-			if statErr != nil && !errors.Is(statErr, fs.ErrNotExist) {
-				return nil, statErr
-			}
 			return nil, fmt.Errorf("%s is neither a file nor a bundle repository", arg)
 		}
 		a, err := app.New()

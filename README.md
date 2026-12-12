@@ -283,7 +283,7 @@ my-bundle/
 ```
 
 ```yaml
-name: team-go                          # optional: defaults to the repository name (my-bundle)
+name: team-go                          # optional: defaults to the repository name, made a valid name (my-bundle)
 description: Skills for our Go services
 skills:
   - name: our-conventions              # no url: a skill of this repository
@@ -332,7 +332,11 @@ Name one of them as `<repository>#<bundle>`, e.g. `my-org/bundles#web`, wherever
   `./my-bundle` unless it has a bundle file.
 - Skills of the repository itself come from the same branch or tag as the bundle file, so they have no `ref`.
   Installed, they record the bundle repository as their `source` in the lockfile and are updated like any other
-  skill. In a bundle directory (not a git repository), urls starting with `./` or `../` are relative to it.
+  skill.
+- Sources in a bundle file never depend on the working directory. A bundle repository fetched from elsewhere can
+  only name `owner/repo` and git URLs, not directories of the machine it is installed on. In a bundle directory
+  (not a git repository), relative paths are relative to it (`./` or `../` always mean a directory), and absolute
+  paths and `file://` URLs are allowed, as they are for a repository given as a `file://` URL.
 - `fgk update` updates installed skills as usual; skills added to the bundle file later are installed by
   installing the bundle again. Skills removed from it stay installed.
 - `fgk bundle export` writes a linked bundle with its repository (`source`) instead of its skills.

@@ -228,7 +228,19 @@ var _ = Describe("Bundles", func() {
 			Entry("bundle twice", "bundles:\n  - {name: a}\n  - {name: A}", "bundle A is defined twice"),
 			Entry("bad bundle", "bundles:\n  - {name: a, skills: [{path: p}]}", "bundle a: skill 1 has no name"),
 			Entry("linked bundle", "bundles:\n  - {name: a, source: x}", "bundle a: a bundle file cannot link"),
+			Entry("source and bundles", "source: owner/repo\nbundles:\n  - {name: a}", "not both"),
+			Entry("bundle and bundles", "bundle: a\nbundles:\n  - {name: a}", "not both"),
+			Entry("no bundles", "bundles: []", "the bundles list is empty"),
 		)
+
+		It("names a bundle without a name after its repository, as a valid name", func() {
+			for repo, name := range map[string]string{".github": "github", "Team Bundle": "Team-Bundle", "...": "bundle", "ok_1.x": "ok_1.x"} {
+				f, err := config.ParseBundleFile([]byte("skills: []"), repo)
+				Expect(err).NotTo(HaveOccurred(), repo)
+				Expect(f.Names()).To(Equal([]string{name}), repo)
+				Expect(config.ValidateBundleName(name)).To(Succeed())
+			}
+		})
 	})
 
 	It("checks the bundle a linked bundle uses", func() {

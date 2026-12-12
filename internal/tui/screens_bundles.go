@@ -507,6 +507,10 @@ func (s *bundleFileScreen) Update(msg tea.Msg) tea.Cmd {
 // importRepo links the bundle repository src (or one of its bundles, as
 // repo#bundle), or reports that src is neither a file nor a source.
 func (s *bundleFileScreen) importRepo(src string) tea.Cmd {
+	if err := app.CheckImportPath(src); err != nil {
+		s.form.err = err
+		return nil
+	}
 	repo, pick := app.SplitBundleSource(src)
 	if _, err := source.Normalize(repo); err != nil {
 		s.form.err = fmt.Errorf("%s is neither a file nor a bundle repository", src)
