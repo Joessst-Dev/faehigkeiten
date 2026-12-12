@@ -85,6 +85,11 @@ func (d *driver) keys(keys ...string) {
 
 func (d *driver) view() string { return d.m.View() }
 
+// flatView is the view with every run of whitespace, line breaks and padding
+// included, collapsed to one space, for text that can wrap at a width that
+// depends on the length of temporary paths.
+func (d *driver) flatView() string { return strings.Join(strings.Fields(d.view()), " ") }
+
 var _ = BeforeSuite(func() { cursorMode = cursor.CursorStatic })
 
 // absDir is an absolute path on every platform.
@@ -461,11 +466,12 @@ var _ = Describe("TUI", func() {
 
 	It("creates the lockfile from the installed skills screen", func() {
 		d.keys("down", "down", "down", "enter") // Installed skills
-		Expect(d.view()).To(ContainSubstring("(not created yet)"))
+		// The lockfile path comes first, so the note can wrap.
+		Expect(d.flatView()).To(ContainSubstring("(not created yet)"))
 		d.keys("i")
-		Expect(d.view()).To(ContainSubstring("created the lockfile"))
+		Expect(d.flatView()).To(ContainSubstring("created the lockfile"))
 		Expect(lockfile().Exists()).To(BeTrue())
-		Expect(d.view()).NotTo(ContainSubstring("(not created yet)"))
+		Expect(d.flatView()).NotTo(ContainSubstring("(not created yet)"))
 	})
 
 	It("shows and restores the skills of a skills CLI lockfile", func() {
