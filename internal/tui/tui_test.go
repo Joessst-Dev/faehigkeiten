@@ -997,9 +997,11 @@ var _ = Describe("TUI", func() {
 
 			d.keys("x")
 			file := filepath.Join(project, "web-ui.bundle.yaml")
-			Expect(d.view()).To(ContainSubstring(file))
+			// Temporary paths can be longer than the view is wide, so the path is
+			// checked on the form rather than on the screen.
+			Expect(d.m.top().(*bundleFileScreen).form.value(0)).To(Equal(file))
 			d.keys("enter")
-			Expect(d.view()).To(ContainSubstring("exported web-ui to " + file))
+			Expect(d.view()).To(ContainSubstring("exported web-ui to "))
 			Expect(file).To(BeAnExistingFile())
 
 			d.keys("i", file, "enter")
