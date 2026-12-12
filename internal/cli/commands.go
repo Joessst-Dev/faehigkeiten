@@ -869,13 +869,18 @@ reported, the others are saved, and the exit status is 1.`,
 					lines = append(lines, fmt.Sprintf("%s: %s → %s", name, install.Describe(prev), install.Describe(e)))
 				}
 			}
+			var saveErr error
 			if changed {
-				if err := in.Lock.Save(); err != nil {
-					return err
-				}
+				saveErr = in.Lock.Save()
+			}
+			if saveErr != nil && !errors.Is(saveErr, lock.ErrNotShared) {
+				return saveErr
 			}
 			for _, l := range lines {
 				fmt.Fprintln(cmd.OutOrStdout(), l)
+			}
+			if saveErr != nil {
+				return saveErr // changed, but not yet in the skills CLI's lockfile
 			}
 			if skipped > 0 {
 				return fmt.Errorf("%d of %d skill(s) could not switch to %s tracking", skipped, len(names), mode)

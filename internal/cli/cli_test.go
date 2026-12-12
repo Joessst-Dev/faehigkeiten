@@ -963,6 +963,25 @@ var _ = Describe("CLI", func() {
 			Expect(out).NotTo(ContainSubstring("not managed"))
 		})
 
+		It("lists the tracking it changed when the skills lockfile is busy", func() {
+			Expect(skillslock.Create(shared, skillslock.Project)).To(Succeed())
+			code, _, errOut := run("install", origin, "alpha", "-p", project, "-a", "claude-code")
+			Expect(code).To(Equal(0), errOut)
+			timeout := skillslock.AcquireTimeout
+			skillslock.AcquireTimeout = 50 * time.Millisecond
+			DeferCleanup(func() { skillslock.AcquireTimeout = timeout })
+			Expect(os.WriteFile(shared+".lock", nil, 0o644)).To(Succeed())
+
+			code, out, errOut := run("track", "hash", "alpha", "-p", project)
+			Expect(code).To(Equal(1))
+			Expect(out).To(MatchRegexp(`alpha: version 1.0.0 → hash [0-9a-f]+`))
+			Expect(errOut).To(ContainSubstring("will be shared with the next one"))
+			lf, err := lock.Load(filepath.Join(project, lock.FileName))
+			Expect(err).NotTo(HaveOccurred())
+			alpha, _ := lf.Get("alpha")
+			Expect(alpha.Tracking).To(Equal(lock.TrackHash))
+		})
+
 		It("rejects install options that need a source", func() {
 			code, _, errOut := run("install", "-p", project, "--all")
 			Expect(code).To(Equal(1))
