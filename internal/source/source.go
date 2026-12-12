@@ -42,7 +42,7 @@ func Normalize(input string) (string, error) {
 	if in == "" {
 		return "", errors.New("empty source")
 	}
-	if strings.HasPrefix(in, "file://") {
+	if IsFileURL(in) {
 		return in, nil
 	}
 	if err := checkSecure(input, in); err != nil {
@@ -79,7 +79,20 @@ func NormalizeRemote(input string) (string, error) {
 			return "", fmt.Errorf("refusing source %q here: use owner/repo, https:// or ssh", input)
 		}
 	}
+	// Only the scp form git@host:path: without the colon, git (and this
+	// package's Normalize, which Fetch applies again) reads a path.
+	if rest, ok := strings.CutPrefix(in, "git@"); ok {
+		if host, path, ok := strings.Cut(rest, ":"); !ok || host == "" || path == "" || strings.Contains(host, "/") {
+			return "", fmt.Errorf("refusing source %q here: write it as git@host:path", input)
+		}
+	}
 	return normalizeRemote(input, in)
+}
+
+// IsFileURL reports whether s is a file:// URL, ignoring the case of the
+// scheme as git does.
+func IsFileURL(s string) bool {
+	return len(s) >= len("file://") && strings.EqualFold(s[:len("file://")], "file://")
 }
 
 // IsShorthand reports whether s has the owner/repo form of a GitHub

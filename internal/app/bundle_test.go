@@ -4,6 +4,7 @@ import (
 	"context"
 	"os"
 	"path/filepath"
+	"strings"
 
 	"github.com/go-git/go-git/v5"
 
@@ -153,6 +154,16 @@ var _ = Describe("Bundles", func() {
 			Expect(err).To(MatchError(ContainSubstring("only works in a bundle directory")))
 		})
 
+		It("allows file URLs in any case in bundle directories", func() {
+			upper := "FILE" + strings.TrimPrefix(testutil.FileURL(other), "file")
+			Expect(testutil.WriteFiles(bundleDir, map[string]string{
+				".bundle.yaml": "skills:\n  - {name: g, url: '" + upper + "', path: gamma}\n",
+			})).To(Succeed())
+			_, skills, err := link(bundleDir, "", "")
+			Expect(err).NotTo(HaveOccurred())
+			Expect(skills[0].URL).To(Equal(upper))
+		})
+
 		It("never resolves skill sources against the working directory", func() {
 			GinkgoT().Chdir(filepath.Dir(one)) // has the directories one and other
 			Expect(testutil.WriteFiles(bundleDir, map[string]string{
@@ -177,16 +188,19 @@ var _ = Describe("Bundles", func() {
 			Entry("a file URL", testutil.FileURL(absDir), "refusing local source"),
 			Entry("a file URL in capitals", "FILE:///home/me/repo", "refusing local source"),
 			Entry("another scheme", "ftp://example.com/repo", "use owner/repo, https:// or ssh"),
+			Entry("git@ without a host and colon", "git@foo/bar", "write it as git@host:path"),
+			Entry("git@ with a slash before the colon", "git@foo/bar:x", "write it as git@host:path"),
 			Entry("a relative path", "./other", "only works in a bundle directory"),
 		)
 
 		It("allows remote sources in bundles fetched from elsewhere", func() {
 			co := &source.Checkout{URL: "https://example.com/bundles", Dir: bundleDir}
-			Expect(testutil.WriteFiles(bundleDir, map[string]string{".bundle.yaml": "skills:\n  - {name: x, url: owner/repo, path: p}\n  - {name: y, path: q}\n"})).To(Succeed())
+			Expect(testutil.WriteFiles(bundleDir, map[string]string{".bundle.yaml": "skills:\n  - {name: x, url: owner/repo, path: p}\n  - {name: z, url: 'git@example.com:team/skills.git', path: r}\n  - {name: y, path: q}\n"})).To(Succeed())
 			f, err := app.ReadBundleFile(co, "v1")
 			Expect(err).NotTo(HaveOccurred())
 			Expect(f.Bundles[0].Skills).To(Equal([]config.BundleSkill{
 				{Name: "x", URL: "https://github.com/owner/repo", Path: "p"},
+				{Name: "z", URL: "git@example.com:team/skills.git", Path: "r"},
 				{Name: "y", URL: co.URL, Ref: "v1", Path: "q"},
 			}))
 		})

@@ -228,7 +228,7 @@ func bundleSkillSource(co *source.Checkout, url string) (string, error) {
 	explicit := rel == "." || rel == ".." || strings.HasPrefix(rel, "."+string(filepath.Separator)) || strings.HasPrefix(rel, ".."+string(filepath.Separator))
 	switch {
 	case source.IsLocal(co.URL):
-		if filepath.IsAbs(rel) || strings.HasPrefix(url, "file://") {
+		if filepath.IsAbs(rel) || source.IsFileURL(url) {
 			return source.Normalize(url)
 		}
 		dir := filepath.Join(co.Dir, rel)
@@ -240,8 +240,8 @@ func bundleSkillSource(co *source.Checkout, url string) (string, error) {
 		}
 	case explicit:
 		return "", fmt.Errorf("the relative source %s only works in a bundle directory, not in a git repository", url)
-	case strings.HasPrefix(co.URL, "file://"):
-		if filepath.IsAbs(rel) || strings.HasPrefix(url, "file://") {
+	case source.IsFileURL(co.URL):
+		if filepath.IsAbs(rel) || source.IsFileURL(url) {
 			return source.Normalize(url)
 		}
 	}
