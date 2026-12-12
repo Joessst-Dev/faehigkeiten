@@ -10,6 +10,7 @@ for many coding agents at once, and keeps them up to date.
 - **See licenses**: the license of every skill, from its `SKILL.md`, its own license file or its repository's.
 - **Track updates** per skill, by **version** (from `SKILL.md` frontmatter), by **content hash** (for skills without a version), or not at all.
 - **Work alongside [`npx skills`](https://github.com/vercel-labs/skills)**: its lockfiles are read and kept up to date, so a team can use either tool.
+- **Bundle your skills**: save skills from any repositories under a name (e.g. `go-starter`) and install them all into a new project in one step.
 
 ## Install
 
@@ -50,6 +51,12 @@ Run `faehigkeiten` (or `fgk`) without arguments to start the TUI:
 - **Favourite skills**: the skills you marked as favourites, from every repository; <kbd>enter</kbd> opens a skill's
   repository to install it, <kbd>d</kbd> removes it from the favourites. In the skill lists of a repository and of installed
   skills, <kbd>f</kbd> marks a skill as a favourite (★) and <kbd>F</kbd> shows only favourites
+- **Skill bundles**: your named collections of skills (see [Bundles](#bundles)). <kbd>enter</kbd> opens a bundle, which lists its
+  skills and installs them all with <kbd>enter</kbd> (<kbd>d</kbd> removes a skill from it); on the list of bundles,
+  <kbd>n</kbd> creates one, <kbd>e</kbd> renames it or changes its description, <kbd>d</kbd> deletes it, <kbd>x</kbd>
+  exports it to a file and <kbd>i</kbd> imports one. Add skills to a bundle with <kbd>b</kbd> on the skills of a
+  repository (all selected ones), a version in the version list (installed pinned), a favourite or an installed skill,
+  and with <kbd>ctrl+b</kbd> on a search result; <kbd>B</kbd> on the installed skills saves all of them as a bundle
 - **Change target**: switch between a project directory and the global scope
 
 The install wizard asks for the target (project or global), the agents, and the tracking mode.
@@ -88,6 +95,14 @@ fgk fav add anthropics/skills pdf docx                     # mark skills as favo
 fgk fav ls                                                 # list favourites
 fgk fav rm anthropics/skills docx
 fgk search --favourites pdf                                # only favourites (also: list, install --list)
+fgk bundle add go-starter samber/cc-skills-golang golang-cli golang-testing@1.2.0  # add skills to a bundle
+fgk bundle add go-starter --installed                      # …or the skills installed in this project
+fgk bundle show go-starter                                 # skills of a bundle (also: bundle ls)
+fgk bundle install go-starter -p ~/code/new-service        # install every skill of the bundle
+fgk bundle rm go-starter golang-testing                    # remove a skill from the bundle
+fgk bundle export go-starter -o go-starter.yaml            # share a bundle…
+fgk bundle import go-starter.yaml --name team-go           # …and import it elsewhere
+fgk list --bundle go-starter                               # installed skills that came from a bundle
 fgk repo add my-org/skills --ref main
 fgk agents                                                 # supported agents and their directories
 ```
@@ -114,6 +129,7 @@ skills:
     agents: [claude-code]
     tracking: hash
     hash: sha256:6a01b6dc757b8856d7eba5e9985d8550783f946d7afdf86402ba324b93239fc0
+    bundles: [docs]          # bundles it was installed from, if any
     license: Apache-2.0
     license_file: LICENSE
     installed_at: 2026-10-08T18:52:16Z
@@ -227,6 +243,27 @@ To start sharing from the fgk side, run `fgk init --skills-lock`: it creates an 
 created the file with `npx skills`, skills fgk installed before are recorded with fgk's next change, or
 right away with `fgk init --skills-lock`.
 
+## Bundles
+
+A bundle is a named collection of skills from any number of repositories, for example the skills you want
+in every new Go project. Bundles are stored in your [configuration](#configuration), so they are available in
+every project; `fgk bundle install <bundle>` (or <kbd>enter</kbd> on a bundle in the TUI) installs all their
+skills with the usual target, agent and tracking choices.
+
+- A skill is installed at the newest version of its branch or tag, unless it was added with a version
+  (`skill@1.2.0`, or <kbd>b</kbd> on an older version in the TUI): then it is installed **pinned** at that version.
+  Adding the skill again with `@latest` removes the version.
+- `fgk bundle add <bundle> --installed` (or <kbd>B</kbd> on the installed skills) adds the skills installed in a
+  project; pinned skills keep their version. Skills without a source (local only) cannot be part of a bundle.
+- Skills installed from a bundle record it in the lockfile (`bundles: [go-starter]`), which `fgk list` shows in its
+  `BUNDLES` column and `fgk list --bundle <bundle>` filters by. Updating or reinstalling a skill from the same
+  source keeps it; renaming, changing or deleting a bundle does not change lockfiles or installed skills.
+- If some skills of a bundle cannot be fetched, the others are installed and the missing ones are reported;
+  the CLI then exits with status 1.
+- `fgk bundle export` writes a bundle as YAML (the same fields as in the configuration) to share it; `fgk bundle
+  import` reads it back, under another name with `--name`, or replacing a bundle of the same name with `--force`.
+  Skills from local directories only work on machines where that directory exists.
+
 ## Licenses
 
 The license of a skill is taken from, in order:
@@ -267,6 +304,17 @@ favourites:                  # skills marked with f in the TUI or `fgk fav add`
   - name: pdf
     url: https://github.com/anthropics/skills
     path: skills/pdf
+bundles:                     # your skill bundles (`fgk bundle`, or Skill bundles in the TUI)
+  - name: go-starter
+    description: Skills for new Go projects
+    skills:
+      - name: golang-cli
+        url: https://github.com/samber/cc-skills-golang
+        path: skills/golang-cli
+      - name: golang-testing
+        url: https://github.com/samber/cc-skills-golang
+        path: skills/golang-testing
+        version: 1.2.0       # optional: install pinned at this version
 ```
 
 Repositories are cloned shallowly into the user cache directory. `FAEHIGKEITEN_CONFIG_DIR` and

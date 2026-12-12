@@ -142,6 +142,18 @@ var _ = Describe("Check and Apply", func() {
 		}
 	})
 
+	It("keeps the bundles of updated skills", func() {
+		e, _ := lf.Get("ver")
+		e.Bundles = []string{"go"}
+		lf.Upsert(e)
+		Expect(testutil.Commit(repo, origin, map[string]string{"skills/ver/SKILL.md": testutil.SkillMD("ver", "versioned", "1.1.0")}, "bump")).To(Succeed())
+		updated, err := update.Apply(in, statusFor(update.Check(ctx, mgr, in), "ver"))
+		Expect(err).NotTo(HaveOccurred())
+		Expect(updated.Bundles).To(Equal([]string{"go"}))
+		e, _ = lf.Get("ver")
+		Expect(e.Bundles).To(Equal([]string{"go"}))
+	})
+
 	It("does not replace directories outside the project through a symlink", func() {
 		if runtime.GOOS == "windows" {
 			Skip("symlinks need privileges on Windows")

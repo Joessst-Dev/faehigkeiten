@@ -64,6 +64,8 @@ type Entry struct {
 	Hash    string `yaml:"hash,omitempty"`
 	// Pinned entries were installed at a chosen version and are not updated.
 	Pinned bool `yaml:"pinned,omitempty"`
+	// Bundles lists the bundles the skill was installed from.
+	Bundles []string `yaml:"bundles,omitempty"`
 	// License is the ID of the skill's license and LicenseFile its license
 	// file relative to the source root (see skill.License).
 	License     string `yaml:"license,omitempty"`

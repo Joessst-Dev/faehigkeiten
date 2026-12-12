@@ -79,6 +79,7 @@ type Config struct {
 	defaultAgents []string
 	agents        map[string]AgentOverride
 	favourites    []Favourite
+	bundles       []Bundle
 }
 
 // fileConfig is the on-disk form of Config.
@@ -87,13 +88,20 @@ type fileConfig struct {
 	DefaultAgents []string                 `yaml:"default_agents,omitempty"`
 	Agents        map[string]AgentOverride `yaml:"agents,omitempty"`
 	Favourites    []Favourite              `yaml:"favourites,omitempty"`
+	Bundles       []Bundle                 `yaml:"bundles,omitempty"`
 }
 
 // MarshalYAML implements yaml.Marshaler.
 func (c *Config) MarshalYAML() (any, error) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	return fileConfig{Repos: slices.Clone(c.repos), DefaultAgents: slices.Clone(c.defaultAgents), Agents: maps.Clone(c.agents), Favourites: slices.Clone(c.favourites)}, nil
+	return fileConfig{
+		Repos:         slices.Clone(c.repos),
+		DefaultAgents: slices.Clone(c.defaultAgents),
+		Agents:        maps.Clone(c.agents),
+		Favourites:    slices.Clone(c.favourites),
+		Bundles:       cloneBundles(c.bundles),
+	}, nil
 }
 
 // UnmarshalYAML implements yaml.Unmarshaler.
@@ -103,7 +111,7 @@ func (c *Config) UnmarshalYAML(n *yaml.Node) error {
 		return err
 	}
 	c.mu.Lock()
-	c.repos, c.defaultAgents, c.agents, c.favourites = f.Repos, f.DefaultAgents, f.Agents, f.Favourites
+	c.repos, c.defaultAgents, c.agents, c.favourites, c.bundles = f.Repos, f.DefaultAgents, f.Agents, f.Favourites, f.Bundles
 	c.mu.Unlock()
 	return nil
 }
@@ -329,9 +337,9 @@ func (c *Config) RemoveFavourite(url, path string) bool {
 // Replace sets all settings of c to those of o, for example after o was
 // loaded from the file and changed.
 func (c *Config) Replace(o *Config) {
-	repos, defaults, agents, favs := o.RepoList(), o.DefaultAgentList(), o.AgentOverrides(), o.FavouriteList()
+	repos, defaults, agents, favs, bundles := o.RepoList(), o.DefaultAgentList(), o.AgentOverrides(), o.FavouriteList(), o.BundleList()
 	c.mu.Lock()
-	c.repos, c.defaultAgents, c.agents, c.favourites = repos, defaults, agents, favs
+	c.repos, c.defaultAgents, c.agents, c.favourites, c.bundles = repos, defaults, agents, favs, bundles
 	c.mu.Unlock()
 }
 

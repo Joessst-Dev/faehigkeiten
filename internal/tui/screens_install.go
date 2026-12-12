@@ -62,10 +62,17 @@ type installDoneMsg struct {
 	saveErr error
 }
 
+// wizardItem is a skill the wizard installs, from the checkout co, with the
+// version selector passed to app.Prepare.
+type wizardItem struct {
+	co    *source.Checkout
+	skill skill.Skill
+	sel   app.Selector
+}
+
 type wizardScreen struct {
 	env    *env
-	co     *source.Checkout
-	skills []skill.Skill
+	items  []wizardItem
 	step   wizardStep
 	target install.Target
 	agents *pickList
@@ -73,23 +80,56 @@ type wizardScreen struct {
 	spin   spinner.Model
 	res    installDoneMsg
 	force  bool
-	// sel is passed to app.Prepare for every skill.
-	sel app.Selector
-	// pins maps the names of skills that will be installed pinned to their
+	// heading says what is installed; bundle names the bundle it comes from.
+	heading, bundle string
+	// refreshHistory updates the cached history of each source before
+	// looking up versions; the versions screen already did that.
+	refreshHistory bool
+	// pins maps the indexes of items that will be installed pinned to their
 	// version. Pinned skills need no tracking mode.
-	pins map[string]string
+	pins map[int]string
 	err  error
 }
 
+// newWizard installs skills of the checkout co.
 func newWizard(e *env, co *source.Checkout, skills []skill.Skill) *wizardScreen {
-	w := &wizardScreen{env: e, co: co, skills: skills, target: e.target, spin: newSpinner()}
+	items := make([]wizardItem, len(skills))
+	names := make([]string, len(skills))
+	for i, s := range skills {
+		items[i], names[i] = wizardItem{co: co, skill: s}, s.Name
+	}
+	heading := fmt.Sprintf("Installing %s from %s", accentStyle.Render(strings.Join(names, ", ")), source.DisplayName(co.URL))
+	return newWizardFor(e, items, heading)
+}
+
+// newBundleWizard installs the skills of bundle b that could be loaded.
+func newBundleWizard(e *env, b config.Bundle, loaded []app.BundleItem) *wizardScreen {
+	items := make([]wizardItem, len(loaded))
+	for i, it := range loaded {
+		items[i] = wizardItem{co: it.Checkout, skill: it.Skill, sel: it.Selector()}
+	}
+	heading := fmt.Sprintf("Installing bundle %s (%s)", accentStyle.Render(b.Name), plural(len(items), "skill", "skills"))
+	w := newWizardFor(e, items, heading)
+	w.bundle, w.refreshHistory = b.Name, true
+	return w
+}
+
+func newWizardFor(e *env, items []wizardItem, heading string) *wizardScreen {
+	w := &wizardScreen{env: e, items: items, heading: heading, target: e.target, spin: newSpinner()}
 	w.track = newPickList(w.trackingItems(), false)
 	return w
 }
 
+// setSel installs every skill with sel.
+func (w *wizardScreen) setSel(sel app.Selector) {
+	for i := range w.items {
+		w.items[i].sel = sel
+	}
+}
+
 func (w *wizardScreen) trackingItems() []pickItem {
-	if len(w.skills) == 1 {
-		s := w.skills[0]
+	if len(w.items) == 1 {
+		s := w.items[0].skill
 		return trackingOptions(s, func(t lock.Tracking) string { return trackingDesc(t, s) })
 	}
 	var items []pickItem
@@ -194,12 +234,12 @@ func (w *wizardScreen) chosenAgents() []agent.Agent {
 	return out
 }
 
-// pinsFor lists the skills that installing with in pins.
-func (w *wizardScreen) pinsFor(in *install.Installer) map[string]string {
-	pins := map[string]string{}
-	for _, s := range w.skills {
-		if p := app.PinFor(in, w.co, s, w.sel); p.Pinned {
-			pins[s.Name] = p.Version
+// pinsFor lists the items that installing with in pins.
+func (w *wizardScreen) pinsFor(in *install.Installer) map[int]string {
+	pins := map[int]string{}
+	for i, it := range w.items {
+		if p := app.PinFor(in, it.co, it.skill, it.sel); p.Pinned {
+			pins[i] = p.Version
 		}
 	}
 	return pins
@@ -207,50 +247,50 @@ func (w *wizardScreen) pinsFor(in *install.Installer) map[string]string {
 
 // allPinned reports whether every skill is installed pinned, so no tracking
 // mode needs to be chosen.
-func (w *wizardScreen) allPinned() bool { return len(w.pins) == len(w.skills) }
+func (w *wizardScreen) allPinned() bool { return len(w.pins) == len(w.items) }
 
-// planLabel describes how s will be installed and tracked.
-func (w *wizardScreen) planLabel(s skill.Skill) string {
-	if v, ok := w.pins[s.Name]; ok {
+// planLabel describes how the i-th item will be installed and tracked.
+func (w *wizardScreen) planLabel(i int) string {
+	if v, ok := w.pins[i]; ok {
 		return install.PinLabel(v)
 	}
-	return trackingLabel(w.trackingFor(s))
+	return trackingLabel(w.trackingFor(i))
 }
 
-func (w *wizardScreen) trackingFor(s skill.Skill) lock.Tracking {
-	if _, ok := w.pins[s.Name]; ok {
+func (w *wizardScreen) trackingFor(i int) lock.Tracking {
+	if _, ok := w.pins[i]; ok {
 		return lock.TrackVersion
 	}
 	it, _ := w.track.Current()
 	if t, ok := it.Value.(lock.Tracking); ok {
 		return t
 	}
-	return policies[it.Value.(int)].pick(s)
+	return policies[it.Value.(int)].pick(w.items[i].skill)
 }
 
 func (w *wizardScreen) run() tea.Cmd {
 	w.step = stepRunning
-	e, co, skills, target, agents, force, sel := w.env, w.co, w.skills, w.target, w.chosenAgents(), w.force, w.sel
-	tracking := make([]lock.Tracking, len(skills))
-	for i, s := range skills {
-		tracking[i] = w.trackingFor(s)
+	e, items, target, agents, force, bundle, refresh := w.env, w.items, w.target, w.chosenAgents(), w.force, w.bundle, w.refreshHistory
+	tracking := make([]lock.Tracking, len(items))
+	for i := range items {
+		tracking[i] = w.trackingFor(i)
 	}
 	return tea.Batch(w.spin.Tick, async(w, func() tea.Msg {
 		in, err := e.app.Installer(target)
 		if err != nil {
 			return installDoneMsg{saveErr: err}
 		}
+		refresher := app.HistoryRefresher{}
 		var res []installResult
-		for i, s := range skills {
-			// The versions screen already updated the history.
-			req, err := e.app.Prepare(e.ctx, in, co, s, sel, false)
+		for i, it := range items {
+			req, err := e.app.Prepare(e.ctx, in, it.co, it.skill, it.sel, refresh && refresher.Refresh(it.co, it.sel))
 			if err != nil {
-				res = append(res, installResult{name: s.Name, err: err})
+				res = append(res, installResult{name: it.skill.Name, err: err})
 				continue
 			}
-			req.Agents, req.Tracking, req.Force = agents, tracking[i], force
+			req.Agents, req.Tracking, req.Force, req.Bundle = agents, tracking[i], force, bundle
 			entry, err := in.Install(req)
-			res = append(res, installResult{name: s.Name, entry: entry, err: err})
+			res = append(res, installResult{name: it.skill.Name, entry: entry, err: err})
 		}
 		return installDoneMsg{results: res, saveErr: in.Lock.Save()}
 	}))
@@ -335,11 +375,7 @@ func (w *wizardScreen) hasConflicts() bool {
 
 func (w *wizardScreen) View() string {
 	var b strings.Builder
-	names := make([]string, len(w.skills))
-	for i, s := range w.skills {
-		names[i] = s.Name
-	}
-	fmt.Fprintf(&b, "Installing %s from %s\n", accentStyle.Render(strings.Join(names, ", ")), source.DisplayName(w.co.URL))
+	b.WriteString(w.heading + "\n")
 	fmt.Fprintf(&b, "%s\n\n", subtleStyle.Render("into "+describeTarget(w.target)))
 	h := w.env.bodyHeight() - 4
 	switch w.step {
@@ -357,8 +393,8 @@ func (w *wizardScreen) View() string {
 			agents = append(agents, a.Name)
 		}
 		fmt.Fprintf(&b, "Agents:   %s\n", strings.Join(agents, ", "))
-		for _, s := range w.skills {
-			fmt.Fprintf(&b, "%-24s %s\n", s.Name, subtleStyle.Render(w.planLabel(s)))
+		for i, it := range w.items {
+			fmt.Fprintf(&b, "%-24s %s\n", it.skill.Name, subtleStyle.Render(w.planLabel(i)))
 		}
 		b.WriteString("\nPress enter to install.")
 	case stepRunning:
@@ -447,9 +483,9 @@ func (s *installedScreen) Help() string {
 			return init + "u check updates • t change target • / filter"
 		}
 		if _, unmanaged := it.Value.(install.Found); unmanaged {
-			return init + "space select • a select all • m manage • l license • d remove • u check updates • t change target • F favourites only • / filter"
+			return init + "space select • a select all • m manage • l license • d remove • B save as bundle • u check updates • t change target • F favourites only • / filter"
 		}
-		return init + "c change tracking • l license • f favourite • d remove • u check updates • t change target • F favourites only • / filter"
+		return init + "c change tracking • l license • f favourite • b add to bundle • B save as bundle • d remove • u check updates • t change target • F favourites only • / filter"
 	}
 	return init + "u check updates • t change target • F favourites only • / filter"
 }
@@ -473,6 +509,10 @@ func (s *installedScreen) reload() {
 	found := in.Unmanaged()
 	items := make([]pickItem, 0, len(in.Lock.Skills)+len(found))
 	for _, e := range in.Lock.Skills {
+		desc := source.DisplayName(e.Source) + " • " + strings.Join(e.Agents, ", ")
+		if len(e.Bundles) > 0 {
+			desc += " • bundle " + strings.Join(e.Bundles, ", ")
+		}
 		badge := install.Describe(e)
 		if in.Missing(e) {
 			badge = "missing"
@@ -481,7 +521,7 @@ func (s *installedScreen) reload() {
 		items = append(items, pickItem{
 			Title:   e.Name,
 			Badge:   badge,
-			Desc:    withLicense(source.DisplayName(e.Source)+" • "+strings.Join(e.Agents, ", "), install.License(e).Label()),
+			Desc:    withLicense(desc, install.License(e).Label()),
 			NoCheck: true,
 			Starred: s.env.app.Config.IsFavourite(e.Source, e.Path),
 			Value:   e,
@@ -674,6 +714,33 @@ func (s *installedScreen) Update(msg tea.Msg) tea.Cmd {
 		s.notify(toggleStar(s.env, s.list, it, config.Favourite{Name: e.Name, URL: e.Source, Ref: e.Ref, Path: e.Path}))
 	case "F":
 		s.list.SetFavouritesOnly(!s.list.FavouritesOnly())
+	case "b":
+		it, ok := s.list.Current()
+		if !ok {
+			return nil
+		}
+		e, _ := it.Value.(lock.Entry)
+		bs, ok := app.BundleSkillFromEntry(e)
+		if !ok {
+			s.notify("", errors.New("manage the skill with a source to add it to a bundle"))
+			return nil
+		}
+		return push(newBundlePicker(s.env, []config.BundleSkill{bs}, func(msg string) { s.notify(msg, nil) }))
+	case "B":
+		if s.in == nil {
+			return nil
+		}
+		skills, skipped := app.BundleSkillsFromInstalled(s.in.Lock.Skills)
+		if len(skills) == 0 {
+			s.notify("", errors.New("no installed skills with a source to save as a bundle"))
+			return nil
+		}
+		return push(newBundlePicker(s.env, skills, func(msg string) {
+			if len(skipped) > 0 {
+				msg += " • left out local-only " + strings.Join(skipped, ", ")
+			}
+			s.notify(msg, nil)
+		}))
 	case "u":
 		return push(newUpdatesScreen(s.env))
 	case "t":

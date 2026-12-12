@@ -1,0 +1,661 @@
+package tui
+
+import (
+	"errors"
+	"fmt"
+	"os"
+	"path/filepath"
+	"slices"
+	"strings"
+
+	"github.com/charmbracelet/bubbles/spinner"
+	"github.com/charmbracelet/bubbles/textinput"
+	tea "github.com/charmbracelet/bubbletea"
+
+	"github.com/Joessst-Dev/faehigkeiten/internal/agent"
+	"github.com/Joessst-Dev/faehigkeiten/internal/app"
+	"github.com/Joessst-Dev/faehigkeiten/internal/config"
+	"github.com/Joessst-Dev/faehigkeiten/internal/install"
+	"github.com/Joessst-Dev/faehigkeiten/internal/source"
+)
+
+// addToBundle adds skills to the bundle named name, creating it if needed,
+// and returns a message for the user.
+func addToBundle(e *env, name string, skills []config.BundleSkill) (string, error) {
+	var added, updated int
+	err := commit(e, func(cfg *config.Config) error {
+		for _, s := range skills {
+			switch ch, err := cfg.AddToBundle(name, s); {
+			case err != nil:
+				return err
+			case ch == config.BundleAdded:
+				added++
+			case ch == config.BundleUpdated:
+				updated++
+			}
+		}
+		return nil
+	})
+	if err != nil {
+		return "", err
+	}
+	if len(skills) == 1 {
+		switch n := skills[0].Name; {
+		case added == 1:
+			return "added " + n + " to " + name, nil
+		case updated == 1:
+			return "updated " + n + " in " + name, nil
+		default:
+			return n + " is already in " + name, nil
+		}
+	}
+	msg := "added " + plural(added, "skill", "skills") + " to " + name
+	if updated > 0 {
+		msg += fmt.Sprintf(", updated %d", updated)
+	}
+	if same := len(skills) - added - updated; same > 0 {
+		msg += fmt.Sprintf(" (%d already in it)", same)
+	}
+	return msg, nil
+}
+
+// bundleDesc describes a bundle in a list.
+func bundleDesc(b config.Bundle) string {
+	desc := plural(len(b.Skills), "skill", "skills")
+	if b.Description != "" {
+		desc += " • " + b.Description
+	}
+	return desc
+}
+
+// bundleBadge describes which version of s a bundle installs.
+func bundleBadge(s config.BundleSkill) string {
+	if s.Version == "" {
+		return "latest"
+	}
+	return install.PinLabel(s.Version)
+}
+
+// ---- add skills to a bundle ----
+
+// newBundleItem is the value of the list row that creates a bundle.
+type newBundleItem struct{}
+
+type bundlePicker struct {
+	env    *env
+	skills []config.BundleSkill
+	list   *pickList
+	onDone func(msg string)
+	err    error
+}
+
+// newBundlePicker adds skills to a bundle the user picks or creates, then
+// reports the result with onDone.
+func newBundlePicker(e *env, skills []config.BundleSkill, onDone func(string)) *bundlePicker {
+	bundles := e.app.Config.BundleList()
+	config.SortBundles(bundles)
+	items := []pickItem{{Title: "+ New bundle…", Desc: "Create a bundle with " + skillNames(skills), Value: newBundleItem{}}}
+	for _, b := range bundles {
+		it := pickItem{Title: b.Name, Desc: bundleDesc(b), Value: b.Name}
+		if containsAll(b, skills) {
+			it.Badge = "already in it"
+		}
+		items = append(items, it)
+	}
+	l := newPickList(items, false)
+	if len(bundles) > 0 {
+		l.Focus(func(it pickItem) bool { _, isNew := it.Value.(newBundleItem); return !isNew })
+	}
+	return &bundlePicker{env: e, skills: skills, list: l, onDone: onDone}
+}
+
+// skillNames lists the names of skills, or counts them when there are many.
+func skillNames(skills []config.BundleSkill) string {
+	if len(skills) > 3 {
+		return plural(len(skills), "skill", "skills")
+	}
+	names := make([]string, len(skills))
+	for i, s := range skills {
+		names[i] = s.Name
+	}
+	return strings.Join(names, ", ")
+}
+
+// containsAll reports whether b holds every one of skills, as given.
+func containsAll(b config.Bundle, skills []config.BundleSkill) bool {
+	for _, s := range skills {
+		if !slices.Contains(b.Skills, s) {
+			return false
+		}
+	}
+	return true
+}
+
+func (s *bundlePicker) newBundleForm() *bundleFormScreen {
+	return newBundleForm(s.env, "", "", func(cfg *config.Config, name, desc string) error {
+		if _, ok := cfg.Bundle(name); ok {
+			return fmt.Errorf("%w: %s; pick it from the list instead", config.ErrBundleExists, name)
+		}
+		return cfg.CreateBundle(config.Bundle{Name: name, Description: desc})
+	}, func(name string) {
+		msg, err := addToBundle(s.env, name, s.skills)
+		if err != nil {
+			msg = err.Error()
+		}
+		s.onDone(msg)
+	})
+}
+
+// Init asks for a name right away when there are no bundles yet.
+func (s *bundlePicker) Init() tea.Cmd {
+	if len(s.list.items) == 1 {
+		return replace(s.newBundleForm())
+	}
+	return nil
+}
+
+func (s *bundlePicker) Title() string { return "Add to bundle" }
+func (s *bundlePicker) Help() string  { return "enter add • / filter" }
+
+func (s *bundlePicker) Update(msg tea.Msg) tea.Cmd {
+	k, ok := msg.(tea.KeyMsg)
+	if !ok {
+		return nil
+	}
+	if handled, cmd := s.list.Update(k); handled {
+		return cmd
+	}
+	switch k.String() {
+	case "esc":
+		return pop
+	case "enter":
+		it, ok := s.list.Current()
+		if !ok {
+			return nil
+		}
+		name, ok := it.Value.(string)
+		if !ok {
+			return replace(s.newBundleForm())
+		}
+		msg, err := addToBundle(s.env, name, s.skills)
+		if err != nil {
+			s.err = err
+			return nil
+		}
+		s.onDone(msg)
+		return pop
+	}
+	return nil
+}
+
+func (s *bundlePicker) View() string {
+	v := "Add " + accentStyle.Render(skillNames(s.skills)) + " to which bundle?\n\n" + s.list.View(s.env.bodyWidth(), s.env.bodyHeight()-3)
+	if s.err != nil {
+		v += "\n" + errStyle.Render(s.err.Error())
+	}
+	return v
+}
+
+// ---- bundle name and description ----
+
+type bundleFormScreen struct {
+	env     *env
+	form    form
+	editing bool
+	save    func(cfg *config.Config, name, desc string) error
+	onSaved func(name string)
+}
+
+// newBundleForm asks for the name and description of a bundle, prefilled
+// with name and desc when one is edited, and saves them with save.
+func newBundleForm(e *env, name, desc string, save func(*config.Config, string, string) error, onSaved func(string)) *bundleFormScreen {
+	n := formInput("name: ", name, "e.g. go-starter")
+	n.Width = 40
+	d := formInput("description (optional): ", desc, "")
+	return &bundleFormScreen{env: e, form: form{inputs: []textinput.Model{n, d}}, editing: name != "", save: save, onSaved: onSaved}
+}
+
+func (s *bundleFormScreen) Init() tea.Cmd { return s.form.Focus() }
+func (s *bundleFormScreen) Title() string {
+	if s.editing {
+		return "Edit bundle"
+	}
+	return "New bundle"
+}
+func (s *bundleFormScreen) Help() string { return "tab next field • enter save" }
+
+func (s *bundleFormScreen) Update(msg tea.Msg) tea.Cmd {
+	k, ok := msg.(tea.KeyMsg)
+	if !ok {
+		return nil
+	}
+	switch k.String() {
+	case "esc":
+		return pop
+	case "enter":
+		name, desc := s.form.value(0), s.form.value(1)
+		if err := config.ValidateBundleName(name); err != nil {
+			s.form.err = err
+			return nil
+		}
+		if err := commit(s.env, func(cfg *config.Config) error { return s.save(cfg, name, desc) }); err != nil {
+			s.form.err = err
+			return nil
+		}
+		if s.onSaved != nil {
+			s.onSaved(name)
+		}
+		return pop
+	}
+	return s.form.Update(k)
+}
+
+func (s *bundleFormScreen) View() string {
+	return s.form.View("A bundle is a named collection of skills from any repositories, installed\ntogether, for example into every new project of one kind.")
+}
+
+// ---- bundles ----
+
+type bundlesScreen struct {
+	env     *env
+	list    *pickList
+	confirm string // bundle awaiting confirmation of its deletion
+	msg     string
+	msgErr  bool
+}
+
+func newBundlesScreen(e *env) *bundlesScreen {
+	l := newPickList(nil, false)
+	l.emptyMsg = "no bundles yet — press n to create one, or b on skills to add them to one"
+	s := &bundlesScreen{env: e, list: l}
+	s.reload()
+	return s
+}
+
+func (s *bundlesScreen) reload() {
+	bundles := s.env.app.Config.BundleList()
+	config.SortBundles(bundles)
+	items := make([]pickItem, 0, len(bundles))
+	for _, b := range bundles {
+		items = append(items, pickItem{Title: b.Name, Desc: bundleDesc(b), Value: b})
+	}
+	s.list.SetItems(items)
+}
+
+// notify shows msg, or err when it is set.
+func (s *bundlesScreen) notify(msg string, err error) {
+	s.msg, s.msgErr = msg, err != nil
+	if err != nil {
+		s.msg = err.Error()
+	}
+}
+
+func (s *bundlesScreen) Init() tea.Cmd   { return nil }
+func (s *bundlesScreen) Resume() tea.Cmd { s.reload(); return nil }
+func (s *bundlesScreen) Title() string   { return "Bundles" }
+func (s *bundlesScreen) Help() string {
+	if s.confirm != "" {
+		return "y confirm • n cancel"
+	}
+	return "enter open • n new • e edit • d delete • x export • i import • / filter"
+}
+
+func (s *bundlesScreen) Update(msg tea.Msg) tea.Cmd {
+	k, ok := msg.(tea.KeyMsg)
+	if !ok {
+		return nil
+	}
+	if s.confirm != "" {
+		name := s.confirm
+		s.confirm = ""
+		if k.String() != "y" {
+			return nil
+		}
+		err := commit(s.env, func(cfg *config.Config) error {
+			cfg.DeleteBundle(name)
+			return nil
+		})
+		s.notify("deleted "+name, err)
+		s.reload()
+		return nil
+	}
+	if handled, cmd := s.list.Update(k); handled {
+		return cmd
+	}
+	switch k.String() {
+	case "esc":
+		return pop
+	case "n":
+		return push(newBundleForm(s.env, "", "", func(cfg *config.Config, name, desc string) error {
+			return cfg.CreateBundle(config.Bundle{Name: name, Description: desc})
+		}, func(name string) { s.notify("created "+name, nil) }))
+	case "i":
+		return push(newBundleFileScreen(s.env, "", func(msg string) { s.notify(msg, nil) }))
+	}
+	it, ok := s.list.Current()
+	if !ok {
+		return nil
+	}
+	b := it.Value.(config.Bundle)
+	switch k.String() {
+	case "enter":
+		return push(newBundleScreen(s.env, b.Name))
+	case "e":
+		return push(newBundleForm(s.env, b.Name, b.Description, func(cfg *config.Config, name, desc string) error {
+			if err := cfg.RenameBundle(b.Name, name); err != nil {
+				return err
+			}
+			return cfg.SetBundleDescription(name, desc)
+		}, func(name string) { s.notify("saved "+name, nil) }))
+	case "d":
+		s.confirm = b.Name
+	case "x":
+		return push(newBundleFileScreen(s.env, b.Name, func(msg string) { s.notify(msg, nil) }))
+	}
+	return nil
+}
+
+func (s *bundlesScreen) View() string {
+	v := s.list.View(s.env.bodyWidth(), s.env.bodyHeight()-1)
+	switch {
+	case s.confirm != "":
+		v += "\n" + warnStyle.Render("Delete bundle "+s.confirm+"? Installed skills stay installed. (y/n)")
+	case s.msg == "":
+	case s.msgErr:
+		v += "\n" + errStyle.Render(s.msg)
+	default:
+		v += "\n" + okStyle.Render(s.msg)
+	}
+	return v
+}
+
+// ---- export and import ----
+
+type bundleFileScreen struct {
+	env    *env
+	bundle string // bundle to export; "" imports
+	form   form
+	onDone func(msg string)
+}
+
+// newBundleFileScreen exports the bundle named bundle to a file, or with an
+// empty bundle imports one from a file.
+func newBundleFileScreen(e *env, bundle string, onDone func(string)) *bundleFileScreen {
+	dir := e.target.ProjectRoot
+	if e.target.Scope == agent.ScopeGlobal || dir == "" {
+		dir = e.app.Home
+	}
+	path := ""
+	if bundle != "" {
+		path = filepath.Join(dir, bundle+".bundle.yaml")
+	}
+	p := formInput("file: ", path, filepath.Join(dir, "my-bundle.bundle.yaml"))
+	p.Width = 70
+	inputs := []textinput.Model{p}
+	if bundle == "" {
+		inputs = append(inputs, formInput("name (optional): ", "", "keep the name in the file"))
+	}
+	return &bundleFileScreen{env: e, bundle: bundle, form: form{inputs: inputs}, onDone: onDone}
+}
+
+func (s *bundleFileScreen) Init() tea.Cmd { return s.form.Focus() }
+func (s *bundleFileScreen) Title() string {
+	if s.bundle != "" {
+		return "Export " + s.bundle
+	}
+	return "Import bundle"
+}
+func (s *bundleFileScreen) Help() string {
+	if s.bundle != "" {
+		return "enter export"
+	}
+	return "tab next field • enter import"
+}
+
+func (s *bundleFileScreen) Update(msg tea.Msg) tea.Cmd {
+	k, ok := msg.(tea.KeyMsg)
+	if !ok {
+		return nil
+	}
+	switch k.String() {
+	case "esc":
+		return pop
+	case "enter":
+		path := s.form.value(0)
+		if path == "" {
+			s.form.err = errors.New("enter a file name")
+			return nil
+		}
+		var msg string
+		var err error
+		if s.bundle != "" {
+			msg, err = s.export(path)
+		} else {
+			msg, err = s.importFile(path, s.form.value(1))
+		}
+		if err != nil {
+			s.form.err = err
+			return nil
+		}
+		s.onDone(msg)
+		return pop
+	}
+	return s.form.Update(k)
+}
+
+func (s *bundleFileScreen) export(path string) (string, error) {
+	b, ok := s.env.app.Config.Bundle(s.bundle)
+	if !ok {
+		return "", fmt.Errorf("%w: %s", config.ErrBundleNotFound, s.bundle)
+	}
+	data, err := config.MarshalBundle(b)
+	if err != nil {
+		return "", err
+	}
+	if err := os.WriteFile(path, data, 0o644); err != nil {
+		return "", err
+	}
+	return "exported " + b.Name + " to " + path, nil
+}
+
+func (s *bundleFileScreen) importFile(path, name string) (string, error) {
+	data, err := os.ReadFile(path)
+	if err != nil {
+		return "", err
+	}
+	b, err := config.ParseBundle(data)
+	if err != nil {
+		return "", err
+	}
+	if name != "" {
+		b.Name = name
+	}
+	err = commit(s.env, func(cfg *config.Config) error {
+		if _, exists := cfg.Bundle(b.Name); exists {
+			return fmt.Errorf("%w: %s; enter another name", config.ErrBundleExists, b.Name)
+		}
+		return cfg.PutBundle(b)
+	})
+	if err != nil {
+		return "", err
+	}
+	return fmt.Sprintf("imported %s (%s)", b.Name, plural(len(b.Skills), "skill", "skills")), nil
+}
+
+func (s *bundleFileScreen) View() string {
+	if s.bundle != "" {
+		return s.form.View("Write " + s.bundle + " to a file to share it. Import it with i on the bundles screen or\n`faehigkeiten bundle import`. Skills from local directories only work where they exist.")
+	}
+	return s.form.View("Import a bundle exported with x on the bundles screen or `faehigkeiten bundle export`.")
+}
+
+// ---- one bundle ----
+
+type bundleLoadedMsg struct{ items []app.BundleItem }
+
+type bundleScreen struct {
+	env     *env
+	name    string
+	bundle  config.Bundle
+	items   []app.BundleItem
+	list    *pickList
+	spin    spinner.Model
+	loading bool
+	msg     string
+	msgErr  bool
+	err     error
+}
+
+func newBundleScreen(e *env, name string) *bundleScreen {
+	l := newPickList(nil, false)
+	l.emptyMsg = "no skills yet — press b on skills of a repository, search results, favourites or installed skills"
+	return &bundleScreen{env: e, name: name, list: l, spin: newSpinner()}
+}
+
+func (s *bundleScreen) Title() string { return s.name }
+func (s *bundleScreen) Help() string {
+	if s.loading {
+		return ""
+	}
+	return "enter install • d remove from bundle • l license • / filter • r refresh"
+}
+
+func (s *bundleScreen) Init() tea.Cmd { return s.load(false) }
+
+func (s *bundleScreen) load(refresh bool) tea.Cmd {
+	b, ok := s.env.app.Config.Bundle(s.name)
+	if !ok {
+		s.err = fmt.Errorf("%w: %s", config.ErrBundleNotFound, s.name)
+		return nil
+	}
+	s.bundle, s.loading, s.err = b, true, nil
+	e := s.env
+	return tea.Batch(s.spin.Tick, async(s, func() tea.Msg {
+		return bundleLoadedMsg{e.app.LoadBundle(e.ctx, b, refresh)}
+	}))
+}
+
+func (s *bundleScreen) setItems() {
+	items := make([]pickItem, 0, len(s.items))
+	for i, it := range s.items {
+		row := pickItem{Title: it.Entry.Name, Badge: bundleBadge(it.Entry), Value: i}
+		desc := source.DisplayName(it.Entry.URL)
+		if it.Entry.Path != "." {
+			desc += " • " + it.Entry.Path
+		}
+		if it.Err != nil {
+			row.Disabled, row.Badge, row.Desc = true, "error", it.Err.Error()
+		} else {
+			if it.Entry.Version == "" {
+				row.Badge = "latest: " + versionBadge(it.Skill.Version)
+			}
+			row.Desc = withLicense(desc, it.Skill.License.Label())
+		}
+		items = append(items, row)
+	}
+	s.list.SetItems(items)
+}
+
+// loaded returns the items whose skill was found in its source.
+func (s *bundleScreen) loaded() []app.BundleItem {
+	var out []app.BundleItem
+	for _, it := range s.items {
+		if it.Err == nil {
+			out = append(out, it)
+		}
+	}
+	return out
+}
+
+func (s *bundleScreen) notify(msg string, err error) {
+	s.msg, s.msgErr = msg, err != nil
+	if err != nil {
+		s.msg = err.Error()
+	}
+}
+
+func (s *bundleScreen) Update(msg tea.Msg) tea.Cmd {
+	switch msg := msg.(type) {
+	case spinner.TickMsg:
+		return tick(&s.spin, s.loading, msg)
+	case bundleLoadedMsg:
+		s.loading, s.items = false, msg.items
+		s.setItems()
+		return nil
+	case tea.KeyMsg:
+		if s.loading {
+			if msg.String() == "esc" {
+				return pop
+			}
+			return nil
+		}
+		if handled, cmd := s.list.Update(msg); handled {
+			return cmd
+		}
+		switch msg.String() {
+		case "esc":
+			return pop
+		case "r":
+			s.notify("", nil)
+			return s.load(true)
+		case "enter", "i":
+			loaded := s.loaded()
+			if len(loaded) == 0 {
+				s.notify("", errors.New("no skill of this bundle could be loaded"))
+				return nil
+			}
+			if n := len(s.items) - len(loaded); n > 0 {
+				// Shown as a warning when the wizard closes.
+				s.msg, s.msgErr = fmt.Sprintf("left out %s that could not be loaded", plural(n, "skill", "skills")), true
+			}
+			return push(newBundleWizard(s.env, s.bundle, loaded))
+		}
+		cur, ok := s.list.Current()
+		if !ok {
+			return nil
+		}
+		it := s.items[cur.Value.(int)]
+		switch msg.String() {
+		case "d":
+			err := commit(s.env, func(cfg *config.Config) error {
+				cfg.RemoveFromBundle(s.name, it.Entry.URL, it.Entry.Path)
+				return nil
+			})
+			if err != nil {
+				s.notify("", err)
+				return nil
+			}
+			s.items = slices.Delete(s.items, cur.Value.(int), cur.Value.(int)+1)
+			s.bundle, _ = s.env.app.Config.Bundle(s.name)
+			s.setItems()
+			s.notify("removed "+it.Entry.Name+" from "+s.name, nil)
+		case "l":
+			if it.Err == nil {
+				return push(licenseOfSkill(s.env, it.Checkout, it.Skill))
+			}
+		}
+	}
+	return nil
+}
+
+func (s *bundleScreen) View() string {
+	if s.err != nil {
+		return errStyle.Render(s.err.Error())
+	}
+	if s.loading {
+		return spinLine(s.spin, "fetching the skills of "+s.name)
+	}
+	head := plural(len(s.items), "skill", "skills")
+	if s.bundle.Description != "" {
+		head = s.bundle.Description + " • " + head
+	}
+	v := subtleStyle.Render(head) + "\n\n" + s.list.View(s.env.bodyWidth(), s.env.bodyHeight()-3)
+	switch {
+	case s.msg == "":
+	case s.msgErr:
+		v += "\n" + warnStyle.Render(s.msg)
+	default:
+		v += "\n" + okStyle.Render(s.msg)
+	}
+	return v
+}

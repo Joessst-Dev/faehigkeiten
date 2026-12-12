@@ -14,6 +14,7 @@ import (
 
 	"github.com/Joessst-Dev/faehigkeiten/internal/cli"
 	"github.com/Joessst-Dev/faehigkeiten/internal/config"
+	"github.com/Joessst-Dev/faehigkeiten/internal/install"
 	"github.com/Joessst-Dev/faehigkeiten/internal/lock"
 	"github.com/Joessst-Dev/faehigkeiten/internal/registry"
 	"github.com/Joessst-Dev/faehigkeiten/internal/skillslock"
@@ -834,6 +835,226 @@ var _ = Describe("CLI", func() {
 			code, _, errOut = run("search", "skill", "--favourites", "--remote")
 			Expect(code).To(Equal(1))
 			Expect(errOut).To(ContainSubstring("cannot be combined"))
+		})
+	})
+
+	Describe("bundles", func() {
+		succeed := func(args ...string) {
+			GinkgoHelper()
+			code, _, errOut := run(args...)
+			Expect(code).To(Equal(0), errOut)
+		}
+
+		bundle := func(name string) config.Bundle {
+			cfg, err := config.Load()
+			Expect(err).NotTo(HaveOccurred())
+			b, ok := cfg.Bundle(name)
+			Expect(ok).To(BeTrue(), "bundle %s", name)
+			return b
+		}
+
+		It("creates bundles, adds, shows and removes skills", func() {
+			code, out, _ := run("bundle", "list")
+			Expect(code).To(Equal(0))
+			Expect(out).To(Equal("no bundles\n"))
+
+			code, out, errOut := run("bundle", "add", "go-starter", origin, "alpha", "skills/beta")
+			Expect(code).To(Equal(0), errOut)
+			Expect(out).To(Equal("created bundle go-starter\nadded alpha (latest)\nadded beta (latest)\n"))
+			code, out, errOut = run("bundle", "add", "Go-Starter", origin, "alpha@1.0.0", "beta")
+			Expect(code).To(Equal(0), errOut)
+			Expect(out).To(Equal("updated alpha (pinned at 1.0.0)\nbeta is already in Go-Starter\n"))
+
+			code, out, _ = run("bundle", "show", "go-starter")
+			Expect(code).To(Equal(0))
+			Expect(out).To(MatchRegexp(`alpha\s+pinned at 1.0.0\s+\S+\s+-\s+skills/alpha`))
+			Expect(out).To(MatchRegexp(`beta\s+latest\s+\S+\s+-\s+skills/beta`))
+
+			succeed("bundle", "describe", "go-starter", "My Go skills")
+			_, out, _ = run("bundle", "ls")
+			Expect(out).To(MatchRegexp(`go-starter\s+2\s+My Go skills`))
+
+			code, out, errOut = run("bundle", "rm", "go-starter", "BETA")
+			Expect(code).To(Equal(0), errOut)
+			Expect(out).To(Equal("removed beta\n"))
+			code, _, errOut = run("bundle", "rm", "go-starter", "beta")
+			Expect(code).To(Equal(1))
+			Expect(errOut).To(ContainSubstring("beta is not in bundle go-starter"))
+			Expect(bundle("go-starter").Skills).To(Equal([]config.BundleSkill{{Name: "alpha", URL: origin, Path: "skills/alpha", Version: "1.0.0"}}))
+
+			code, out, errOut = run("bundle", "rename", "go-starter", "go")
+			Expect(code).To(Equal(0), errOut)
+			Expect(out).To(Equal("renamed bundle go-starter to go\n"))
+			code, out, errOut = run("bundle", "delete", "go")
+			Expect(code).To(Equal(0), errOut)
+			Expect(out).To(Equal("deleted bundle go\n"))
+			code, _, errOut = run("bundle", "show", "go")
+			Expect(code).To(Equal(1))
+			Expect(errOut).To(ContainSubstring("bundle not found: go"))
+		})
+
+		It("creates empty bundles and rejects bad input", func() {
+			code, out, errOut := run("bundle", "create", "web", "-d", "Frontend")
+			Expect(code).To(Equal(0), errOut)
+			Expect(out).To(Equal("created bundle web\n"))
+			_, out, _ = run("bundle", "show", "web")
+			Expect(out).To(Equal("bundle web has no skills\n"))
+			code, _, errOut = run("bundle", "create", "web")
+			Expect(code).To(Equal(1))
+			Expect(errOut).To(ContainSubstring("bundle already exists"))
+			code, _, errOut = run("bundle", "install", "web", "-p", project)
+			Expect(code).To(Equal(1))
+			Expect(errOut).To(ContainSubstring("has no skills"))
+
+			for _, args := range [][]string{
+				{"bundle", "add", "bad name", origin, "alpha"},
+				{"bundle", "add", "web", origin},
+				{"bundle", "add", "web", origin, "alpha", "-p", project},
+				{"bundle", "add", "web", "--installed", "--ref", "main"},
+				{"bundle", "add", "web", origin, "gamma"},
+				{"bundle", "add", "web", origin, "alpha@9.9.9"},
+			} {
+				code, _, errOut = run(args...)
+				Expect(code).To(Equal(1), "%v", args)
+				Expect(errOut).NotTo(BeEmpty())
+			}
+			_, _, errOut = run("bundle", "add", "web", origin, "alpha@9.9.9")
+			Expect(errOut).To(ContainSubstring("version 9.9.9 of alpha not found (available: 1.0.0)"))
+			Expect(bundle("web").Skills).To(BeEmpty())
+		})
+
+		It("removes nothing and reports nothing when one of the skills is not in the bundle", func() {
+			succeed("bundle", "add", "go", origin, "alpha", "beta")
+			code, out, errOut := run("bundle", "rm", "go", "alpha", "typo")
+			Expect(code).To(Equal(1))
+			Expect(out).To(BeEmpty())
+			Expect(errOut).To(ContainSubstring("typo is not in bundle go"))
+			Expect(bundle("go").Skills).To(HaveLen(2))
+		})
+
+		It("finds skills added upstream since the source was last fetched", func() {
+			url := testutil.FileURL(origin) // cloned into the cache, unlike a local directory
+			succeed("bundle", "add", "go", url, "alpha")
+			Expect(testutil.Commit(repo, origin, map[string]string{"skills/gamma/SKILL.md": testutil.SkillMD("gamma", "New", "")}, "add gamma")).To(Succeed())
+			code, out, errOut := run("bundle", "add", "go", url, "gamma")
+			Expect(code).To(Equal(0), errOut)
+			Expect(out).To(Equal("added gamma (latest)\n"))
+		})
+
+		It("asks for the source or path when several skills match", func() {
+			other := filepath.Join(filepath.Dir(origin), "other")
+			_, err := testutil.InitRepo(other, map[string]string{"skills/alpha/SKILL.md": testutil.SkillMD("alpha", "Other", "")})
+			Expect(err).NotTo(HaveOccurred())
+			succeed("bundle", "add", "b", origin, "alpha")
+			succeed("bundle", "add", "b", other, "alpha")
+			code, _, errOut := run("bundle", "rm", "b", "alpha")
+			Expect(code).To(Equal(1))
+			Expect(errOut).To(ContainSubstring("several skills in b match alpha"))
+			code, _, errOut = run("bundle", "rm", "b", "alpha", "--from", other)
+			Expect(code).To(Equal(0), errOut)
+			Expect(bundle("b").Skills).To(Equal([]config.BundleSkill{{Name: "alpha", URL: origin, Path: "skills/alpha"}}))
+		})
+
+		It("installs a bundle and records it in the lockfile", func() {
+			Expect(testutil.Commit(repo, origin, map[string]string{"skills/alpha/SKILL.md": testutil.SkillMD("alpha", "Versioned", "2.0.0")}, "v2")).To(Succeed())
+			succeed("bundle", "add", "go", origin, "alpha@1.0.0", "beta")
+
+			code, out, errOut := run("bundle", "install", "go", "-p", project, "-a", "claude-code")
+			Expect(code).To(Equal(0), errOut)
+			Expect(out).To(ContainSubstring("installed alpha (pinned at 1.0.0) for claude-code"))
+			Expect(out).To(ContainSubstring("installed beta (untracked) for claude-code"))
+			lf, err := lock.Load(filepath.Join(project, lock.FileName))
+			Expect(err).NotTo(HaveOccurred())
+			alpha, _ := lf.Get("alpha")
+			Expect(alpha.Pinned).To(BeTrue())
+			Expect(alpha.Bundles).To(Equal([]string{"go"}))
+			beta, _ := lf.Get("beta")
+			Expect(beta.Bundles).To(Equal([]string{"go"}))
+
+			_, out, _ = run("list", "-p", project)
+			Expect(out).To(MatchRegexp(`alpha\s+pinned at 1.0.0\s+-\s+claude-code\s+go\s`))
+			succeed("install", origin, "beta", "-p", project, "-a", "claude-code")
+			_, out, _ = run("list", "-p", project, "--bundle", "GO")
+			Expect(out).To(ContainSubstring("alpha"))
+			Expect(out).To(ContainSubstring("beta"), "installing again keeps the bundle")
+			_, out, _ = run("list", "-p", project, "--bundle", "web")
+			Expect(out).To(Equal("no skills of bundle web installed\n"))
+
+			By("hash-tracking unversioned skills when version tracking is asked for")
+			code, _, errOut = run("bundle", "install", "go", "-p", project, "-a", "claude-code", "-t", "version")
+			Expect(code).To(Equal(0), errOut)
+			Expect(errOut).To(ContainSubstring("beta has no version, using hash tracking"))
+			lf, err = lock.Load(filepath.Join(project, lock.FileName))
+			Expect(err).NotTo(HaveOccurred())
+			alpha, _ = lf.Get("alpha")
+			Expect(install.Describe(alpha)).To(Equal("pinned at 1.0.0"))
+		})
+
+		It("installs the rest of a bundle when some skills fail", func() {
+			succeed("bundle", "add", "go", origin, "alpha", "beta")
+			// Local directories are used in place, so removing the file is enough.
+			Expect(os.Remove(filepath.Join(origin, "skills", "beta", "SKILL.md"))).To(Succeed())
+
+			code, out, errOut := run("bundle", "install", "go", "-p", project, "-a", "claude-code")
+			Expect(code).To(Equal(1))
+			Expect(out).To(ContainSubstring("installed alpha"))
+			Expect(errOut).To(ContainSubstring("skipping beta: skill beta not found"))
+			Expect(errOut).To(ContainSubstring("1 of 2 skill(s) could not be installed"))
+			lf, err := lock.Load(filepath.Join(project, lock.FileName))
+			Expect(err).NotTo(HaveOccurred())
+			Expect(lf.Skills).To(HaveLen(1))
+		})
+
+		It("adds installed skills to a bundle", func() {
+			succeed("install", origin, "alpha@1.0.0", "beta", "-p", project, "-a", "claude-code")
+			Expect(testutil.WriteFiles(project, map[string]string{".claude/skills/mine/SKILL.md": testutil.SkillMD("mine", "Mine", "")})).To(Succeed())
+			succeed("adopt", "mine", "--local", "-p", project)
+
+			code, out, errOut := run("bundle", "add", "from-api", "--installed", "-p", project)
+			Expect(code).To(Equal(0), errOut)
+			Expect(out).To(Equal("created bundle from-api\nadded alpha (pinned at 1.0.0)\nadded beta (latest)\n"))
+			Expect(errOut).To(ContainSubstring("skipping mine: it is local only"))
+
+			code, _, errOut = run("bundle", "add", "x", "--installed", "-p", project, "mine")
+			Expect(code).To(Equal(1))
+			Expect(errOut).To(ContainSubstring("no installed skills with a source"))
+			code, _, errOut = run("bundle", "add", "x", "--installed", "-p", project, "gamma")
+			Expect(code).To(Equal(1))
+			Expect(errOut).To(ContainSubstring(`no skill named "gamma" is managed`))
+			code, out, errOut = run("bundle", "add", "x", "--installed", "-p", project, "beta")
+			Expect(code).To(Equal(0), errOut)
+			Expect(out).To(ContainSubstring("added beta"))
+			Expect(bundle("x").Skills).To(HaveLen(1))
+		})
+
+		It("exports and imports bundles", func() {
+			succeed("bundle", "add", "go", origin, "alpha@1.0.0")
+			code, out, errOut := run("bundle", "export", "go")
+			Expect(code).To(Equal(0), errOut)
+			Expect(out).To(Equal("name: go\nskills:\n  - name: alpha\n    url: " + origin + "\n    path: skills/alpha\n    version: 1.0.0\n"))
+
+			file := filepath.Join(project, "go.yaml")
+			code, out, errOut = run("bundle", "export", "go", "-o", file)
+			Expect(code).To(Equal(0), errOut)
+			Expect(out).To(Equal("exported go to " + file + "\n"))
+
+			code, _, errOut = run("bundle", "import", file)
+			Expect(code).To(Equal(1))
+			Expect(errOut).To(ContainSubstring("pass --force to replace it or --name"))
+			code, out, errOut = run("bundle", "import", file, "--name", "go-copy")
+			Expect(code).To(Equal(0), errOut)
+			Expect(out).To(Equal("imported bundle go-copy (1 skills)\n"))
+			Expect(bundle("go-copy").Skills).To(Equal(bundle("go").Skills))
+
+			Expect(os.WriteFile(file, []byte("name: go\nskills: []\n"), 0o644)).To(Succeed())
+			code, _, errOut = run("bundle", "import", file, "--force")
+			Expect(code).To(Equal(0), errOut)
+			Expect(bundle("go").Skills).To(BeEmpty())
+
+			Expect(os.WriteFile(file, []byte("skills: []\n"), 0o644)).To(Succeed())
+			code, _, errOut = run("bundle", "import", file)
+			Expect(code).To(Equal(1))
+			Expect(errOut).To(ContainSubstring("no name"))
 		})
 	})
 

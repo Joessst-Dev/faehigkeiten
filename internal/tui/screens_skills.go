@@ -52,7 +52,7 @@ func (s *skillsScreen) Help() string {
 	if s.loading {
 		return ""
 	}
-	return "space select • a all • enter install • v versions • l license • f favourite • F favourites only • / filter • r refresh"
+	return "space select • a all • enter install • v versions • l license • f favourite • F favourites only • b add to bundle • / filter • r refresh"
 }
 
 func (s *skillsScreen) Init() tea.Cmd { return s.load(false) }
@@ -123,12 +123,22 @@ func (s *skillsScreen) Update(msg tea.Msg) tea.Cmd {
 			s.msg = msg
 		case "F":
 			s.list.SetFavouritesOnly(!s.list.FavouritesOnly())
+		case "b":
+			picked := s.pickedSkills()
+			if len(picked) == 0 || s.co == nil {
+				return nil
+			}
+			skills := make([]config.BundleSkill, len(picked))
+			for i, sk := range picked {
+				skills[i] = app.NewBundleSkill(s.co, s.ref, sk, "")
+			}
+			return push(newBundlePicker(s.env, skills, func(msg string) { s.msg = msg }))
 		case "v":
 			it, ok := s.list.Current()
 			if !ok || s.co == nil {
 				return nil
 			}
-			return push(newVersionsScreen(s.env, s.co, it.Value.(skill.Skill)))
+			return push(newVersionsScreen(s.env, s.co, s.ref, it.Value.(skill.Skill)))
 		case "l":
 			it, ok := s.list.Current()
 			if !ok || s.co == nil {
@@ -222,19 +232,21 @@ type (
 type versionsScreen struct {
 	env   *env
 	co    *source.Checkout
+	ref   string // the ref the skills screen was opened with, "" for the default branch
 	skill skill.Skill
 	busy  string
 	spin  spinner.Model
 	list  *pickList
+	msg   string
 	err   error
 }
 
 // newVersionsScreen lists the versions in the history of a skill's SKILL.md
 // in the checkout co and installs the chosen one: the current version
 // unpinned, older ones pinned.
-func newVersionsScreen(e *env, co *source.Checkout, sk skill.Skill) *versionsScreen {
+func newVersionsScreen(e *env, co *source.Checkout, ref string, sk skill.Skill) *versionsScreen {
 	l := newPickList(nil, false)
-	return &versionsScreen{env: e, co: co, skill: sk, spin: newSpinner(), list: l}
+	return &versionsScreen{env: e, co: co, ref: ref, skill: sk, spin: newSpinner(), list: l}
 }
 
 func (s *versionsScreen) Title() string { return s.skill.Name + " versions" }
@@ -242,7 +254,7 @@ func (s *versionsScreen) Help() string {
 	if s.busy != "" {
 		return ""
 	}
-	return "enter install • / filter"
+	return "enter install • b add to bundle • / filter"
 }
 
 func (s *versionsScreen) Init() tea.Cmd {
@@ -296,6 +308,20 @@ func (s *versionsScreen) Update(msg tea.Msg) tea.Cmd {
 		switch msg.String() {
 		case "esc":
 			return pop
+		case "b":
+			it, ok := s.list.Current()
+			if !ok {
+				return nil
+			}
+			v := it.Value.(source.Version)
+			version := v.Version
+			if v.Latest {
+				version = app.Latest // installs the newest version, unpinned
+			}
+			// The ref the skills screen stores too, so adding the skill from
+			// either screen gives the same entry.
+			bs := app.NewBundleSkill(s.co, s.ref, s.skill, version)
+			return push(newBundlePicker(s.env, []config.BundleSkill{bs}, func(msg string) { s.msg = msg }))
 		case "enter":
 			it, ok := s.list.Current()
 			if !ok {
@@ -305,7 +331,7 @@ func (s *versionsScreen) Update(msg tea.Msg) tea.Cmd {
 			if !v.Latest {
 				w := newWizard(s.env, s.co, []skill.Skill{s.skill})
 				// The commit is known, so the install needs no second walk.
-				w.sel = app.Selector{Version: v.Version, Commit: v.Commit}
+				w.setSel(app.Selector{Version: v.Version, Commit: v.Commit})
 				return replace(w)
 			}
 			// The skills screen may show an older checkout than the history,
@@ -325,7 +351,7 @@ func (s *versionsScreen) Update(msg tea.Msg) tea.Cmd {
 // replacing a pin instead of keeping it.
 func (s *versionsScreen) latestWizard(co *source.Checkout, sk skill.Skill) *wizardScreen {
 	w := newWizard(s.env, co, []skill.Skill{sk})
-	w.sel = app.Selector{Version: app.Latest}
+	w.setSel(app.Selector{Version: app.Latest})
 	return w
 }
 
@@ -340,7 +366,10 @@ func (s *versionsScreen) View() string {
 		b.WriteString(errStyle.Render(s.err.Error()))
 		return b.String()
 	}
-	b.WriteString(s.list.View(s.env.bodyWidth(), s.env.bodyHeight()-2))
+	b.WriteString(s.list.View(s.env.bodyWidth(), s.env.bodyHeight()-3))
+	if s.msg != "" {
+		b.WriteString("\n" + okStyle.Render(s.msg))
+	}
 	return b.String()
 }
 
@@ -368,6 +397,7 @@ type searchScreen struct {
 	polling bool
 	remote  bool
 	lastQ   string
+	msg     string // result of the last action
 	err     error
 }
 
@@ -383,9 +413,9 @@ func newSearchScreen(e *env) *searchScreen {
 
 func (s *searchScreen) Title() string { return "Search" }
 func (s *searchScreen) Help() string {
-	mode, favs := "tab search skills.sh", "ctrl+f favourite • ctrl+o favourites only • "
+	mode, favs := "tab search skills.sh", "ctrl+f favourite • ctrl+o favourites only • ctrl+b add to bundle • "
 	if s.remote {
-		mode, favs = "tab search known repositories", "" // skills.sh hits cannot be favourites
+		mode, favs = "tab search known repositories", "" // skills.sh hits cannot be favourites or added to bundles
 	}
 	return "↑/↓ move • enter open • ctrl+l license • " + favs + mode + " • ctrl+r refresh index"
 }
@@ -543,6 +573,19 @@ func (s *searchScreen) Update(msg tea.Msg) tea.Cmd {
 			}
 			_, s.err = toggleStar(s.env, s.list, it, config.Favourite{Name: h.Name, URL: h.Repo.URL, Ref: h.Repo.Ref, Path: h.Path})
 			return nil
+		case "ctrl+b":
+			it, ok := s.list.Current()
+			if !ok {
+				return nil
+			}
+			h, ok := it.Value.(registry.Entry)
+			if !ok {
+				s.err = errors.New("open the skill to add it to a bundle")
+				return nil
+			}
+			s.err = nil
+			bs := config.BundleSkill{Name: h.Name, URL: h.Repo.URL, Ref: h.Repo.Ref, Path: h.Path}
+			return push(newBundlePicker(s.env, []config.BundleSkill{bs}, func(msg string) { s.msg = msg }))
 		case "ctrl+o":
 			if !s.remote {
 				s.list.SetFavouritesOnly(!s.list.FavouritesOnly())
@@ -594,6 +637,8 @@ func (s *searchScreen) View() string {
 	}
 	if s.err != nil {
 		v += errStyle.Render(s.err.Error()) + "\n"
+	} else if s.msg != "" {
+		v += okStyle.Render(s.msg) + "\n"
 	}
 	if s.idxErr != nil && !s.remote {
 		v += errStyle.Render(s.idxErr.Error()) + "\n"

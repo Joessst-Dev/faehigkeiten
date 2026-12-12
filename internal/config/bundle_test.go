@@ -1,0 +1,167 @@
+package config_test
+
+import (
+	"os"
+
+	. "github.com/onsi/ginkgo/v2"
+	. "github.com/onsi/gomega"
+
+	"github.com/Joessst-Dev/faehigkeiten/internal/config"
+)
+
+var _ = Describe("Bundles", func() {
+	const url = "https://example.com/a.git"
+	var cfg *config.Config
+
+	BeforeEach(func() {
+		GinkgoT().Setenv(config.EnvConfigDir, GinkgoT().TempDir())
+		cfg = &config.Config{}
+	})
+
+	pdf := config.BundleSkill{Name: "pdf", URL: url, Path: "skills/pdf"}
+
+	It("creates a bundle when a skill is added and reports changes", func() {
+		Expect(cfg.AddToBundle("go-starter", pdf)).To(Equal(config.BundleAdded))
+		Expect(cfg.AddToBundle("Go-Starter", pdf)).To(Equal(config.BundleUnchanged))
+		pinned := pdf
+		pinned.Version = "1.2.0"
+		Expect(cfg.AddToBundle("go-starter", pinned)).To(Equal(config.BundleUpdated))
+		b, ok := cfg.Bundle("GO-STARTER")
+		Expect(ok).To(BeTrue())
+		Expect(b.Name).To(Equal("go-starter"))
+		Expect(b.Skills).To(Equal([]config.BundleSkill{pinned}))
+	})
+
+	It("matches skill URLs ignoring case", func() {
+		Expect(cfg.AddToBundle("b", pdf)).To(Equal(config.BundleAdded))
+		Expect(cfg.RemoveFromBundle("b", "https://EXAMPLE.com/a.git", "skills/pdf")).To(BeTrue())
+		Expect(cfg.RemoveFromBundle("b", url, "skills/pdf")).To(BeFalse())
+		b, _ := cfg.Bundle("b")
+		Expect(b.Skills).To(BeEmpty())
+	})
+
+	It("rejects invalid names", func() {
+		_, err := cfg.AddToBundle("no spaces", pdf)
+		Expect(err).To(MatchError(ContainSubstring("invalid bundle name")))
+		Expect(cfg.CreateBundle(config.Bundle{Name: "-x"})).NotTo(Succeed())
+		Expect(cfg.CreateBundle(config.Bundle{Name: "ok"})).To(Succeed())
+		Expect(cfg.RenameBundle("ok", "a/b")).NotTo(Succeed())
+	})
+
+	It("creates, renames, describes and deletes bundles", func() {
+		Expect(cfg.CreateBundle(config.Bundle{Name: "a"})).To(Succeed())
+		Expect(cfg.CreateBundle(config.Bundle{Name: "A"})).To(MatchError(config.ErrBundleExists))
+		Expect(cfg.CreateBundle(config.Bundle{Name: "b"})).To(Succeed())
+		Expect(cfg.RenameBundle("a", "b")).To(MatchError(config.ErrBundleExists))
+		Expect(cfg.RenameBundle("missing", "c")).To(MatchError(config.ErrBundleNotFound))
+		Expect(cfg.RenameBundle("a", "A")).To(Succeed())
+		Expect(cfg.SetBundleDescription("a", "my skills")).To(Succeed())
+		Expect(cfg.SetBundleDescription("x", "")).To(MatchError(config.ErrBundleNotFound))
+		b, _ := cfg.Bundle("a")
+		Expect(b).To(Equal(config.Bundle{Name: "A", Description: "my skills"}))
+		Expect(cfg.DeleteBundle("a")).To(BeTrue())
+		Expect(cfg.DeleteBundle("a")).To(BeFalse())
+		Expect(cfg.BundleList()).To(HaveLen(1))
+	})
+
+	It("replaces a bundle with PutBundle", func() {
+		Expect(cfg.AddToBundle("a", pdf)).To(Equal(config.BundleAdded))
+		Expect(cfg.PutBundle(config.Bundle{Name: "A", Description: "new"})).To(Succeed())
+		Expect(cfg.BundleList()).To(Equal([]config.Bundle{{Name: "A", Description: "new"}}))
+	})
+
+	It("returns copies that do not share skills", func() {
+		Expect(cfg.AddToBundle("a", pdf)).To(Equal(config.BundleAdded))
+		list := cfg.BundleList()
+		list[0].Skills[0].Name = "changed"
+		other := &config.Config{}
+		other.Replace(cfg)
+		b, _ := cfg.Bundle("a")
+		b.Skills[0].Name = "changed too"
+		Expect(other.BundleList()[0].Skills[0].Name).To(Equal("pdf"))
+		Expect(cfg.BundleList()[0].Skills[0].Name).To(Equal("pdf"))
+	})
+
+	It("saves and loads bundles", func() {
+		pinned := config.BundleSkill{Name: "docx", URL: url, Ref: "main", Path: "skills/docx", Version: "1.0.0"}
+		Expect(cfg.AddToBundle("go-starter", pdf)).To(Equal(config.BundleAdded))
+		Expect(cfg.AddToBundle("go-starter", pinned)).To(Equal(config.BundleAdded))
+		Expect(cfg.SetBundleDescription("go-starter", "Go projects")).To(Succeed())
+		Expect(cfg.Save()).To(Succeed())
+		p, _ := config.Path()
+		data, err := os.ReadFile(p)
+		Expect(err).NotTo(HaveOccurred())
+		Expect(string(data)).To(Equal(`bundles:
+  - name: go-starter
+    description: Go projects
+    skills:
+      - name: pdf
+        url: https://example.com/a.git
+        path: skills/pdf
+      - name: docx
+        url: https://example.com/a.git
+        ref: main
+        path: skills/docx
+        version: 1.0.0
+`))
+		loaded, err := config.Load()
+		Expect(err).NotTo(HaveOccurred())
+		Expect(loaded.BundleList()).To(Equal(cfg.BundleList()))
+	})
+
+	It("sorts bundles and their skills", func() {
+		bs := []config.Bundle{{Name: "b"}, {Name: "A"}}
+		config.SortBundles(bs)
+		Expect(bs[0].Name).To(Equal("A"))
+		ss := []config.BundleSkill{{Name: "z"}, {Name: "a", URL: "y"}, {Name: "a", URL: "x"}}
+		config.SortBundleSkills(ss)
+		Expect(ss).To(Equal([]config.BundleSkill{{Name: "a", URL: "x"}, {Name: "a", URL: "y"}, {Name: "z"}}))
+	})
+
+	Describe("export and import", func() {
+		It("round-trips a bundle", func() {
+			b := config.Bundle{Name: "go", Skills: []config.BundleSkill{pdf}}
+			data, err := config.MarshalBundle(b)
+			Expect(err).NotTo(HaveOccurred())
+			Expect(config.ParseBundle(data)).To(Equal(b))
+		})
+
+		It("writes an empty skill list", func() {
+			data, err := config.MarshalBundle(config.Bundle{Name: "go"})
+			Expect(err).NotTo(HaveOccurred())
+			Expect(string(data)).To(Equal("name: go\nskills: []\n"))
+		})
+
+		It("normalises paths", func() {
+			b, err := config.ParseBundle([]byte("name: go\nskills:\n  - {name: a, url: x, path: /skills/a/}\n  - {name: r, url: x}\n"))
+			Expect(err).NotTo(HaveOccurred())
+			Expect(b.Skills[0].Path).To(Equal("skills/a"))
+			Expect(b.Skills[1].Path).To(Equal("."))
+		})
+
+		DescribeTable("rejects invalid bundles",
+			func(doc, msg string) {
+				_, err := config.ParseBundle([]byte(doc))
+				Expect(err).To(MatchError(ContainSubstring(msg)))
+			},
+			Entry("not YAML", "name: [", "parse bundle"),
+			Entry("no name", "skills: []", "no name"),
+			Entry("bad name", "name: a b", "invalid bundle name"),
+			Entry("no url", "name: a\nskills:\n  - {name: x, path: p}", "has no url"),
+			Entry("no skill name", "name: a\nskills:\n  - {url: u, path: p}", "has no name"),
+			Entry("duplicate", "name: a\nskills:\n  - {name: x, url: u, path: p}\n  - {name: y, url: U, path: p/}", "listed twice"),
+		)
+	})
+
+	It("keeps bundles when other settings change through a reloaded file", func() {
+		Expect(cfg.AddToBundle("a", pdf)).To(Equal(config.BundleAdded))
+		Expect(cfg.Save()).To(Succeed())
+		loaded, err := config.Load()
+		Expect(err).NotTo(HaveOccurred())
+		loaded.SetDefaultAgents([]string{"codex"})
+		Expect(loaded.Save()).To(Succeed())
+		again, err := config.Load()
+		Expect(err).NotTo(HaveOccurred())
+		Expect(again.BundleList()).To(HaveLen(1))
+	})
+})
