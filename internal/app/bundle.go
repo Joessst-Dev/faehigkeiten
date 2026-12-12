@@ -250,7 +250,8 @@ func bundleSkillSource(co *source.Checkout, url string) (string, error) {
 
 // CheckImportPath reports when arg, given to import a bundle from a file or a
 // bundle repository, is clearly a file path that does not exist (it ends in
-// .yaml, .yml or .json, or its directory exists) or may not be read, so that
+// .yaml, .yml or .json, or its directory exists and it is not owner/repo) or
+// may not be read, so that
 // a mistyped path is not taken for owner/repo. It returns nil when arg exists
 // or may be a source, also as repo#bundle.
 func CheckImportPath(arg string) error {
@@ -269,7 +270,8 @@ func CheckImportPath(arg string) error {
 	case ".yaml", ".yml", ".json":
 		file = true
 	}
-	if dir := filepath.Dir(arg); dir != "." {
+	// owner/repo looks like a path in a directory owner, which may exist.
+	if dir := filepath.Dir(arg); dir != "." && !source.IsShorthand(arg) {
 		if fi, err := os.Stat(dir); err == nil && fi.IsDir() {
 			file = true
 		}

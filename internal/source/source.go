@@ -65,11 +65,26 @@ func NormalizeRemote(input string) (string, error) {
 	if err := checkSecure(input, in); err != nil {
 		return "", err
 	}
-	if strings.HasPrefix(in, "file://") || filepath.IsAbs(in) || strings.HasPrefix(in, "/") {
+	if filepath.IsAbs(in) || strings.HasPrefix(in, "/") {
 		return "", fmt.Errorf("refusing local source %q here: use owner/repo or a git URL", input)
+	}
+	// go-git reads the scheme ignoring case, so FILE:// is a local clone
+	// too: only the remote schemes are allowed, besides git@host:path.
+	if scheme, _, ok := strings.Cut(in, "://"); ok {
+		switch strings.ToLower(scheme) {
+		case "https", "ssh":
+		case "file":
+			return "", fmt.Errorf("refusing local source %q here: use owner/repo or a git URL", input)
+		default:
+			return "", fmt.Errorf("refusing source %q here: use owner/repo, https:// or ssh", input)
+		}
 	}
 	return normalizeRemote(input, in)
 }
+
+// IsShorthand reports whether s has the owner/repo form of a GitHub
+// repository.
+func IsShorthand(s string) bool { return shorthand.MatchString(strings.TrimSpace(s)) }
 
 func checkSecure(input, in string) error {
 	if lower := strings.ToLower(in); strings.HasPrefix(lower, "http://") || strings.HasPrefix(lower, "git://") {

@@ -334,7 +334,8 @@ Name one of them as `<repository>#<bundle>`, e.g. `my-org/bundles#web`, wherever
   Installed, they record the bundle repository as their `source` in the lockfile and are updated like any other
   skill.
 - Sources in a bundle file never depend on the working directory. A bundle repository fetched from elsewhere can
-  only name `owner/repo` and git URLs, not directories of the machine it is installed on. In a bundle directory
+  only name `owner/repo` and `https://`, `ssh://` or `git@host:path` URLs, not directories of the machine it is
+  installed on. In a bundle directory
   (not a git repository), relative paths are relative to it (`./` or `../` always mean a directory), and absolute
   paths and `file://` URLs are allowed, as they are for a repository given as a `file://` URL.
 - `fgk update` updates installed skills as usual; skills added to the bundle file later are installed by

@@ -175,6 +175,8 @@ var _ = Describe("Bundles", func() {
 			},
 			Entry("an absolute path", absDir, "refusing local source"),
 			Entry("a file URL", testutil.FileURL(absDir), "refusing local source"),
+			Entry("a file URL in capitals", "FILE:///home/me/repo", "refusing local source"),
+			Entry("another scheme", "ftp://example.com/repo", "use owner/repo, https:// or ssh"),
 			Entry("a relative path", "./other", "only works in a bundle directory"),
 		)
 
@@ -191,9 +193,11 @@ var _ = Describe("Bundles", func() {
 
 		It("tells mistyped file paths from sources", func() {
 			GinkgoT().Chdir(filepath.Dir(one))
-			Expect(app.CheckImportPath("one/team.txt")).To(MatchError("one/team.txt does not exist"), "its directory exists")
+			Expect(app.CheckImportPath("one/skills/team")).To(MatchError(ContainSubstring("does not exist")), "its directory exists")
 			Expect(app.CheckImportPath("exports/team.yaml")).To(MatchError(ContainSubstring("does not exist")))
 			Expect(app.CheckImportPath("owner/repo")).To(Succeed())
+			Expect(app.CheckImportPath("one/bundles")).To(Succeed(), "owner/repo, even with a directory one")
+			Expect(app.CheckImportPath("one/bundles.yaml")).To(MatchError(ContainSubstring("does not exist")))
 			Expect(app.CheckImportPath("one")).To(Succeed(), "it exists")
 			Expect(app.CheckImportPath(bundleDir+"#go")).To(Succeed(), "a bundle of a repository that exists")
 			Expect(app.CheckImportPath("https://github.com/owner/repo")).To(Succeed())
