@@ -945,6 +945,24 @@ var _ = Describe("CLI", func() {
 			Expect(filepath.Join(project, ".claude", "skills", "alpha")).NotTo(BeADirectory())
 		})
 
+		It("lists what it adopted when the skills lockfile is busy", func() {
+			Expect(skillslock.Create(shared, skillslock.Project)).To(Succeed())
+			Expect(testutil.WriteFiles(project, map[string]string{
+				".claude/skills/alpha/SKILL.md": testutil.SkillMD("alpha", "Versioned", "1.0.0"),
+			})).To(Succeed())
+			timeout := skillslock.AcquireTimeout
+			skillslock.AcquireTimeout = 50 * time.Millisecond
+			DeferCleanup(func() { skillslock.AcquireTimeout = timeout })
+			Expect(os.WriteFile(shared+".lock", nil, 0o644)).To(Succeed())
+
+			code, out, errOut := run("adopt", "alpha", "-p", project, "--from", origin)
+			Expect(code).To(Equal(1))
+			Expect(out).To(ContainSubstring("adopted alpha"))
+			Expect(errOut).To(ContainSubstring("will be shared with the next one"))
+			_, out, _ = run("list", "-p", project)
+			Expect(out).NotTo(ContainSubstring("not managed"))
+		})
+
 		It("rejects install options that need a source", func() {
 			code, _, errOut := run("install", "-p", project, "--all")
 			Expect(code).To(Equal(1))

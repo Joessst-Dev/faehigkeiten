@@ -1251,10 +1251,13 @@ reported.`,
 			for _, err := range errs {
 				fmt.Fprintf(errOut, "skipping %v\n", err)
 			}
-			if err != nil {
+			if err != nil && !errors.Is(err, lock.ErrNotShared) {
 				return err
 			}
 			printAdopted(out, entries)
+			if err != nil {
+				return err // adopted, but not yet in the skills CLI's lockfile
+			}
 			if len(errs) > 0 {
 				return fmt.Errorf("%d of %d skill(s) could not be adopted", len(errs), len(found))
 			}
