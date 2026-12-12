@@ -1,0 +1,116 @@
+# Terminal UI
+
+Run `faehigkeiten` (or `fgk`) without arguments to start the TUI. The main menu leads to the screens
+below; <kbd>esc</kbd> goes back, <kbd>q</kbd> on the main menu or <kbd>ctrl+c</kbd> anywhere quits, and
+<kbd>/</kbd> filters most lists. Every screen shows its keys at the bottom.
+
+## Browse repositories
+
+Lists the [built-in repositories](../reference/configuration#repositories) and your own. <kbd>enter</kbd>
+opens a repository, <kbd>n</kbd> adds one, <kbd>d</kbd> removes one you added.
+
+In the skills of a repository:
+
+| Key | Action |
+|-----|--------|
+| <kbd>space</kbd> / <kbd>a</kbd> | select a skill / all skills |
+| <kbd>enter</kbd> | install the selected skills (opens the install wizard) |
+| <kbd>v</kbd> | list the versions of a skill, to install an older one ([pinned](./versions)) |
+| <kbd>l</kbd> | read the skill's [license](./licenses) |
+| <kbd>f</kbd> / <kbd>F</kbd> | mark a skill as a favourite (★) / show only favourites |
+| <kbd>b</kbd> | add the selected skills to a [bundle](./bundles) |
+| <kbd>r</kbd> | fetch the repository again |
+
+In the version list, <kbd>enter</kbd> installs a version and <kbd>b</kbd> adds it to a bundle (installed
+pinned). *latest (unpinned)* installs the newest version and removes a pin.
+
+## Search skills
+
+Type to search the known repositories by name, description and license.
+
+| Key | Action |
+|-----|--------|
+| <kbd>enter</kbd> | open the result's repository |
+| <kbd>tab</kbd> | switch between the known repositories and [skills.sh](https://skills.sh) |
+| <kbd>ctrl+l</kbd> | show the license of a result |
+| <kbd>ctrl+f</kbd> / <kbd>ctrl+o</kbd> | mark a result as a favourite / show only favourites |
+| <kbd>ctrl+b</kbd> | add a result to a bundle |
+| <kbd>ctrl+r</kbd> | rebuild the search index |
+
+Results from skills.sh cannot be favourites or added to bundles.
+
+## Add repository
+
+Install from any source: `owner/repo`, a git URL or a local directory, optionally with a branch or tag.
+The repository is saved and appears in the repository list.
+
+## Installed skills
+
+The skills installed in the current target, including skills that were copied by hand or installed with
+another tool (marked *not managed*).
+
+| Key | Action |
+|-----|--------|
+| <kbd>c</kbd> | change how a skill is [tracked](./update-tracking#changing-the-tracking-mode) |
+| <kbd>l</kbd> | read a skill's license |
+| <kbd>f</kbd> / <kbd>F</kbd> | mark a skill as a favourite / show only favourites |
+| <kbd>b</kbd> | add a skill to a bundle |
+| <kbd>B</kbd> | save all installed skills as a bundle |
+| <kbd>d</kbd> | remove a skill |
+| <kbd>u</kbd> | check for updates |
+| <kbd>t</kbd> | change the target |
+| <kbd>i</kbd> | create the lockfile, if there is none yet |
+| <kbd>r</kbd> | restore skills that are recorded but *missing* on disk |
+
+On skills that are *not managed*, <kbd>m</kbd> [manages](./existing-skills) one. Select several with
+<kbd>space</kbd> / <kbd>a</kbd> and press <kbd>m</kbd> to manage or <kbd>d</kbd> to delete them together.
+
+## Check for updates
+
+Lists tracked skills with available updates. Select them with <kbd>space</kbd> and apply them with
+<kbd>enter</kbd>; <kbd>r</kbd> checks again. <kbd>u</kbd> on a pinned skill unpins and updates it.
+Locally modified skills are shown with a warning, are not preselected, and you are asked before they are
+overwritten.
+
+## Favourite skills
+
+The skills you marked as favourites, from every repository. <kbd>enter</kbd> opens a skill's repository
+to install it, <kbd>d</kbd> removes it from the favourites, <kbd>b</kbd> adds it to a bundle.
+
+## Skill bundles
+
+Your named collections of skills (see [Bundles](./bundles)).
+
+| Key | Action |
+|-----|--------|
+| <kbd>enter</kbd> | open a bundle |
+| <kbd>n</kbd> | create a bundle |
+| <kbd>e</kbd> | rename a bundle or change its description |
+| <kbd>d</kbd> | delete a bundle |
+| <kbd>x</kbd> | export a bundle to a file |
+| <kbd>i</kbd> | import a bundle from a file, or link a [bundle repository](./bundle-repositories) |
+
+An open bundle lists its skills: <kbd>enter</kbd> installs them all, <kbd>d</kbd> removes a skill from the
+bundle (not for linked bundle repositories), <kbd>l</kbd> shows a license and <kbd>r</kbd> reloads it.
+
+Skills are added to a bundle with <kbd>b</kbd> on the skills of a repository (all selected ones), a
+version in the version list (installed pinned), a favourite or an installed skill, and with
+<kbd>ctrl+b</kbd> on a search result. <kbd>B</kbd> on the installed skills saves all of them as a bundle.
+
+## Change target
+
+Switch between a project directory (its git root is detected) and the global scope.
+
+## Settings
+
+Edit the [configuration](../reference/configuration): default agents, agent directories and your
+repositories.
+
+## The install wizard
+
+Installing asks for:
+
+1. the **target**: project or global,
+2. the **agents** (<kbd>space</kbd> toggles, <kbd>a</kbd> selects all); agents whose directories already
+   exist, or your [default agents](../reference/configuration), are preselected,
+3. the **tracking mode** (see [Update tracking](./update-tracking)).

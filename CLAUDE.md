@@ -4,8 +4,15 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 
 `faehigkeiten` (`fgk`) is a Go TUI and CLI that installs agent skills (directories containing a
 `SKILL.md`) from git repositories or local directories into the skill directories of many coding
-agents, and tracks them for updates in a lockfile. `README.md` is the user documentation for every
-command, flag, TUI key and lockfile field; update it together with any behaviour change.
+agents, and tracks them for updates in a lockfile.
+
+The user documentation is the VitePress site in `docs/`, published to GitHub Pages by
+`.github/workflows/docs.yml`. It documents every command, flag, TUI key and lockfile/config field;
+update it together with any behaviour change: `docs/reference/cli.md` (commands and flags),
+`docs/guide/tui.md` (screens and keys), `docs/reference/lockfile.md` and `configuration.md` (fields),
+and the guide page of the feature. New pages need an entry in the sidebar in `docs/.vitepress/config.mts`.
+`README.md` is only a short summary that links to the site; change it only for headline features
+or installation.
 
 ## Commands
 
@@ -18,6 +25,8 @@ go run github.com/onsi/ginkgo/v2/ginkgo --focus "adopt" ./internal/cli  # specs 
 golangci-lint run                              # config in .golangci.yml (CI uses v2.14.0)
 go run golang.org/x/vuln/cmd/govulncheck@v1.8.0 ./...
 goreleaser release --snapshot --clean --skip=publish   # what the goreleaser-check CI job runs
+cd docs && npm ci && npm run dev               # preview the documentation site
+cd docs && npm run build                       # build it, as the docs workflow does (fails on dead links)
 ```
 
 CI (`.github/workflows/ci.yml`) runs vet and tests on Linux, macOS **and Windows**, so paths must
