@@ -35,6 +35,8 @@ var _ = Describe("TreeHash", func() {
 		Expect(m.TreeHash(co, "skills/pdf")).To(Equal(sub.Hash.String()))
 		Expect(m.TreeHash(co, "")).To(Equal(root.Hash.String()))
 		Expect(m.TreeHash(co, "missing")).To(BeEmpty())
+		later := &source.Checkout{URL: co.URL, Ref: co.Ref, Commit: co.Commit}
+		Expect(m.TreeHash(later, "skills/pdf")).To(Equal(sub.Hash.String()), "found in the cached clone")
 
 		gone := *co
 		gone.Commit = plumbing.ZeroHash.String()

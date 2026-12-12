@@ -108,6 +108,18 @@ var _ = Describe("Lockfile", func() {
 		Expect(os.ReadFile(p)).NotTo(ContainSubstring("unshared"))
 	})
 
+	It("writes a new lockfile that holds only unshared removals", func() {
+		f, _ := lock.Load(p)
+		f.Upsert(lock.Entry{Name: "a"})
+		Expect(f.Remove("a")).To(BeTrue())
+		f.OnSave = func(*lock.File, []string) error { return errors.New("busy") }
+		Expect(f.Save()).To(MatchError(lock.ErrNotShared))
+		loaded, err := lock.Load(p)
+		Expect(err).NotTo(HaveOccurred())
+		Expect(loaded.Skills).To(BeEmpty())
+		Expect(loaded.Changed()).To(Equal([]string{"a"}))
+	})
+
 	It("rejects invalid unshared names", func() {
 		Expect(os.WriteFile(p, []byte("version: 1\nskills: []\nunshared: [../x]\n"), 0o644)).To(Succeed())
 		_, err := lock.Load(p)

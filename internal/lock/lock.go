@@ -264,7 +264,7 @@ func (f *File) Save() error {
 }
 
 func (f *File) save() error {
-	if len(f.Skills) == 0 && !f.exists {
+	if len(f.Skills) == 0 && len(f.Unshared) == 0 && !f.exists {
 		return nil
 	}
 	data, err := f.encode()

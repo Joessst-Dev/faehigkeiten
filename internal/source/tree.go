@@ -10,15 +10,22 @@ import (
 
 // TreeHash returns the git tree hash of the directory at the slash-separated
 // path skillPath in the commit of co ("" for the root), as the skills CLI
-// records it for global installations. It reads the clone of co or the cached
-// history of its source and never fetches; it returns "" when neither has
-// the commit, and for local sources.
+// records it for global installations. It reads the clone of co, or the
+// cached clones and history of its source when co.Dir is empty, and never
+// fetches; it returns "" when none has the commit, and for local sources.
 func (m *Manager) TreeHash(co *Checkout, skillPath string) string {
 	if co == nil || IsLocal(co.URL) || !plumbing.IsHash(co.Commit) {
 		return ""
 	}
-	dirs := []string{co.Dir, m.cachePath(co.URL, co.Ref) + ".history", m.cachePath(co.URL, "") + ".history"}
+	dirs := []string{
+		co.Dir,
+		m.cachePath(co.URL, co.Ref), m.cachePath(co.URL, ""),
+		m.cachePath(co.URL, co.Ref) + ".history", m.cachePath(co.URL, "") + ".history",
+	}
 	for _, dir := range dirs {
+		if dir == "" {
+			continue
+		}
 		repo, err := git.PlainOpen(dir)
 		if err != nil {
 			continue

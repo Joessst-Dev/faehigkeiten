@@ -367,6 +367,26 @@ var _ = Describe("Shared skills CLI lockfile", func() {
 			Expect(readShared().Has("pdf")).To(BeFalse())
 		})
 
+		It("saves the removal of the only skill before faehigkeiten had a lockfile", func() {
+			installed("pdf", testutil.SkillMD("pdf", "PDF", "1.0.0"), ".claude/skills", ".agents/skills")
+			writeShared(map[string]map[string]string{"pdf": {
+				"source": "o/r", "sourceType": "github", "commit": "c1", "skillPath": "skills/pdf/SKILL.md", "computedHash": "x",
+			}})
+			in := open()
+			Expect(filepath.Join(project, lock.FileName)).NotTo(BeAnExistingFile())
+			Expect(in.Uninstall("pdf")).To(Succeed())
+			fail()
+			Expect(in.Lock.Save()).To(MatchError(lock.ErrNotShared))
+			repair()
+			Expect(filepath.Join(project, lock.FileName)).To(BeAnExistingFile())
+
+			in = open()
+			_, ok := in.Lock.Get("pdf")
+			Expect(ok).To(BeFalse(), "not restored from the shared lockfile")
+			Expect(in.Lock.Save()).To(Succeed())
+			Expect(readShared().Has("pdf")).To(BeFalse())
+		})
+
 		It("keeps an update over the shared entry it replaces", func() {
 			writeShared(map[string]map[string]string{})
 			in := open()
@@ -414,6 +434,45 @@ var _ = Describe("Shared skills CLI lockfile", func() {
 			Expect(se.SkillFolderHash).To(Equal("0123456789abcdef0123456789abcdef01234567"))
 			Expect(se.InstalledAt).To(Equal("2026-12-01T10:00:00.000Z"))
 			Expect(se.UpdatedAt).To(Equal("2026-12-01T10:00:00.000Z"))
+		})
+
+		It("computes the tree hash of an install shared in a later run", func() {
+			home := GinkgoT().TempDir()
+			GinkgoT().Setenv("XDG_STATE_HOME", "")
+			path := skillslock.GlobalPath(home)
+			Expect(skillslock.Create(path, skillslock.Global)).To(Succeed())
+			good, err := os.ReadFile(path)
+			Expect(err).NotTo(HaveOccurred())
+			lfPath := filepath.Join(GinkgoT().TempDir(), lock.GlobalFileName)
+			t := install.Target{Scope: agent.ScopeGlobal, Home: home}
+			const tree = "0123456789abcdef0123456789abcdef01234567"
+			openGlobal := func() *install.Installer {
+				lf, err := lock.Load(lfPath)
+				Expect(err).NotTo(HaveOccurred())
+				in := &install.Installer{Target: t, Lock: lf, Registry: reg, Now: func() time.Time { return now }}
+				sh, err := in.AttachShared(path, nil)
+				Expect(err).NotTo(HaveOccurred())
+				sh.TreeHash = func(c *source.Checkout, skillPath string) string {
+					if c.URL == co.URL && c.Commit == co.Commit && skillPath == "skills/pdf" {
+						return tree
+					}
+					return ""
+				}
+				return in
+			}
+
+			in := openGlobal()
+			_, err = in.Install(install.Request{Skill: pdf, Checkout: co, Agents: []agent.Agent{claude}})
+			Expect(err).NotTo(HaveOccurred())
+			Expect(os.WriteFile(path, []byte("{not json"), 0o644)).To(Succeed())
+			Expect(in.Lock.Save()).To(MatchError(lock.ErrNotShared))
+			Expect(os.WriteFile(path, good, 0o644)).To(Succeed())
+
+			in = openGlobal()
+			Expect(in.Lock.Save()).To(Succeed())
+			f, err := skillslock.Load(path, skillslock.Global)
+			Expect(err).NotTo(HaveOccurred())
+			Expect(f.Skills["pdf"].SkillFolderHash).To(Equal(tree))
 		})
 	})
 })

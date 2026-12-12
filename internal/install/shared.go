@@ -397,6 +397,9 @@ func (sh *Shared) sharedEntry(e lock.Entry, prev skillslock.Entry, had bool) ski
 			h, _ = skillslock.Hash(dir)
 		case sameSource && prev.Commit == e.Commit:
 			h = prev.SkillFolderHash
+		case sh.TreeHash != nil:
+			// Installed in an earlier run that could not share it.
+			h = sh.TreeHash(&source.Checkout{URL: e.Source, Ref: e.Ref, Commit: e.Commit}, e.Path)
 		}
 		se.SkillFolderHash = h
 		if se.InstalledAt == "" {
