@@ -69,6 +69,16 @@ func (f *scopeFlags) open() (*app.App, *install.Installer, error) {
 	return a, in, nil
 }
 
+// agentTargets returns the agents named in flag (comma separated lists), or
+// the default agents of t when there are none.
+func agentTargets(a *app.App, t install.Target, flag []string) ([]agent.Agent, error) {
+	ids := splitList(flag)
+	if len(ids) == 0 {
+		ids = a.DefaultAgents(t)
+	}
+	return a.Agents.Lookup(ids)
+}
+
 // installer returns the installer of the selected target.
 func (f *scopeFlags) installer(a *app.App) (*install.Installer, error) {
 	t, err := f.target(a)
@@ -113,6 +123,7 @@ Run without arguments to start the interactive TUI.`,
 		newSearchCommand(),
 		newRepoCommand(),
 		newFavouriteCommand(),
+		newBundleCommand(),
 		newAgentsCommand(),
 	)
 	return root

@@ -120,11 +120,7 @@ Tracking modes:
 			if err != nil {
 				return err
 			}
-			ids := splitList(agents)
-			if len(ids) == 0 {
-				ids = a.DefaultAgents(t)
-			}
-			targets, err := a.Agents.Lookup(ids)
+			targets, err := agentTargets(a, t, agents)
 			if err != nil {
 				return err
 			}
@@ -278,6 +274,7 @@ func newListCommand() *cobra.Command {
 	var (
 		scope    scopeFlags
 		favsOnly bool
+		bundle   string
 	)
 	cmd := &cobra.Command{
 		Use:     "list",
@@ -300,22 +297,32 @@ func newListCommand() *cobra.Command {
 					return nil
 				}
 			}
+			if bundle != "" {
+				// Unmanaged skills were not installed from a bundle.
+				entries = slices.DeleteFunc(slices.Clone(entries), func(e lock.Entry) bool { return !inBundle(e.Bundles, bundle) })
+				found = nil
+				if len(entries) == 0 {
+					fmt.Fprintf(out, "no skills of bundle %s installed\n", bundle)
+					return nil
+				}
+			}
 			if len(entries) == 0 && len(found) == 0 {
 				fmt.Fprintln(out, "no skills installed")
 				return nil
 			}
-			tw := newTable(out, "NAME\tTRACKING\tLICENSE\tAGENTS\tSOURCE")
+			tw := newTable(out, "NAME\tTRACKING\tLICENSE\tAGENTS\tBUNDLES\tSOURCE")
 			for _, e := range entries {
-				fmt.Fprintf(tw, "%s\t%s\t%s\t%s\t%s\n", e.Name, install.Describe(e), licenseColumn(install.License(e).Label()), strings.Join(e.Agents, ","), source.DisplayName(e.Source))
+				fmt.Fprintf(tw, "%s\t%s\t%s\t%s\t%s\t%s\n", e.Name, install.Describe(e), licenseColumn(install.License(e).Label()), strings.Join(e.Agents, ","), bundlesColumn(e.Bundles), source.DisplayName(e.Source))
 			}
 			for _, f := range found {
-				fmt.Fprintf(tw, "%s\t%s\t%s\t%s\t%s\n", f.Name, "not managed", licenseColumn(f.License().Label()), strings.Join(f.Agents, ","), "-")
+				fmt.Fprintf(tw, "%s\t%s\t%s\t%s\t%s\t%s\n", f.Name, "not managed", licenseColumn(f.License().Label()), strings.Join(f.Agents, ","), "-", "-")
 			}
 			return tw.Flush()
 		},
 	}
 	scope.register(cmd)
 	cmd.Flags().BoolVar(&favsOnly, "favourites", false, "only show favourite skills")
+	cmd.Flags().StringVar(&bundle, "bundle", "", "only show skills installed from this bundle")
 	return cmd
 }
 

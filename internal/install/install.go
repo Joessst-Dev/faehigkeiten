@@ -102,6 +102,9 @@ type Request struct {
 	// Pinned records the installation as pinned to the skill's version. It
 	// implies version tracking.
 	Pinned bool
+	// Bundle names the bundle the skill is installed from, if any. It is added
+	// to the bundles recorded for the skill.
+	Bundle string
 }
 
 // PinLabel describes a skill pinned at version.
@@ -235,6 +238,13 @@ func (in *Installer) Install(req Request) (lock.Entry, error) {
 		Tracking:    req.Tracking,
 		Pinned:      req.Pinned,
 		InstalledAt: in.now(),
+	}
+	if managed && prev.Source == req.Checkout.URL {
+		// The same skill installed again, e.g. updated: it stays in its bundles.
+		entry.Bundles = slices.Clone(prev.Bundles)
+	}
+	if req.Bundle != "" && !slices.ContainsFunc(entry.Bundles, func(b string) bool { return strings.EqualFold(b, req.Bundle) }) {
+		entry.Bundles = append(entry.Bundles, req.Bundle)
 	}
 	SetLicense(&entry, req.Skill.License)
 	for _, a := range req.Agents {
