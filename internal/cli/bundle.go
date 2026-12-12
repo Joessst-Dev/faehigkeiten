@@ -1,10 +1,10 @@
 package cli
 
 import (
-	"cmp"
 	"errors"
 	"fmt"
 	"io"
+	"io/fs"
 	"os"
 	"slices"
 	"strconv"
@@ -713,7 +713,10 @@ func readImport(cmd *cobra.Command, arg, ref, name string) ([]bundleImport, erro
 	if arg != "-" && (statErr != nil || fi.IsDir()) {
 		repo, pick := app.SplitBundleSource(arg)
 		if _, err := source.Normalize(repo); err != nil {
-			return nil, cmp.Or(statErr, err)
+			if statErr != nil && !errors.Is(statErr, fs.ErrNotExist) {
+				return nil, statErr
+			}
+			return nil, fmt.Errorf("%s is neither a file nor a bundle repository", arg)
 		}
 		a, err := app.New()
 		if err != nil {
