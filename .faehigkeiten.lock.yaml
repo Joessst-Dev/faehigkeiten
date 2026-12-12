@@ -25,6 +25,18 @@ skills:
     license: MIT
     license_file: LICENSE
     installed_at: 2026-12-12T17:53:50Z
+  - name: finishing-a-development-branch
+    source: https://github.com/obra/superpowers
+    path: skills/finishing-a-development-branch
+    ref: main
+    commit: 522986dabe61efd8bee711a6ffe30df679cf6195
+    agents:
+      - claude-code
+    tracking: hash
+    hash: sha256:fe5f3d3ca3e5deb812b6561c99680e4767b89df4d153f948d0bdcb167cdc9158
+    license: MIT
+    license_file: LICENSE
+    installed_at: 2026-12-12T17:55:28Z
   - name: golang-cli
     source: https://github.com/samber/cc-skills-golang
     path: skills/golang-cli
@@ -178,6 +190,54 @@ skills:
     license: MIT
     license_file: LICENSE
     installed_at: 2026-12-12T17:53:50Z
+  - name: subagent-driven-development
+    source: https://github.com/obra/superpowers
+    path: skills/subagent-driven-development
+    ref: main
+    commit: 522986dabe61efd8bee711a6ffe30df679cf6195
+    agents:
+      - claude-code
+    tracking: hash
+    hash: sha256:d209b2d848e402776d4544341c06aac07d171af79911eeed2068b2111a433d31
+    license: MIT
+    license_file: LICENSE
+    installed_at: 2026-12-12T17:55:28Z
+  - name: systematic-debugging
+    source: https://github.com/obra/superpowers
+    path: skills/systematic-debugging
+    ref: main
+    commit: 522986dabe61efd8bee711a6ffe30df679cf6195
+    agents:
+      - claude-code
+    tracking: hash
+    hash: sha256:7367e2614a0ab0228a7718048ebf3faf7d94150249bd5d2dac4730ab7ba90a77
+    license: MIT
+    license_file: LICENSE
+    installed_at: 2026-12-12T17:55:28Z
+  - name: test-driven-development
+    source: https://github.com/obra/superpowers
+    path: skills/test-driven-development
+    ref: main
+    commit: 522986dabe61efd8bee711a6ffe30df679cf6195
+    agents:
+      - claude-code
+    tracking: hash
+    hash: sha256:8e8772822d25e4dfc9295cf4526c6251a10458c7417ac50c4b42e5d9fc91e0b0
+    license: MIT
+    license_file: LICENSE
+    installed_at: 2026-12-12T17:55:28Z
+  - name: using-git-worktrees
+    source: https://github.com/obra/superpowers
+    path: skills/using-git-worktrees
+    ref: main
+    commit: 522986dabe61efd8bee711a6ffe30df679cf6195
+    agents:
+      - claude-code
+    tracking: hash
+    hash: sha256:c6afd0747e4e8545ec718e60717a9d5f6397b9356fe333381610837891aae93a
+    license: MIT
+    license_file: LICENSE
+    installed_at: 2026-12-12T17:55:28Z
   - name: verification-before-completion
     source: https://github.com/obra/superpowers
     path: skills/verification-before-completion
