@@ -62,7 +62,7 @@ func (s *favouritesScreen) Init() tea.Cmd   { return nil }
 func (s *favouritesScreen) Resume() tea.Cmd { s.reload(); return nil }
 func (s *favouritesScreen) Title() string   { return "Favourite skills" }
 func (s *favouritesScreen) Help() string {
-	return "enter open • d/f remove • / filter"
+	return "enter open • d/f remove • b add to bundle • / filter"
 }
 
 func (s *favouritesScreen) Update(msg tea.Msg) tea.Cmd {
@@ -92,6 +92,14 @@ func (s *favouritesScreen) Update(msg tea.Msg) tea.Cmd {
 		}
 		s.msg = "removed " + f.Name + " from favourites"
 		s.reload()
+	case "b":
+		it, ok := s.list.Current()
+		if !ok {
+			return nil
+		}
+		f := it.Value.(config.Favourite)
+		bs := config.BundleSkill{Name: f.Name, URL: f.URL, Ref: f.Ref, Path: f.Path}
+		return push(newBundlePicker(s.env, []config.BundleSkill{bs}, func(msg string) { s.msg = msg }))
 	case "enter":
 		it, ok := s.list.Current()
 		if !ok {

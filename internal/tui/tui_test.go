@@ -854,6 +854,198 @@ var _ = Describe("TUI", func() {
 		})
 	})
 
+	Describe("bundles", func() {
+		saved := func(name string) config.Bundle {
+			cfg, err := config.Load()
+			Expect(err).NotTo(HaveOccurred())
+			b, _ := cfg.Bundle(name)
+			return b
+		}
+		// openBundles goes from the menu, with the cursor at "Add
+		// repository" as addRepo leaves it, to the bundles screen.
+		openBundles := func() {
+			d.keys("down", "down", "down", "down", "enter")
+			Expect(d.view()).To(ContainSubstring("Bundles"))
+		}
+		alpha := config.BundleSkill{Name: "alpha", Path: "skills/alpha"}
+
+		BeforeEach(func() { alpha.URL = origin })
+
+		It("creates a bundle from skills of a repository and adds more to it", func() {
+			addRepo()
+			d.keys("b") // no bundles yet: asks for a name right away
+			Expect(d.view()).To(ContainSubstring("A bundle is a named collection"))
+			d.keys("bad name", "enter")
+			Expect(d.view()).To(ContainSubstring("invalid bundle name"))
+			for range "bad name" {
+				d.send(tea.KeyMsg{Type: tea.KeyBackspace})
+			}
+			d.keys("go-starter", "tab", "Go projects", "enter")
+			Expect(d.view()).To(ContainSubstring("added alpha to go-starter"))
+			Expect(saved("go-starter")).To(Equal(config.Bundle{Name: "go-starter", Description: "Go projects", Skills: []config.BundleSkill{alpha}}))
+
+			d.keys("space", "down", "space", "b") // alpha and beta
+			Expect(d.view()).To(ContainSubstring("Add alpha, beta to which bundle?"))
+			Expect(d.view()).To(ContainSubstring("1 skill • Go projects"))
+			d.keys("enter") // the cursor starts on the existing bundle
+			Expect(d.view()).To(ContainSubstring("added 1 skill to go-starter (1 already in it)"))
+			Expect(saved("go-starter").Skills).To(HaveLen(2))
+
+			d.keys("esc", "esc")
+			openBundles()
+			Expect(d.view()).To(ContainSubstring("go-starter"))
+			Expect(d.view()).To(ContainSubstring("2 skills • Go projects"))
+		})
+
+		It("adds a pinned version from the versions screen", func() {
+			Expect(testutil.Commit(repo, origin, map[string]string{
+				"skills/alpha/SKILL.md": testutil.SkillMD("alpha", "Versioned skill", "2.0.0"),
+			}, "bump")).To(Succeed())
+			Expect(a.Config.CreateBundle(config.Bundle{Name: "go"})).To(Succeed())
+			Expect(a.Config.Save()).To(Succeed())
+			addRepo()
+			d.keys("v", "down", "b") // v1.0.0
+			Expect(d.view()).To(ContainSubstring("Add alpha to which bundle?"))
+			d.keys("enter")
+			Expect(d.view()).To(ContainSubstring("added alpha to go"))
+			skills := saved("go").Skills
+			Expect(skills).To(HaveLen(1))
+			Expect(skills[0].Version).To(Equal("1.0.0"))
+
+			d.keys("up", "b", "enter") // the latest version removes the pin
+			Expect(d.view()).To(ContainSubstring("updated alpha in go"))
+			Expect(saved("go").Skills[0].Version).To(BeEmpty())
+		})
+
+		It("opens a bundle and installs it", func() {
+			Expect(testutil.Commit(repo, origin, map[string]string{
+				"skills/alpha/SKILL.md": testutil.SkillMD("alpha", "Versioned skill", "2.0.0"),
+			}, "bump")).To(Succeed())
+			pinned := alpha
+			pinned.Version = "1.0.0"
+			Expect(a.Config.AddToBundle("go", pinned)).To(Equal(config.BundleAdded))
+			Expect(a.Config.AddToBundle("go", config.BundleSkill{Name: "beta", URL: origin, Path: "skills/beta"})).To(Equal(config.BundleAdded))
+			Expect(a.Config.AddToBundle("go", config.BundleSkill{Name: "gone", URL: origin, Path: "skills/gone"})).To(Equal(config.BundleAdded))
+			Expect(a.Config.Save()).To(Succeed())
+
+			d.keys("down", "down")
+			openBundles()
+			d.keys("enter")
+			v := d.view()
+			Expect(v).To(ContainSubstring("pinned at 1.0.0"))
+			Expect(v).To(ContainSubstring("latest: no version"))
+			Expect(v).To(ContainSubstring("skill gone not found"))
+
+			d.keys("enter")
+			Expect(d.view()).To(ContainSubstring("Where should skills be installed?"))
+			d.keys("enter", "enter", "enter") // Project, prefilled directory, agents
+			Expect(d.view()).To(ContainSubstring("Installing bundle go (2 skills)"))
+			Expect(d.view()).To(ContainSubstring("How should updates be tracked?"))
+			d.keys("enter") // version, otherwise hash
+			v = d.view()
+			Expect(v).To(MatchRegexp(`alpha\s+pinned at 1.0.0`))
+			Expect(v).To(MatchRegexp(`beta\s+Track content hash`))
+			d.keys("enter")
+			Expect(d.view()).To(ContainSubstring("✓ alpha"))
+			Expect(d.view()).To(ContainSubstring("✓ beta"))
+			d.keys("enter")
+			Expect(d.view()).To(ContainSubstring("left out 1 skill that could not be loaded"))
+
+			e, _ := lockfile().Get("alpha")
+			Expect(e.Pinned).To(BeTrue())
+			Expect(e.Version).To(Equal("1.0.0"))
+			Expect(e.Bundles).To(Equal([]string{"go"}))
+			e, _ = lockfile().Get("beta")
+			Expect(e.Tracking).To(Equal(lock.TrackHash))
+			Expect(e.Bundles).To(Equal([]string{"go"}))
+		})
+
+		It("removes skills from a bundle and deletes bundles", func() {
+			Expect(a.Config.AddToBundle("go", alpha)).To(Equal(config.BundleAdded))
+			Expect(a.Config.Save()).To(Succeed())
+			d.keys("down", "down")
+			openBundles()
+			d.keys("enter", "d")
+			Expect(d.view()).To(ContainSubstring("removed alpha from go"))
+			Expect(d.view()).To(ContainSubstring("no skills yet"))
+			Expect(saved("go").Skills).To(BeEmpty())
+
+			d.keys("esc")
+			Expect(d.view()).To(ContainSubstring("0 skills"))
+			d.keys("d")
+			Expect(d.view()).To(ContainSubstring("Delete bundle go?"))
+			d.keys("n")
+			Expect(saved("go").Name).To(Equal("go"))
+			d.keys("d", "y")
+			Expect(d.view()).To(ContainSubstring("deleted go"))
+			Expect(d.view()).To(ContainSubstring("no bundles yet"))
+			Expect(saved("go").Name).To(BeEmpty())
+		})
+
+		It("creates, edits, exports and imports bundles", func() {
+			d.keys("down", "down")
+			openBundles()
+			d.keys("n", "web", "enter")
+			Expect(d.view()).To(ContainSubstring("created web"))
+			d.keys("e")
+			Expect(d.view()).To(ContainSubstring("Edit bundle"))
+			d.keys("-ui", "tab", "Frontend", "enter")
+			Expect(d.view()).To(ContainSubstring("saved web-ui"))
+			Expect(saved("web-ui").Description).To(Equal("Frontend"))
+			Expect(a.Config.AddToBundle("web-ui", alpha)).To(Equal(config.BundleAdded))
+			Expect(a.Config.Save()).To(Succeed())
+
+			d.keys("x")
+			file := filepath.Join(project, "web-ui.bundle.yaml")
+			Expect(d.view()).To(ContainSubstring(file))
+			d.keys("enter")
+			Expect(d.view()).To(ContainSubstring("exported web-ui to " + file))
+			Expect(file).To(BeAnExistingFile())
+
+			d.keys("i", file, "enter")
+			Expect(d.view()).To(ContainSubstring("bundle already exists: web-ui; enter another name"))
+			d.keys("tab", "copy", "enter")
+			Expect(d.view()).To(ContainSubstring("imported copy (1 skill)"))
+			Expect(saved("copy").Skills).To(Equal(saved("web-ui").Skills))
+		})
+
+		It("saves the installed skills as a bundle and adds single ones", func() {
+			addRepo()
+			d.keys("a", "enter", "enter", "enter", "enter", "enter", "enter", "enter") // install alpha and beta
+			Expect(testutil.WriteFiles(project, map[string]string{
+				".claude/skills/handmade/SKILL.md": testutil.SkillMD("handmade", "Copied manually", ""),
+			})).To(Succeed())
+			d.keys("esc", "esc", "down", "enter") // Installed skills
+			Expect(d.view()).To(ContainSubstring("handmade"))
+
+			d.keys("B", "mine", "enter")
+			Expect(d.view()).To(ContainSubstring("added 2 skills to mine"))
+			Expect(saved("mine").Skills).To(HaveLen(2))
+
+			d.keys("down", "down", "b") // handmade
+			Expect(d.view()).To(ContainSubstring("manage the skill with a source to add it to a bundle"))
+			d.keys("up", "up", "b", "enter")
+			Expect(d.view()).To(ContainSubstring("alpha is already in mine"))
+		})
+
+		It("adds search results to a bundle", func() {
+			Expect(testutil.SeedIndex(a.Config, os.Getenv(config.EnvCacheDir), registry.Repo{Name: "fixture/skills", URL: origin})).To(Succeed())
+			d.keys("down", "enter", "alpha") // Search skills
+			d.send(tea.KeyMsg{Type: tea.KeyCtrlB})
+			d.keys("go", "enter")
+			Expect(d.view()).To(ContainSubstring("added alpha to go"))
+			Expect(saved("go").Skills).To(Equal([]config.BundleSkill{alpha}))
+		})
+
+		It("adds favourites to a bundle", func() {
+			Expect(a.Config.AddFavourite(config.Favourite{Name: "alpha", URL: origin, Path: "skills/alpha"})).To(BeTrue())
+			Expect(a.Config.Save()).To(Succeed())
+			d.keys("down", "down", "down", "down", "down", "enter", "b", "go", "enter") // Favourite skills
+			Expect(d.view()).To(ContainSubstring("added alpha to go"))
+			Expect(saved("go").Skills).To(Equal([]config.BundleSkill{alpha}))
+		})
+	})
+
 	Describe("settings", func() {
 		saved := func() *config.Config {
 			cfg, err := config.Load()
