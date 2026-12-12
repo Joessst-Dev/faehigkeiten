@@ -85,6 +85,11 @@ func (d *driver) keys(keys ...string) {
 
 func (d *driver) view() string { return d.m.View() }
 
+// flatView is the view with every run of whitespace, line breaks and padding
+// included, collapsed to one space, for text that can wrap at a width that
+// depends on the length of temporary paths.
+func (d *driver) flatView() string { return strings.Join(strings.Fields(d.view()), " ") }
+
 var _ = BeforeSuite(func() { cursorMode = cursor.CursorStatic })
 
 // absDir is an absolute path on every platform.
@@ -461,11 +466,12 @@ var _ = Describe("TUI", func() {
 
 	It("creates the lockfile from the installed skills screen", func() {
 		d.keys("down", "down", "down", "enter") // Installed skills
-		Expect(d.view()).To(ContainSubstring("(not created yet)"))
+		// The lockfile path comes first, so the note can wrap.
+		Expect(d.flatView()).To(ContainSubstring("(not created yet)"))
 		d.keys("i")
-		Expect(d.view()).To(ContainSubstring("created the lockfile"))
+		Expect(d.flatView()).To(ContainSubstring("created the lockfile"))
 		Expect(lockfile().Exists()).To(BeTrue())
-		Expect(d.view()).NotTo(ContainSubstring("(not created yet)"))
+		Expect(d.flatView()).NotTo(ContainSubstring("(not created yet)"))
 	})
 
 	It("shows and restores the skills of a skills CLI lockfile", func() {
@@ -1054,6 +1060,88 @@ var _ = Describe("TUI", func() {
 			d.keys("tab", "copy", "enter")
 			Expect(d.view()).To(ContainSubstring("imported copy (1 skill)"))
 			Expect(saved("copy").Skills).To(Equal(saved("web-ui").Skills))
+		})
+
+		It("links a bundle repository and installs its skills", func() {
+			bundleDir := filepath.Join(filepath.Dir(origin), "team-bundle")
+			_, err := testutil.InitRepo(bundleDir, map[string]string{
+				".bundle.json": `{"name": "team", "skills": [{"name": "ours", "path": "skills/ours"},
+					{"name": "beta", "source": "` + filepath.ToSlash(origin) + `", "path": "skills/beta"}]}`,
+				"skills/ours/SKILL.md": testutil.SkillMD("ours", "Our skill", "1.0.0"),
+			})
+			Expect(err).NotTo(HaveOccurred())
+
+			d.keys("down", "down")
+			openBundles()
+			d.keys("i", "not a source", "enter")
+			Expect(d.view()).To(ContainSubstring("neither a file nor a bundle repository"))
+			d.m.top().(*bundleFileScreen).form.inputs[0].SetValue(bundleDir)
+			d.keys("enter")
+			Expect(d.view()).To(ContainSubstring("imported team from team-bundle (2 skills)"))
+			Expect(saved("team")).To(Equal(config.Bundle{Name: "team", Source: bundleDir}))
+			Expect(d.view()).To(ContainSubstring("from team-bundle"))
+
+			d.keys("enter")
+			v := d.view()
+			Expect(v).To(ContainSubstring("2 skills from team-bundle"))
+			Expect(v).To(ContainSubstring("team-bundle • skills/ours"))
+			d.keys("d")
+			Expect(d.view()).To(ContainSubstring("linked bundle team comes from team-bundle"))
+
+			d.keys("enter")
+			Expect(d.view()).To(ContainSubstring("Where should skills be installed?"))
+			d.keys("enter", "enter", "enter") // Project, prefilled directory, agents
+			Expect(d.view()).To(ContainSubstring("Installing bundle team (2 skills)"))
+			d.keys("enter", "enter") // tracking, install
+			Expect(d.view()).To(ContainSubstring("✓ ours"))
+			e, ok := lockfile().Get("ours")
+			Expect(ok).To(BeTrue())
+			Expect(e.Source).To(Equal(bundleDir))
+			Expect(e.Bundles).To(Equal([]string{"team"}))
+
+			By("not offering linked bundles to add skills to")
+			Expect(a.Config.CreateBundle(config.Bundle{Name: "go"})).To(Succeed())
+			picker := newBundlePicker(d.m.env, []config.BundleSkill{alpha}, func(string) {})
+			Expect(picker.View()).To(ContainSubstring("go"))
+			Expect(picker.View()).NotTo(ContainSubstring("team"))
+		})
+
+		It("picks the bundles to link from a repository that defines several", func() {
+			bundleDir := filepath.Join(filepath.Dir(origin), "bundles")
+			_, err := testutil.InitRepo(bundleDir, map[string]string{
+				".bundle.yaml": "bundles:\n" +
+					"  - {name: go, skills: [{name: ours, path: skills/ours}]}\n" +
+					"  - {name: web, skills: [{name: ours, path: skills/ours}]}\n" +
+					"  - {name: docs, skills: []}\n",
+				"skills/ours/SKILL.md": testutil.SkillMD("ours", "Our skill", "1.0.0"),
+			})
+			Expect(err).NotTo(HaveOccurred())
+			Expect(a.Config.CreateBundle(config.Bundle{Name: "docs"})).To(Succeed())
+			Expect(a.Config.Save()).To(Succeed())
+
+			d.keys("down", "down")
+			openBundles()
+			d.keys("i")
+			d.m.top().(*bundleFileScreen).form.inputs[0].SetValue(bundleDir + "#web")
+			d.keys("enter")
+			Expect(d.view()).To(ContainSubstring("imported web from bundles#web (1 skill)"))
+			Expect(saved("web")).To(Equal(config.Bundle{Name: "web", Source: bundleDir, RepoBundle: "web"}))
+
+			d.keys("i")
+			d.m.top().(*bundleFileScreen).form.inputs[0].SetValue(bundleDir)
+			d.keys("enter")
+			v := d.view()
+			Expect(v).To(ContainSubstring("bundles defines 3 bundles. Which should be linked?"))
+			Expect(v).To(MatchRegexp(`docs.*name taken`))
+			d.keys("space", "down", "space", "enter") // go and web
+			Expect(d.view()).To(ContainSubstring("bundle already exists: web"))
+			d.keys("space", "enter") // go only
+			Expect(d.view()).To(ContainSubstring("imported go from bundles#go (1 skill)"))
+			Expect(saved("go").RepoBundle).To(Equal("go"))
+
+			By("installing a bundle of the repository")
+			d.keys("/", "go", "enter", "enter")
+			Expect(d.view()).To(ContainSubstring("1 skill from bundles#go"))
 		})
 
 		It("saves the installed skills as a bundle and adds single ones", func() {

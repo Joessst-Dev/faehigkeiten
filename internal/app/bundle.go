@@ -1,8 +1,13 @@
 package app
 
 import (
+	"cmp"
 	"context"
+	"errors"
 	"fmt"
+	"io/fs"
+	"os"
+	"path/filepath"
 	"strings"
 
 	"github.com/Joessst-Dev/faehigkeiten/internal/config"
@@ -30,21 +35,36 @@ func (it BundleItem) Selector() Selector { return Selector{Version: it.Entry.Ver
 // once, and finds every skill in its source: by path, or by name when the
 // skill moved. The items are in the order of b's skills; failures are
 // reported per item.
-func (a *App) LoadBundle(ctx context.Context, b config.Bundle, refresh bool) []BundleItem {
+//
+// A linked bundle is resolved first (see ResolveBundle) and returned with the
+// skills of its bundle file; the error reports a bundle repository or bundle
+// file that could not be read. Other bundles are returned as they are.
+func (a *App) LoadBundle(ctx context.Context, b config.Bundle, refresh bool) (config.Bundle, []BundleItem, error) {
 	type loaded struct {
 		co     *source.Checkout
 		skills []skill.Skill
 		err    error
 	}
+	key := func(url, ref string) string { return strings.ToLower(url) + "\x00" + ref }
 	sources := map[string]loaded{}
+	if b.Linked() {
+		var co *source.Checkout
+		var skills []skill.Skill
+		var err error
+		if b, co, skills, err = a.resolveBundle(ctx, b, refresh); err != nil {
+			return b, nil, err
+		}
+		// The skills of the bundle repository itself come from this checkout.
+		sources[key(co.URL, b.Ref)] = loaded{co: co, skills: skills}
+	}
 	items := make([]BundleItem, len(b.Skills))
 	for i, bs := range b.Skills {
 		items[i].Entry = bs
-		key := strings.ToLower(bs.URL) + "\x00" + bs.Ref
-		l, ok := sources[key]
+		k := key(bs.URL, bs.Ref)
+		l, ok := sources[k]
 		if !ok {
 			l.co, l.skills, l.err = a.Load(ctx, bs.URL, bs.Ref, refresh)
-			sources[key] = l
+			sources[k] = l
 		}
 		if l.err != nil {
 			items[i].Err = l.err
@@ -53,7 +73,259 @@ func (a *App) LoadBundle(ctx context.Context, b config.Bundle, refresh bool) []B
 		items[i].Checkout = l.co
 		items[i].Skill, items[i].Err = findBundleSkill(l.skills, bs)
 	}
-	return items
+	return b, items, nil
+}
+
+// ResolveBundle returns the linked bundle b with the skills of the bundle file
+// of its source, fetched again when refresh is set. A local description of b
+// takes precedence over the one in the file, and a bundle without a name gets
+// the file's. Other bundles are returned as they are.
+func (a *App) ResolveBundle(ctx context.Context, b config.Bundle, refresh bool) (config.Bundle, error) {
+	if !b.Linked() {
+		return b, nil
+	}
+	b, _, _, err := a.resolveBundle(ctx, b, refresh)
+	return b, err
+}
+
+func (a *App) resolveBundle(ctx context.Context, b config.Bundle, refresh bool) (config.Bundle, *source.Checkout, []skill.Skill, error) {
+	r, err := a.ReadBundleRepo(ctx, b.Source, b.Ref, refresh)
+	if err != nil {
+		return b, nil, nil, err
+	}
+	if b, err = r.Resolve(b); err != nil {
+		return b, nil, nil, err
+	}
+	return b, r.Checkout, r.skills, nil
+}
+
+// BundleRepo is a bundle repository with the bundles of its bundle file.
+type BundleRepo struct {
+	// Src is the repository as it was given, for messages.
+	Src      string
+	Checkout *source.Checkout
+	// Ref is the branch or tag it was fetched with ("" for the default
+	// branch), which its own skills come from.
+	Ref  string
+	File config.BundleFile
+
+	skills []skill.Skill
+}
+
+// ReadBundleRepo fetches the bundle repository src at the branch or tag ref
+// ("" for the default branch), updating a cached clone when refresh is set,
+// and reads its bundle file.
+func (a *App) ReadBundleRepo(ctx context.Context, src, ref string, refresh bool) (*BundleRepo, error) {
+	co, skills, err := a.Load(ctx, src, ref, refresh)
+	if err != nil {
+		return nil, err
+	}
+	file, err := ReadBundleFile(co, ref)
+	if err != nil {
+		return nil, err
+	}
+	return &BundleRepo{Src: src, Checkout: co, Ref: ref, File: file, skills: skills}, nil
+}
+
+// Name describes the repository, as owner/repo.
+func (r *BundleRepo) Name() string { return source.DisplayName(r.Checkout.URL) }
+
+// Bundle returns the bundle of the bundle file named name, ignoring case, or
+// with an empty name the only one.
+func (r *BundleRepo) Bundle(name string) (config.Bundle, error) {
+	if name == "" {
+		if len(r.File.Bundles) == 1 {
+			return r.File.Bundles[0], nil
+		}
+		return config.Bundle{}, fmt.Errorf("%s defines several bundles (%s): name one as %s#<bundle>", r.Name(), strings.Join(r.File.Names(), ", "), r.Src)
+	}
+	if b, ok := r.File.Find(name); ok {
+		return b, nil
+	}
+	return config.Bundle{}, fmt.Errorf("%s defines no bundle %s (it has %s)", r.Name(), name, strings.Join(r.File.Names(), ", "))
+}
+
+// Link returns the bundle linked to b of the repository, named name or else
+// as b is.
+func (r *BundleRepo) Link(b config.Bundle, name string) (config.Bundle, error) {
+	name = cmp.Or(name, b.Name)
+	if err := config.ValidateBundleName(name); err != nil {
+		return config.Bundle{}, err
+	}
+	l := config.Bundle{Name: name, Source: r.Checkout.URL, Ref: r.Ref}
+	if r.File.Multi {
+		l.RepoBundle = b.Name
+	}
+	return l, nil
+}
+
+// Resolve returns the bundle b linked to the repository with the skills of
+// its bundle in the bundle file. A local description of b takes precedence
+// over the one in the file, and a bundle without a name gets the file's.
+func (r *BundleRepo) Resolve(b config.Bundle) (config.Bundle, error) {
+	fb, err := r.Bundle(b.RepoBundle)
+	if err != nil {
+		return b, err
+	}
+	b.Skills = fb.Skills
+	b.Description = cmp.Or(b.Description, fb.Description)
+	b.Name = cmp.Or(b.Name, fb.Name)
+	return b, nil
+}
+
+// ReadBundleFile reads the bundle file of the bundle repository co, fetched
+// with the branch or tag ref ("" for the default branch). Skills without a
+// url become skills of co at ref; other urls are normalized, and in a local
+// bundle directory paths starting with ./ or ../ are relative to it.
+func ReadBundleFile(co *source.Checkout, ref string) (config.BundleFile, error) {
+	repo := source.DisplayName(co.URL)
+	var found []string
+	for _, n := range config.BundleFileNames {
+		// Like SKILL.md files, a bundle file must not be a symlink, which
+		// could point anywhere on disk.
+		if fi, err := os.Lstat(filepath.Join(co.Dir, n)); err == nil && fi.Mode().IsRegular() {
+			found = append(found, n)
+		}
+	}
+	switch len(found) {
+	case 0:
+		return config.BundleFile{}, fmt.Errorf("%s is not a bundle repository: it has no %s", repo, strings.Join(config.BundleFileNames, ", "))
+	case 1:
+	default:
+		return config.BundleFile{}, fmt.Errorf("%s has several bundle files (%s): keep one", repo, strings.Join(found, ", "))
+	}
+	data, err := os.ReadFile(filepath.Join(co.Dir, found[0]))
+	if err != nil {
+		return config.BundleFile{}, err
+	}
+	f, err := config.ParseBundleFile(data, filepath.Base(filepath.FromSlash(repo)))
+	if err != nil {
+		return config.BundleFile{}, fmt.Errorf("%s of %s: %w", found[0], repo, err)
+	}
+	for _, b := range f.Bundles {
+		for i := range b.Skills {
+			s := &b.Skills[i]
+			if s.URL == "" {
+				s.URL, s.Ref = co.URL, ref
+				continue
+			}
+			if s.URL, err = bundleSkillSource(co, s.URL); err != nil {
+				return config.BundleFile{}, fmt.Errorf("%s of %s: skill %s: %w", found[0], repo, s.Name, err)
+			}
+		}
+	}
+	return f, nil
+}
+
+// bundleSkillSource normalizes the url of a skill in the bundle file of co.
+// The working directory never matters. A bundle fetched from elsewhere can
+// only name git URLs and owner/repo: it must not point at directories of the
+// machine it is installed on. Bundles on this machine (a directory, or a
+// repository given as a file:// URL) can also name local sources; in a bundle
+// directory, relative paths are relative to it.
+func bundleSkillSource(co *source.Checkout, url string) (string, error) {
+	rel := filepath.FromSlash(url)
+	explicit := rel == "." || rel == ".." || strings.HasPrefix(rel, "."+string(filepath.Separator)) || strings.HasPrefix(rel, ".."+string(filepath.Separator))
+	switch {
+	case source.IsLocal(co.URL):
+		if filepath.IsAbs(rel) || source.IsFileURL(url) {
+			return source.Normalize(url)
+		}
+		dir := filepath.Join(co.Dir, rel)
+		if fi, err := os.Stat(dir); err == nil && fi.IsDir() {
+			return dir, nil
+		}
+		if explicit {
+			return "", fmt.Errorf("%s is not a directory next to the bundle file", url)
+		}
+	case explicit:
+		return "", fmt.Errorf("the relative source %s only works in a bundle directory, not in a git repository", url)
+	case source.IsFileURL(co.URL):
+		if filepath.IsAbs(rel) || source.IsFileURL(url) {
+			return source.Normalize(url)
+		}
+	}
+	return source.NormalizeRemote(url)
+}
+
+// CheckImportPath reports when arg, given to import a bundle from a file or a
+// bundle repository, is clearly a file path that does not exist (it ends in
+// .yaml, .yml or .json, or its directory exists and it is not owner/repo) or
+// may not be read, so that
+// a mistyped path is not taken for owner/repo. It returns nil when arg exists
+// or may be a source, also as repo#bundle.
+func CheckImportPath(arg string) error {
+	arg, _ = SplitBundleSource(arg)
+	_, err := os.Stat(arg)
+	switch {
+	case err == nil:
+		return nil
+	case errors.Is(err, fs.ErrPermission):
+		return err
+	}
+	// Other errors mean there is no such file. A URL is not even a valid
+	// file name on Windows, which is not reported as fs.ErrNotExist.
+	file := false
+	switch strings.ToLower(filepath.Ext(arg)) {
+	case ".yaml", ".yml", ".json":
+		file = true
+	}
+	// owner/repo looks like a path in a directory owner, which may exist.
+	if dir := filepath.Dir(arg); dir != "." && !source.IsShorthand(arg) {
+		if fi, err := os.Stat(dir); err == nil && fi.IsDir() {
+			file = true
+		}
+	}
+	if file {
+		return fmt.Errorf("%s does not exist", arg)
+	}
+	return nil
+}
+
+// LinkedFrom describes the bundle repository of the linked bundle b, as
+// owner/repo@ref#bundle.
+func LinkedFrom(b config.Bundle) string {
+	s := source.DisplayName(b.Source)
+	if b.Ref != "" {
+		s += "@" + b.Ref
+	}
+	if b.RepoBundle != "" {
+		s += "#" + b.RepoBundle
+	}
+	return s
+}
+
+// SplitBundleSource splits a bundle repository given as repo#bundle into the
+// repository and the name of one of its bundles. Without a valid bundle name
+// after the last "#", or when arg is a file or directory, bundle is "".
+func SplitBundleSource(arg string) (repo, bundle string) {
+	if _, err := os.Stat(arg); err == nil {
+		return arg, ""
+	}
+	i := strings.LastIndex(arg, "#")
+	if i <= 0 || config.ValidateBundleName(arg[i+1:]) != nil {
+		return arg, ""
+	}
+	return arg[:i], arg[i+1:]
+}
+
+// IsBundleSource reports whether arg names a bundle repository (or one of its
+// bundles, as repo#bundle) rather than a bundle: a bundle name cannot be a
+// source, since names have no slashes, but a local directory in the working
+// directory can look like one, so it needs a slash (./name) unless it has a
+// bundle file.
+func IsBundleSource(arg string) bool {
+	arg, _ = SplitBundleSource(arg)
+	if config.ValidateBundleName(arg) != nil {
+		_, err := source.Normalize(arg)
+		return err == nil
+	}
+	for _, n := range config.BundleFileNames {
+		if fi, err := os.Stat(filepath.Join(arg, n)); err == nil && fi.Mode().IsRegular() {
+			return true
+		}
+	}
+	return false
 }
 
 // findBundleSkill finds bs among skills by its path, or else by its name if

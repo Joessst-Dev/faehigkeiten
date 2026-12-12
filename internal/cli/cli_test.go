@@ -5,6 +5,7 @@ import (
 	"context"
 	"os"
 	"path/filepath"
+	"regexp"
 	"strings"
 	"time"
 
@@ -18,6 +19,7 @@ import (
 	"github.com/Joessst-Dev/faehigkeiten/internal/lock"
 	"github.com/Joessst-Dev/faehigkeiten/internal/registry"
 	"github.com/Joessst-Dev/faehigkeiten/internal/skillslock"
+	"github.com/Joessst-Dev/faehigkeiten/internal/source"
 	"github.com/Joessst-Dev/faehigkeiten/internal/testutil"
 )
 
@@ -872,7 +874,7 @@ var _ = Describe("CLI", func() {
 
 			succeed("bundle", "describe", "go-starter", "My Go skills")
 			_, out, _ = run("bundle", "ls")
-			Expect(out).To(MatchRegexp(`go-starter\s+2\s+My Go skills`))
+			Expect(out).To(MatchRegexp(`go-starter\s+2\s+-\s+My Go skills`))
 
 			code, out, errOut = run("bundle", "rm", "go-starter", "BETA")
 			Expect(code).To(Equal(0), errOut)
@@ -1055,6 +1057,181 @@ var _ = Describe("CLI", func() {
 			code, _, errOut = run("bundle", "import", file)
 			Expect(code).To(Equal(1))
 			Expect(errOut).To(ContainSubstring("no name"))
+		})
+		Describe("bundle repositories", func() {
+			var bundleDir, bundleURL string
+			var bundleRepo *git.Repository
+
+			lockfile := func() *lock.File {
+				GinkgoHelper()
+				lf, err := lock.Load(filepath.Join(project, lock.FileName))
+				Expect(err).NotTo(HaveOccurred())
+				return lf
+			}
+
+			BeforeEach(func() {
+				bundleDir = filepath.Join(filepath.Dir(origin), "team-bundle")
+				var err error
+				bundleRepo, err = testutil.InitRepo(bundleDir, map[string]string{
+					".bundle.yaml": "name: team\ndescription: Team skills\nskills:\n" +
+						"  - {name: ours, path: skills/ours}\n" +
+						"  - {name: alpha, source: " + origin + ", path: skills/alpha, version: 1.0.0}\n",
+					"skills/ours/SKILL.md": testutil.SkillMD("ours", "Ours", "1.0.0"),
+				})
+				Expect(err).NotTo(HaveOccurred())
+				bundleURL = testutil.FileURL(bundleDir) // cloned into the cache, unlike a local directory
+			})
+
+			It("links a bundle repository and installs its skills", func() {
+				code, out, errOut := run("bundle", "import", bundleURL)
+				Expect(code).To(Equal(0), errOut)
+				Expect(out).To(Equal("imported bundle team from " + source.DisplayName(bundleURL) + " (2 skills)\n"))
+				Expect(bundle("team")).To(Equal(config.Bundle{Name: "team", Source: bundleURL}))
+
+				_, out, _ = run("bundle", "list")
+				Expect(out).To(MatchRegexp(`team\s+-\s+` + regexp.QuoteMeta(source.DisplayName(bundleURL))))
+				code, out, errOut = run("bundle", "show", "team")
+				Expect(code).To(Equal(0), errOut)
+				Expect(out).To(HavePrefix("bundle team from "))
+				Expect(out).To(MatchRegexp(`ours\s+latest\s+\S+\s+-\s+skills/ours`))
+				Expect(out).To(MatchRegexp(`alpha\s+pinned at 1.0.0\s+origin\s+-\s+skills/alpha`))
+
+				code, _, errOut = run("bundle", "add", "team", origin, "beta")
+				Expect(code).To(Equal(1))
+				Expect(errOut).To(ContainSubstring("linked bundle team comes from"))
+				code, _, errOut = run("bundle", "rm", "team", "ours")
+				Expect(code).To(Equal(1))
+				Expect(errOut).To(ContainSubstring("change its skills in the bundle file there"))
+				code, _, errOut = run("bundle", "install", "team", "--ref", "main", "-p", project)
+				Expect(code).To(Equal(1))
+				Expect(errOut).To(ContainSubstring("--ref only applies to bundle repositories"))
+
+				code, out, errOut = run("bundle", "install", "team", "-p", project, "-a", "claude-code")
+				Expect(code).To(Equal(0), errOut)
+				Expect(out).To(ContainSubstring("installed ours (version 1.0.0) for claude-code"))
+				Expect(out).To(ContainSubstring("installed alpha (pinned at 1.0.0) for claude-code"))
+				ours, ok := lockfile().Get("ours")
+				Expect(ok).To(BeTrue())
+				Expect(ours.Source).To(Equal(bundleURL))
+				Expect(ours.Path).To(Equal("skills/ours"))
+				Expect(ours.Bundles).To(Equal([]string{"team"}))
+				Expect(filepath.Join(project, ".claude", "skills", "ours", "SKILL.md")).To(BeAnExistingFile())
+
+				By("following changes of the bundle file")
+				Expect(testutil.Commit(bundleRepo, bundleDir, map[string]string{
+					".bundle.yaml": "skills:\n  - {name: beta, url: " + origin + ", path: skills/beta}\n",
+				}, "beta")).To(Succeed())
+				code, out, errOut = run("bundle", "install", "team", "-p", project, "-a", "claude-code")
+				Expect(code).To(Equal(0), errOut)
+				Expect(out).To(Equal("installed beta (untracked) for claude-code\n"))
+
+				By("exporting the link")
+				_, out, _ = run("bundle", "export", "team")
+				Expect(out).To(Equal("name: team\nsource: " + bundleURL + "\n"))
+			})
+
+			It("installs and shows a bundle repository without importing it", func() {
+				code, out, errOut := run("bundle", "show", bundleDir)
+				Expect(code).To(Equal(0), errOut)
+				Expect(out).To(HavePrefix("bundle team from team-bundle\n"))
+
+				code, out, errOut = run("bundle", "install", bundleDir, "-p", project, "-a", "claude-code")
+				Expect(code).To(Equal(0), errOut)
+				Expect(out).To(ContainSubstring("installed ours"))
+				ours, _ := lockfile().Get("ours")
+				Expect(ours.Source).To(Equal(bundleDir))
+				Expect(ours.Bundles).To(Equal([]string{"team"}))
+				cfg, err := config.Load()
+				Expect(err).NotTo(HaveOccurred())
+				Expect(cfg.BundleList()).To(BeEmpty(), "nothing is saved")
+
+				code, _, errOut = run("bundle", "install", origin, "-p", project)
+				Expect(code).To(Equal(1))
+				Expect(errOut).To(ContainSubstring("is not a bundle repository"))
+			})
+
+			Describe("with several bundles", func() {
+				BeforeEach(func() {
+					Expect(testutil.Commit(bundleRepo, bundleDir, map[string]string{
+						".bundle.yaml": "bundles:\n" +
+							"  - name: go\n    description: Go services\n    skills:\n      - {name: ours, path: skills/ours}\n" +
+							"  - name: web\n    skills:\n      - {name: alpha, url: " + origin + ", path: skills/alpha}\n      - {name: beta, url: " + origin + ", path: skills/beta}\n",
+					}, "several")).To(Succeed())
+				})
+
+				It("imports all of them or the one named", func() {
+					code, _, errOut := run("bundle", "import", bundleURL, "--name", "x")
+					Expect(code).To(Equal(1))
+					Expect(errOut).To(ContainSubstring("--name needs a single bundle, and"))
+					Expect(errOut).To(ContainSubstring("name one as " + bundleURL + "#<bundle>"))
+
+					code, out, errOut := run("bundle", "import", bundleURL)
+					Expect(code).To(Equal(0), errOut)
+					from := source.DisplayName(bundleURL)
+					Expect(out).To(Equal("imported bundle go from " + from + "#go (1 skills)\nimported bundle web from " + from + "#web (2 skills)\n"))
+					Expect(bundle("go")).To(Equal(config.Bundle{Name: "go", Source: bundleURL, RepoBundle: "go"}))
+					_, out, _ = run("bundle", "list")
+					Expect(out).To(MatchRegexp(`web\s+-\s+` + regexp.QuoteMeta(from+"#web")))
+
+					code, out, errOut = run("bundle", "import", bundleURL+"#web", "--name", "frontend")
+					Expect(code).To(Equal(0), errOut)
+					Expect(out).To(Equal("imported bundle frontend from " + from + "#web (2 skills)\n"))
+					code, _, errOut = run("bundle", "import", bundleURL+"#rust")
+					Expect(code).To(Equal(1))
+					Expect(errOut).To(ContainSubstring("defines no bundle rust (it has go, web)"))
+
+					code, out, errOut = run("bundle", "install", "frontend", "-p", project, "-a", "claude-code")
+					Expect(code).To(Equal(0), errOut)
+					Expect(out).To(ContainSubstring("installed alpha"))
+					Expect(out).To(ContainSubstring("installed beta"))
+					alpha, _ := lockfile().Get("alpha")
+					Expect(alpha.Bundles).To(Equal([]string{"frontend"}))
+				})
+
+				It("shows and installs them without importing", func() {
+					code, out, errOut := run("bundle", "show", bundleDir)
+					Expect(code).To(Equal(0), errOut)
+					Expect(out).To(HavePrefix("bundle repository team-bundle defines 2 bundles; show one with " + bundleDir + "#<bundle>\n"))
+					Expect(out).To(MatchRegexp(`go\s+1\s+Go services`))
+					Expect(out).To(MatchRegexp(`web\s+2\s`))
+
+					code, out, errOut = run("bundle", "show", bundleDir+"#web")
+					Expect(code).To(Equal(0), errOut)
+					Expect(out).To(HavePrefix("bundle web from team-bundle#web\n"))
+					Expect(out).To(ContainSubstring("skills/beta"))
+
+					code, _, errOut = run("bundle", "install", bundleDir, "-p", project)
+					Expect(code).To(Equal(1))
+					Expect(errOut).To(ContainSubstring("defines several bundles (go, web)"))
+					code, out, errOut = run("bundle", "install", bundleDir+"#go", "-p", project, "-a", "claude-code")
+					Expect(code).To(Equal(0), errOut)
+					Expect(out).To(Equal("installed ours (version 1.0.0) for claude-code\n"))
+					ours, _ := lockfile().Get("ours")
+					Expect(ours.Bundles).To(Equal([]string{"go"}))
+				})
+			})
+
+			It("imports under another name and refuses to replace bundles", func() {
+				succeed("bundle", "create", "team")
+				code, _, errOut := run("bundle", "import", bundleDir)
+				Expect(code).To(Equal(1))
+				Expect(errOut).To(ContainSubstring("pass --force to replace it or --name"))
+				code, out, errOut := run("bundle", "import", bundleDir, "--name", "ours")
+				Expect(code).To(Equal(0), errOut)
+				Expect(out).To(ContainSubstring("imported bundle ours from team-bundle"))
+				missing := filepath.Join(project, "missing.yaml")
+				code, _, errOut = run("bundle", "import", missing)
+				Expect(code).To(Equal(1))
+				Expect(errOut).To(ContainSubstring(missing + " does not exist"))
+				code, _, errOut = run("bundle", "import", "exports/team.yaml")
+				Expect(code).To(Equal(1))
+				Expect(errOut).To(ContainSubstring("exports/team.yaml does not exist"), "not cloned as owner/repo")
+				file := filepath.Join(project, "b.yaml")
+				Expect(os.WriteFile(file, []byte("name: x\nskills: []\n"), 0o644)).To(Succeed())
+				code, _, errOut = run("bundle", "import", file, "--ref", "main")
+				Expect(code).To(Equal(1))
+				Expect(errOut).To(ContainSubstring("--ref only applies to bundle repositories"))
+			})
 		})
 	})
 

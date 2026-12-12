@@ -10,7 +10,7 @@ for many coding agents at once, and keeps them up to date.
 - **See licenses**: the license of every skill, from its `SKILL.md`, its own license file or its repository's.
 - **Track updates** per skill, by **version** (from `SKILL.md` frontmatter), by **content hash** (for skills without a version), or not at all.
 - **Work alongside [`npx skills`](https://github.com/vercel-labs/skills)**: its lockfiles are read and kept up to date, so a team can use either tool.
-- **Bundle your skills**: save skills from any repositories under a name (e.g. `go-starter`) and install them all into a new project in one step.
+- **Bundle your skills**: save skills from any repositories under a name (e.g. `go-starter`) and install them all into a new project in one step, or share a bundle as a repository with its own skills.
 
 ## Install
 
@@ -54,7 +54,8 @@ Run `faehigkeiten` (or `fgk`) without arguments to start the TUI:
 - **Skill bundles**: your named collections of skills (see [Bundles](#bundles)). <kbd>enter</kbd> opens a bundle, which lists its
   skills and installs them all with <kbd>enter</kbd> (<kbd>d</kbd> removes a skill from it); on the list of bundles,
   <kbd>n</kbd> creates one, <kbd>e</kbd> renames it or changes its description, <kbd>d</kbd> deletes it, <kbd>x</kbd>
-  exports it to a file and <kbd>i</kbd> imports one. Add skills to a bundle with <kbd>b</kbd> on the skills of a
+  exports it to a file and <kbd>i</kbd> imports one from a file or links a [bundle repository](#bundle-repositories)
+  (whose skills cannot be removed with <kbd>d</kbd>). Add skills to a bundle with <kbd>b</kbd> on the skills of a
   repository (all selected ones), a version in the version list (installed pinned), a favourite or an installed skill,
   and with <kbd>ctrl+b</kbd> on a search result; <kbd>B</kbd> on the installed skills saves all of them as a bundle
 - **Change target**: switch between a project directory and the global scope
@@ -102,6 +103,9 @@ fgk bundle install go-starter -p ~/code/new-service        # install every skill
 fgk bundle rm go-starter golang-testing                    # remove a skill from the bundle
 fgk bundle export go-starter -o go-starter.yaml            # share a bundle…
 fgk bundle import go-starter.yaml --name team-go           # …and import it elsewhere
+fgk bundle import my-org/go-bundle                         # link a bundle repository
+fgk bundle install my-org/go-bundle -p ~/code/new-service  # …or install one without importing it
+fgk bundle import my-org/bundles#web                       # one of the bundles of a repository
 fgk list --bundle go-starter                               # installed skills that came from a bundle
 fgk repo add my-org/skills --ref main
 fgk agents                                                 # supported agents and their directories
@@ -264,6 +268,80 @@ skills with the usual target, agent and tracking choices.
   import` reads it back, under another name with `--name`, or replacing a bundle of the same name with `--force`.
   Skills from local directories only work on machines where that directory exists.
 
+### Bundle repositories
+
+To share a bundle with a team, put it in a git repository (or a directory) with a bundle file in its root:
+`.bundle.yaml`, `.bundle.yml` or `.bundle.json` (only one of them). It lists skills with the same fields as an
+exported bundle, and can include skills of the repository itself:
+
+```text
+my-bundle/
+├── .bundle.yaml
+└── skills/
+    └── our-conventions/
+        └── SKILL.md
+```
+
+```yaml
+name: team-go                          # optional: defaults to the repository name, made a valid name (my-bundle)
+description: Skills for our Go services
+skills:
+  - name: our-conventions              # no url: a skill of this repository
+    path: skills/our-conventions
+  - name: golang-cli
+    url: samber/cc-skills-golang       # owner/repo, a git URL or a directory; also accepted as `source`
+    path: skills/golang-cli
+  - name: golang-testing
+    url: https://github.com/samber/cc-skills-golang
+    ref: main                          # optional branch or tag
+    path: skills/golang-testing
+    version: 1.2.0                     # optional: install pinned at this version
+```
+
+A bundle file can also define **several bundles**, which share the skills of the repository, in a list under
+`bundles` (each with its own `name`, optional `description` and `skills`, and nothing else at the top level):
+
+```yaml
+bundles:
+  - name: go
+    description: Go services
+    skills:
+      - name: our-conventions
+        path: skills/our-conventions
+      - name: golang-cli
+        url: samber/cc-skills-golang
+        path: skills/golang-cli
+  - name: web
+    skills:
+      - name: our-conventions
+        path: skills/our-conventions
+```
+
+Name one of them as `<repository>#<bundle>`, e.g. `my-org/bundles#web`, wherever a bundle repository is accepted.
+
+- `fgk bundle import <repository>` (or <kbd>i</kbd> on the TUI's bundles screen) **links** the bundle: the
+  configuration stores only the repository (and `--ref`), and its skills are read from the bundle file again
+  whenever the bundle is shown or installed, so they follow the repository. Change them in the bundle file, not
+  with `fgk bundle add` or `rm`; the name and description can still be changed locally. Of a repository with
+  several bundles, `import` links all of them under their own names, or only `<repository>#<bundle>` (which
+  `--name` can rename); the TUI lets you pick them. The configuration records which one a linked bundle uses
+  (`bundle: web`).
+- `fgk bundle install <repository>` and `fgk bundle show <repository>` use a bundle repository without importing
+  it; with several bundles, name one as `<repository>#<bundle>` (`show` without one lists them). A saved bundle
+  of the same name takes precedence; write a directory in the working directory as
+  `./my-bundle` unless it has a bundle file.
+- Skills of the repository itself come from the same branch or tag as the bundle file, so they have no `ref`.
+  Installed, they record the bundle repository as their `source` in the lockfile and are updated like any other
+  skill.
+- Sources in a bundle file never depend on the working directory. A bundle repository fetched from elsewhere can
+  only name `owner/repo` and `https://`, `ssh://` or `git@host:path` URLs, not directories of the machine it is
+  installed on. In a bundle directory
+  (not a git repository), relative paths are relative to it (`./` or `../` always mean a directory), and absolute
+  paths and `file://` URLs are allowed, as they are for a repository given as a `file://` URL.
+- `fgk update` updates installed skills as usual; skills added to the bundle file later are installed by
+  installing the bundle again. Skills removed from it stay installed.
+- `fgk bundle export` writes a linked bundle with its repository (`source`) instead of its skills.
+
 ## Licenses
 
 The license of a skill is taken from, in order:
@@ -315,6 +393,12 @@ bundles:                     # your skill bundles (`fgk bundle`, or Skill bundle
         url: https://github.com/samber/cc-skills-golang
         path: skills/golang-testing
         version: 1.2.0       # optional: install pinned at this version
+  - name: team               # linked to a bundle repository (`fgk bundle import`)
+    source: https://github.com/my-org/go-bundle
+    ref: main                # optional: branch or tag
+  - name: frontend
+    source: https://github.com/my-org/bundles
+    bundle: web              # the bundle it uses, when the bundle file defines several
 ```
 
 Repositories are cloned shallowly into the user cache directory. `FAEHIGKEITEN_CONFIG_DIR` and

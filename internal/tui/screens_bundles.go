@@ -59,9 +59,13 @@ func addToBundle(e *env, name string, skills []config.BundleSkill) (string, erro
 	return msg, nil
 }
 
-// bundleDesc describes a bundle in a list.
+// bundleDesc describes a bundle in a list. The skills of linked bundles are
+// not fetched for it.
 func bundleDesc(b config.Bundle) string {
 	desc := plural(len(b.Skills), "skill", "skills")
+	if b.Linked() {
+		desc = "from " + app.LinkedFrom(b)
+	}
 	if b.Description != "" {
 		desc += " • " + b.Description
 	}
@@ -96,6 +100,9 @@ func newBundlePicker(e *env, skills []config.BundleSkill, onDone func(string)) *
 	config.SortBundles(bundles)
 	items := []pickItem{{Title: "+ New bundle…", Desc: "Create a bundle with " + skillNames(skills), Value: newBundleItem{}}}
 	for _, b := range bundles {
+		if b.Linked() {
+			continue // its skills come from its bundle file
+		}
 		it := pickItem{Title: b.Name, Desc: bundleDesc(b), Value: b.Name}
 		if containsAll(b, skills) {
 			it.Badge = "already in it"
@@ -103,7 +110,7 @@ func newBundlePicker(e *env, skills []config.BundleSkill, onDone func(string)) *
 		items = append(items, it)
 	}
 	l := newPickList(items, false)
-	if len(bundles) > 0 {
+	if len(items) > 1 {
 		l.Focus(func(it pickItem) bool { _, isNew := it.Value.(newBundleItem); return !isNew })
 	}
 	return &bundlePicker{env: e, skills: skills, list: l, onDone: onDone}
@@ -372,30 +379,45 @@ func (s *bundlesScreen) View() string {
 // ---- export and import ----
 
 type bundleFileScreen struct {
-	env    *env
-	bundle string // bundle to export; "" imports
-	form   form
-	onDone func(msg string)
+	env     *env
+	bundle  string // bundle to export; "" imports
+	form    form
+	spin    spinner.Model
+	loading bool // fetching a bundle repository
+	left    bool // closed while loading: the import is dropped
+	onDone  func(msg string)
+}
+
+// bundleRepoMsg reports a bundle repository read for import, and the bundle
+// of it that was named, if any.
+type bundleRepoMsg struct {
+	repo *app.BundleRepo
+	pick string
+	err  error
 }
 
 // newBundleFileScreen exports the bundle named bundle to a file, or with an
-// empty bundle imports one from a file.
+// empty bundle imports one from a file or links a bundle repository.
 func newBundleFileScreen(e *env, bundle string, onDone func(string)) *bundleFileScreen {
 	dir := e.target.ProjectRoot
 	if e.target.Scope == agent.ScopeGlobal || dir == "" {
 		dir = e.app.Home
 	}
-	path := ""
+	path, prompt, placeholder := "", "file: ", filepath.Join(dir, "my-bundle.bundle.yaml")
 	if bundle != "" {
 		path = filepath.Join(dir, bundle+".bundle.yaml")
+	} else {
+		prompt, placeholder = "file or bundle repository: ", "my-org/my-bundle or "+placeholder
 	}
-	p := formInput("file: ", path, filepath.Join(dir, "my-bundle.bundle.yaml"))
+	p := formInput(prompt, path, placeholder)
 	p.Width = 70
 	inputs := []textinput.Model{p}
 	if bundle == "" {
-		inputs = append(inputs, formInput("name (optional): ", "", "keep the name in the file"))
+		inputs = append(inputs,
+			formInput("name (optional): ", "", "keep the name in the file"),
+			formInput("ref (optional): ", "", "branch or tag of a bundle repository"))
 	}
-	return &bundleFileScreen{env: e, bundle: bundle, form: form{inputs: inputs}, onDone: onDone}
+	return &bundleFileScreen{env: e, bundle: bundle, form: form{inputs: inputs}, spin: newSpinner(), onDone: onDone}
 }
 
 func (s *bundleFileScreen) Init() tea.Cmd { return s.form.Focus() }
@@ -406,15 +428,49 @@ func (s *bundleFileScreen) Title() string {
 	return "Import bundle"
 }
 func (s *bundleFileScreen) Help() string {
-	if s.bundle != "" {
+	switch {
+	case s.loading:
+		return ""
+	case s.bundle != "":
 		return "enter export"
 	}
 	return "tab next field • enter import"
 }
 
 func (s *bundleFileScreen) Update(msg tea.Msg) tea.Cmd {
+	switch msg := msg.(type) {
+	case spinner.TickMsg:
+		return tick(&s.spin, s.loading, msg)
+	case bundleRepoMsg:
+		s.loading = false
+		if s.left {
+			return nil
+		}
+		if msg.err != nil {
+			s.form.err = msg.err
+			return nil
+		}
+		r, name := msg.repo, s.form.value(1)
+		if msg.pick == "" && len(r.File.Bundles) > 1 {
+			return replace(newBundleRepoPicker(s.env, r, name, s.onDone))
+		}
+		fb, err := r.Bundle(msg.pick)
+		if err == nil {
+			var done string
+			if done, err = linkBundles(s.env, r, []config.Bundle{fb}, name, "enter another name"); err == nil {
+				s.onDone(done)
+				return pop
+			}
+		}
+		s.form.err = err
+		return nil
+	}
 	k, ok := msg.(tea.KeyMsg)
-	if !ok {
+	if !ok || s.loading {
+		if ok && k.String() == "esc" {
+			s.left = true
+			return pop
+		}
 		return nil
 	}
 	switch k.String() {
@@ -425,6 +481,11 @@ func (s *bundleFileScreen) Update(msg tea.Msg) tea.Cmd {
 		if path == "" {
 			s.form.err = errors.New("enter a file name")
 			return nil
+		}
+		if s.bundle == "" {
+			if fi, err := os.Stat(path); err != nil || fi.IsDir() {
+				return s.importRepo(path)
+			}
 		}
 		var msg string
 		var err error
@@ -443,6 +504,148 @@ func (s *bundleFileScreen) Update(msg tea.Msg) tea.Cmd {
 	return s.form.Update(k)
 }
 
+// importRepo links the bundle repository src (or one of its bundles, as
+// repo#bundle), or reports that src is neither a file nor a source.
+func (s *bundleFileScreen) importRepo(src string) tea.Cmd {
+	if err := app.CheckImportPath(src); err != nil {
+		s.form.err = err
+		return nil
+	}
+	repo, pick := app.SplitBundleSource(src)
+	if _, err := source.Normalize(repo); err != nil {
+		s.form.err = fmt.Errorf("%s is neither a file nor a bundle repository", src)
+		return nil
+	}
+	s.loading, s.form.err = true, nil
+	e, ref := s.env, s.form.value(2)
+	return tea.Batch(s.spin.Tick, async(s, func() tea.Msg {
+		r, err := e.app.ReadBundleRepo(e.ctx, repo, ref, true)
+		return bundleRepoMsg{repo: r, pick: pick, err: err}
+	}))
+}
+
+// linkBundles saves bundles linked to the bundles chosen of r, the only one
+// named name if it is set, unless a bundle has the name of one of them (then
+// the error ends with hint), and describes what it did.
+func linkBundles(e *env, r *app.BundleRepo, chosen []config.Bundle, name, hint string) (string, error) {
+	if len(chosen) > 1 && name != "" {
+		return "", errors.New("a name only applies to a single bundle: choose one, or leave the name empty")
+	}
+	linked := make([]config.Bundle, len(chosen))
+	for i, fb := range chosen {
+		b, err := r.Link(fb, name)
+		if err != nil {
+			return "", err
+		}
+		linked[i] = b
+	}
+	err := commit(e, func(cfg *config.Config) error {
+		for _, b := range linked {
+			if _, exists := cfg.Bundle(b.Name); exists {
+				return fmt.Errorf("%w: %s; %s", config.ErrBundleExists, b.Name, hint)
+			}
+			if err := cfg.PutBundle(b); err != nil {
+				return err
+			}
+		}
+		return nil
+	})
+	if err != nil {
+		return "", err
+	}
+	if len(chosen) == 1 {
+		return fmt.Sprintf("imported %s from %s (%s)", linked[0].Name, app.LinkedFrom(linked[0]), plural(len(chosen[0].Skills), "skill", "skills")), nil
+	}
+	names := make([]string, len(linked))
+	for i, b := range linked {
+		names[i] = b.Name
+	}
+	return "imported " + strings.Join(names, ", ") + " from " + r.Name(), nil
+}
+
+// ---- pick bundles of a bundle repository ----
+
+type bundleRepoPicker struct {
+	env    *env
+	repo   *app.BundleRepo
+	name   string // name for a single bundle, if any
+	list   *pickList
+	onDone func(msg string)
+	err    error
+}
+
+// newBundleRepoPicker links the bundles of r that the user picks, named name
+// if there is one, and reports the result with onDone.
+func newBundleRepoPicker(e *env, r *app.BundleRepo, name string, onDone func(string)) *bundleRepoPicker {
+	items := make([]pickItem, len(r.File.Bundles))
+	for i, b := range r.File.Bundles {
+		items[i] = pickItem{Title: b.Name, Desc: bundleDesc(b), Value: b}
+		if _, exists := e.app.Config.Bundle(b.Name); exists && name == "" {
+			items[i].Badge = "name taken"
+		}
+	}
+	return &bundleRepoPicker{env: e, repo: r, name: name, list: newPickList(items, true), onDone: onDone}
+}
+
+func (s *bundleRepoPicker) Init() tea.Cmd { return nil }
+func (s *bundleRepoPicker) Title() string { return "Import from " + s.repo.Name() }
+func (s *bundleRepoPicker) Help() string {
+	return "space select • a all • enter import selected (or the current one) • / filter"
+}
+
+func (s *bundleRepoPicker) Update(msg tea.Msg) tea.Cmd {
+	k, ok := msg.(tea.KeyMsg)
+	if !ok {
+		return nil
+	}
+	if handled, cmd := s.list.Update(k); handled {
+		return cmd
+	}
+	switch k.String() {
+	case "esc":
+		return pop
+	case "enter":
+		var chosen []config.Bundle
+		for _, it := range s.list.Checked() {
+			chosen = append(chosen, it.Value.(config.Bundle))
+		}
+		if len(chosen) == 0 {
+			it, ok := s.list.Current()
+			if !ok {
+				return nil
+			}
+			chosen = []config.Bundle{it.Value.(config.Bundle)}
+		}
+		msg, err := linkBundles(s.env, s.repo, chosen, s.name, "rename it first, or link this bundle alone under another name")
+		if err != nil {
+			s.err = err
+			return nil
+		}
+		s.onDone(msg)
+		return pop
+	}
+	return nil
+}
+
+func (s *bundleRepoPicker) View() string {
+	v := s.repo.Name() + " defines " + plural(len(s.repo.File.Bundles), "bundle", "bundles") + ". Which should be linked?\n\n" +
+		s.list.View(s.env.bodyWidth(), s.env.bodyHeight()-3)
+	if s.err != nil {
+		v += "\n" + errStyle.Render(s.err.Error())
+	}
+	return v
+}
+
+// put saves the imported bundle b, unless a bundle has its name.
+func (s *bundleFileScreen) put(b config.Bundle) error {
+	return commit(s.env, func(cfg *config.Config) error {
+		if _, exists := cfg.Bundle(b.Name); exists {
+			return fmt.Errorf("%w: %s; enter another name", config.ErrBundleExists, b.Name)
+		}
+		return cfg.PutBundle(b)
+	})
+}
+
 func (s *bundleFileScreen) export(path string) (string, error) {
 	b, ok := s.env.app.Config.Bundle(s.bundle)
 	if !ok {
@@ -459,6 +662,9 @@ func (s *bundleFileScreen) export(path string) (string, error) {
 }
 
 func (s *bundleFileScreen) importFile(path, name string) (string, error) {
+	if s.form.value(2) != "" {
+		return "", errors.New("a ref only applies to bundle repositories")
+	}
 	data, err := os.ReadFile(path)
 	if err != nil {
 		return "", err
@@ -470,14 +676,11 @@ func (s *bundleFileScreen) importFile(path, name string) (string, error) {
 	if name != "" {
 		b.Name = name
 	}
-	err = commit(s.env, func(cfg *config.Config) error {
-		if _, exists := cfg.Bundle(b.Name); exists {
-			return fmt.Errorf("%w: %s; enter another name", config.ErrBundleExists, b.Name)
-		}
-		return cfg.PutBundle(b)
-	})
-	if err != nil {
+	if err := s.put(b); err != nil {
 		return "", err
+	}
+	if b.Linked() {
+		return "imported " + b.Name + " from " + app.LinkedFrom(b), nil
 	}
 	return fmt.Sprintf("imported %s (%s)", b.Name, plural(len(b.Skills), "skill", "skills")), nil
 }
@@ -486,12 +689,22 @@ func (s *bundleFileScreen) View() string {
 	if s.bundle != "" {
 		return s.form.View("Write " + s.bundle + " to a file to share it. Import it with i on the bundles screen or\n`faehigkeiten bundle import`. Skills from local directories only work where they exist.")
 	}
-	return s.form.View("Import a bundle exported with x on the bundles screen or `faehigkeiten bundle export`.")
+	if s.loading {
+		return spinLine(s.spin, "reading the bundle file of "+s.form.value(0))
+	}
+	return s.form.View("Import a bundle exported with x on the bundles screen or `faehigkeiten bundle export`, or link\n" +
+		"a bundle repository: a git repository or directory with a " + strings.Join(config.BundleFileNames, ", ") + "\n" +
+		"file listing its skills. Linked bundles follow the repository whenever they are opened. If the\n" +
+		"file defines several bundles, pick them next, or name one as repo#bundle.")
 }
 
 // ---- one bundle ----
 
-type bundleLoadedMsg struct{ items []app.BundleItem }
+type bundleLoadedMsg struct {
+	bundle config.Bundle
+	items  []app.BundleItem
+	err    error
+}
 
 type bundleScreen struct {
 	env     *env
@@ -517,6 +730,9 @@ func (s *bundleScreen) Help() string {
 	if s.loading {
 		return ""
 	}
+	if s.bundle.Linked() {
+		return "enter install • l license • / filter • r refresh"
+	}
 	return "enter install • d remove from bundle • l license • / filter • r refresh"
 }
 
@@ -531,11 +747,15 @@ func (s *bundleScreen) load(refresh bool) tea.Cmd {
 	s.bundle, s.loading, s.err = b, true, nil
 	e := s.env
 	return tea.Batch(s.spin.Tick, async(s, func() tea.Msg {
-		return bundleLoadedMsg{e.app.LoadBundle(e.ctx, b, refresh)}
+		b, items, err := e.app.LoadBundle(e.ctx, b, refresh)
+		return bundleLoadedMsg{bundle: b, items: items, err: err}
 	}))
 }
 
 func (s *bundleScreen) setItems() {
+	if s.bundle.Linked() {
+		s.list.emptyMsg = "the bundle file of " + app.LinkedFrom(s.bundle) + " lists no skills"
+	}
 	items := make([]pickItem, 0, len(s.items))
 	for i, it := range s.items {
 		row := pickItem{Title: it.Entry.Name, Badge: bundleBadge(it.Entry), Value: i}
@@ -579,7 +799,7 @@ func (s *bundleScreen) Update(msg tea.Msg) tea.Cmd {
 	case spinner.TickMsg:
 		return tick(&s.spin, s.loading, msg)
 	case bundleLoadedMsg:
-		s.loading, s.items = false, msg.items
+		s.loading, s.bundle, s.items, s.err = false, msg.bundle, msg.items, msg.err
 		s.setItems()
 		return nil
 	case tea.KeyMsg:
@@ -617,6 +837,10 @@ func (s *bundleScreen) Update(msg tea.Msg) tea.Cmd {
 		it := s.items[cur.Value.(int)]
 		switch msg.String() {
 		case "d":
+			if s.bundle.Linked() {
+				s.notify("", config.LinkedError(s.bundle))
+				return nil
+			}
 			err := commit(s.env, func(cfg *config.Config) error {
 				cfg.RemoveFromBundle(s.name, it.Entry.URL, it.Entry.Path)
 				return nil
@@ -646,6 +870,9 @@ func (s *bundleScreen) View() string {
 		return spinLine(s.spin, "fetching the skills of "+s.name)
 	}
 	head := plural(len(s.items), "skill", "skills")
+	if s.bundle.Linked() {
+		head += " from " + app.LinkedFrom(s.bundle)
+	}
 	if s.bundle.Description != "" {
 		head = s.bundle.Description + " • " + head
 	}
