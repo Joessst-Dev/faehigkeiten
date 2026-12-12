@@ -198,7 +198,7 @@ var _ = Describe("Shared skills CLI lockfile", func() {
 	It("takes over updates made by the skills CLI", func() {
 		writeShared(map[string]map[string]string{})
 		in := open()
-		_, err := in.Install(install.Request{Skill: pdf, Checkout: co, Agents: []agent.Agent{claude}})
+		_, err := in.Install(install.Request{Skill: pdf, Checkout: co, Agents: []agent.Agent{claude}, Bundle: "starter"})
 		Expect(err).NotTo(HaveOccurred())
 		Expect(in.Lock.Save()).To(Succeed())
 
@@ -218,7 +218,28 @@ var _ = Describe("Shared skills CLI lockfile", func() {
 		Expect(e.Commit).To(Equal("c2"))
 		Expect(e.Version).To(Equal("2.0.0"))
 		Expect(in.Modified(e)).To(BeFalse(), "the new content is not a local edit")
+		Expect(e.Bundles).To(Equal([]string{"starter"}), "updated from the same source")
 		Expect(in.Lock.Changed()).To(BeEmpty())
+	})
+
+	It("drops bundles when the skills CLI moves a skill to another source", func() {
+		writeShared(map[string]map[string]string{})
+		in := open()
+		_, err := in.Install(install.Request{Skill: pdf, Checkout: co, Agents: []agent.Agent{claude}, Bundle: "starter"})
+		Expect(err).NotTo(HaveOccurred())
+		Expect(in.Lock.Save()).To(Succeed())
+
+		Expect(skillslock.Update(sharedPath, skillslock.Project, func(f *skillslock.File) error {
+			se := f.Skills["pdf"]
+			se.Source, se.Commit = "o/other", "c2"
+			f.Set("pdf", se)
+			return nil
+		})).To(Succeed())
+
+		in = open()
+		e, _ := in.Lock.Get("pdf")
+		Expect(e.Source).To(Equal("https://github.com/o/other"))
+		Expect(e.Bundles).To(BeEmpty(), "as when installing from another source")
 	})
 
 	It("adopts skills into the canonical directory", func() {

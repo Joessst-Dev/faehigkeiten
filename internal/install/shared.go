@@ -165,6 +165,9 @@ func (sh *Shared) entryFor(name string, se skillslock.Entry) (lock.Entry, error)
 func (sh *Shared) refreshed(prev, shared lock.Entry) lock.Entry {
 	in := sh.in
 	e := prev
+	if shared.Source != prev.Source {
+		e.Bundles = nil // another skill now, as when Install replaces it from another source
+	}
 	e.Source, e.Path, e.Ref, e.Commit, e.SkillsLock = shared.Source, shared.Path, shared.Ref, shared.Commit, shared.SkillsLock
 	if e.Pinned && prev.SkillsLock != "" && e.Commit != prev.Commit {
 		e.Pinned = false
