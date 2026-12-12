@@ -48,8 +48,9 @@ govulncheck failures on the standard library are fixed by bumping it.
 - **`update`**: compares lockfile entries with upstream (by version or hash), detects local
   modifications, and applies updates.
 - **`app`**: wires config, agents, sources and registry into one `App` shared by CLI and TUI.
-  `resolve.go` finds the source of an unmanaged skill; `retrack.go` and `license.go` hold logic the
-  CLI and TUI share.
+  `resolve.go` finds the source of an unmanaged skill; `retrack.go`, `license.go` and `bundle.go`
+  (fetching the skills of a bundle, stored in the config, from their sources) hold logic the CLI and
+  TUI share.
 - **`cli`** (cobra, `commands.go`) and **`tui`** (Bubble Tea) are two front ends over the same
   `app`/`install`/`update` calls; a feature normally needs both, with the same rules and messages.
 

@@ -57,6 +57,7 @@ const (
 	menuBrowse    = "browse"
 	menuSearch    = "search"
 	menuFavs      = "favourites"
+	menuBundles   = "bundles"
 	menuAdd       = "add"
 	menuInstalled = "installed"
 	menuUpdates   = "updates"
@@ -73,6 +74,7 @@ func newMenu(e *env) *menuScreen {
 		{Title: "Installed skills", Desc: "Show and remove skills installed in the current target", Value: menuInstalled},
 		{Title: "Check for updates", Desc: "Compare tracked skills by version or content hash", Value: menuUpdates},
 		{Title: "Favourite skills", Desc: "Skills you marked with f, from every repository", Value: menuFavs},
+		{Title: "Skill bundles", Desc: "Your named collections of skills, installed in one step", Value: menuBundles},
 		{Title: "Change target", Desc: "Switch between a project directory and the global scope", Value: menuTarget},
 		{Title: "Settings", Desc: "Default agents, agent directories and repositories", Value: menuSettings},
 		{Title: "Quit", Value: menuQuit},
@@ -106,6 +108,8 @@ func (s *menuScreen) Update(msg tea.Msg) tea.Cmd {
 			return push(newSearchScreen(s.env))
 		case menuFavs:
 			return push(newFavouritesScreen(s.env))
+		case menuBundles:
+			return push(newBundlesScreen(s.env))
 		case menuAdd:
 			return push(newAddRepoScreen(s.env))
 		case menuInstalled:

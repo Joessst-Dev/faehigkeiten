@@ -76,6 +76,31 @@ var _ = Describe("Installer", func() {
 		Expect(ok).To(BeTrue())
 	})
 
+	It("records the bundles a skill was installed from", func() {
+		agents := []agent.Agent{claude}
+		e, err := in.Install(install.Request{Skill: versioned, Checkout: co, Agents: agents, Bundle: "go"})
+		Expect(err).NotTo(HaveOccurred())
+		Expect(e.Bundles).To(Equal([]string{"go"}))
+		e, err = in.Install(install.Request{Skill: versioned, Checkout: co, Agents: agents, Bundle: "web"})
+		Expect(err).NotTo(HaveOccurred())
+		Expect(e.Bundles).To(Equal([]string{"go", "web"}))
+		e, err = in.Install(install.Request{Skill: versioned, Checkout: co, Agents: agents, Bundle: "GO"})
+		Expect(err).NotTo(HaveOccurred())
+		Expect(e.Bundles).To(Equal([]string{"go", "web"}), "names are compared ignoring case")
+
+		By("keeping them when the skill is installed again from its source")
+		e, err = in.Install(install.Request{Skill: versioned, Checkout: &source.Checkout{URL: co.URL, Commit: "def"}, Agents: agents})
+		Expect(err).NotTo(HaveOccurred())
+		Expect(e.Bundles).To(Equal([]string{"go", "web"}))
+		got, _ := lf.Get("pdf")
+		Expect(got.Bundles).To(Equal([]string{"go", "web"}))
+
+		By("dropping them when the skill is replaced from another source")
+		e, err = in.Install(install.Request{Skill: versioned, Checkout: &source.Checkout{URL: "https://example.com/other"}, Agents: agents, Force: true})
+		Expect(err).NotTo(HaveOccurred())
+		Expect(e.Bundles).To(BeEmpty())
+	})
+
 	It("records the license", func() {
 		Expect(testutil.WriteFiles(repoDir, map[string]string{"LICENSE": "Permission is hereby granted, free of charge\nThe above copyright notice and this permission notice shall be included"})).To(Succeed())
 		e, err := in.Install(install.Request{Skill: find("pdf"), Checkout: co, Agents: []agent.Agent{claude}})
