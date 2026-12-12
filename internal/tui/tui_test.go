@@ -4,6 +4,7 @@ import (
 	"context"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"time"
 
@@ -419,6 +420,49 @@ var _ = Describe("TUI", func() {
 		Expect(d.view()).To(ContainSubstring("Where should skills be installed?"))
 		d.keys("esc")
 		Expect(d.view()).To(ContainSubstring("p preview")) // back on the skills, not the preview
+	})
+
+	It("previews the version a pin in the target keeps", func() {
+		ctx := context.Background()
+		in, err := a.Installer(d.m.env.target)
+		Expect(err).NotTo(HaveOccurred())
+		co, sk, err := a.FindSkill(ctx, origin, "", "alpha")
+		Expect(err).NotTo(HaveOccurred())
+		req, err := a.Prepare(ctx, in, co, sk, app.Selector{Version: "1.0.0"}, true)
+		Expect(err).NotTo(HaveOccurred())
+		claude, _ := a.Agents.Get("claude-code")
+		req.Agents, req.Tracking = []agent.Agent{claude}, lock.TrackVersion
+		_, err = in.Install(req)
+		Expect(err).NotTo(HaveOccurred())
+		Expect(in.Lock.Save()).To(Succeed())
+		Expect(testutil.Commit(repo, origin, map[string]string{
+			"skills/alpha/SKILL.md": testutil.SkillMD("alpha", "Second version", "2.0.0"),
+		}, "v2")).To(Succeed())
+
+		addRepo()
+		Expect(d.view()).To(ContainSubstring("Second version"))
+		d.keys("p")
+		v := d.flatView()
+		Expect(v).To(ContainSubstring("alpha is pinned at 1.0.0 in this target"))
+		Expect(v).To(ContainSubstring("Versioned skill"))
+		Expect(v).NotTo(ContainSubstring("Second version"))
+	})
+
+	It("marks files with unprintable names", func() {
+		if runtime.GOOS == "windows" {
+			Skip("Windows does not allow control characters in file names")
+		}
+		local := filepath.Join(GinkgoT().TempDir(), "local")
+		Expect(testutil.WriteFiles(local, map[string]string{
+			"evil/SKILL.md":         testutil.SkillMD("evil", "", ""),
+			"evil/scripts/\x01x.sh": "hidden",
+		})).To(Succeed())
+		d.keys("down", "down", "enter", local, "enter", "p") // Add repository
+
+		v := d.flatView()
+		Expect(v).To(ContainSubstring(`"scripts/\x01x.sh" unprintable`))
+		Expect(v).To(ContainSubstring("1 file with control characters in the name"))
+		Expect(v).NotTo(ContainSubstring("\x01"))
 	})
 
 	It("previews an older version", func() {

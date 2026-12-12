@@ -859,8 +859,8 @@ func (s *bundleScreen) Update(msg tea.Msg) tea.Cmd {
 			}
 		case "p":
 			if it.Err == nil {
-				e := s.env
-				return push(newPreviewScreen(e, it.Skill.Name, func() (app.Preview, error) { return e.app.PreviewItem(e.ctx, it) }, nil))
+				// At the version the bundle installs, or a pin it keeps.
+				return push(previewOfSkill(s.env, it.Checkout, it.Skill, it.Selector(), nil))
 			}
 		}
 	}

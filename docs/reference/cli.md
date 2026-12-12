@@ -159,8 +159,11 @@ characters and escape sequences are replaced; binary files are not printed.
 | `--file <path>` | print only this file (a path from the file list); fails for binary files |
 | `--ref <ref>` | branch or tag of the source |
 
-`skill@version` previews an older version from the history of the skill. Without a source, the installed
-copy of a skill is shown; this takes the [scope flags](#scope-flags).
+`skill@version` previews an older version from the history of the skill, `skill@latest` the newest one.
+Without a version, a skill the target has pinned is shown at its pinned version, as installing it keeps
+the pin, with a note on stderr. Without a source, the installed copy of a skill is shown. Both take the
+[scope flags](#scope-flags). File names with control characters are printed quoted and marked
+*unprintable name*.
 
 ## check
 

@@ -62,9 +62,22 @@ func installLatest(e *env) func(app.Preview) *wizardScreen {
 	return func(p app.Preview) *wizardScreen { return newWizard(e, p.Checkout, []skill.Skill{p.Skill}) }
 }
 
-// previewOfSkill previews a skill of the checkout co.
-func previewOfSkill(e *env, co *source.Checkout, s skill.Skill, install func(app.Preview) *wizardScreen) *previewScreen {
-	return newPreviewScreen(e, s.Name, func() (app.Preview, error) { return app.NewPreview(co, s) }, install)
+// previewOfSkill previews a skill of the checkout co as installing it with
+// sel into the current target gives it, e.g. at a version it is pinned at.
+func previewOfSkill(e *env, co *source.Checkout, s skill.Skill, sel app.Selector, install func(app.Preview) *wizardScreen) *previewScreen {
+	return newPreviewScreen(e, s.Name, func() (app.Preview, error) {
+		return e.app.PreviewInstall(e.ctx, targetInstaller(e), co, s, sel)
+	}, install)
+}
+
+// targetInstaller is the installer of the current target, or nil when its
+// lockfile cannot be read; previews then show skills unpinned.
+func targetInstaller(e *env) *install.Installer {
+	in, err := e.app.Installer(e.target)
+	if err != nil {
+		return nil
+	}
+	return in
 }
 
 // previewOfInstalled previews a lockfile entry or unmanaged skill.
@@ -92,7 +105,9 @@ func previewOfHit(e *env, v any) *previewScreen {
 	default:
 		return nil
 	}
-	return newPreviewScreen(e, name, func() (app.Preview, error) { return e.app.PreviewSkill(e.ctx, src, ref, sel) }, installLatest(e))
+	return newPreviewScreen(e, name, func() (app.Preview, error) {
+		return e.app.PreviewSkill(e.ctx, targetInstaller(e), src, ref, sel, app.Selector{})
+	}, installLatest(e))
 }
 
 func (s *previewScreen) Title() string { return s.name + " preview" }
@@ -128,7 +143,11 @@ func (s *previewScreen) Update(msg tea.Msg) tea.Cmd {
 		s.loading, s.p, s.err = false, msg.p, msg.err
 		items := make([]pickItem, 0, len(msg.p.Files))
 		for _, f := range msg.p.Files {
-			items = append(items, pickItem{Title: f.Path, Desc: app.FormatSize(f.Size), Value: f})
+			it := pickItem{Title: f.Display(), Desc: app.FormatSize(f.Size), Value: f}
+			if f.Unprintable() {
+				it.Badge = "unprintable name"
+			}
+			items = append(items, it)
 		}
 		s.files.SetItems(items)
 		s.sync()
@@ -215,7 +234,7 @@ func (s *previewScreen) content(width int) string {
 	ft := s.texts[s.shown]
 	switch {
 	case ft.err != nil:
-		return errStyle.Width(width).Render("Could not read " + s.shown + ": " + ft.err.Error())
+		return errStyle.Width(width).Render("Could not read " + skill.File{Path: s.shown}.Display() + ": " + skill.Clean(ft.err.Error()))
 	case ft.text.Binary:
 		return subtleStyle.Width(width).Render(fmt.Sprintf("Binary file, %s – not shown.", app.FormatSize(ft.text.Size)))
 	}
@@ -239,6 +258,13 @@ func (s *previewScreen) header() string {
 		lines = append(lines, lipgloss.NewStyle().MaxWidth(w).Render(sk.Description))
 	}
 	lines = append(lines, subtleStyle.MaxWidth(w).Render(s.p.Summary()+" • "+s.p.Origin))
+	if note := s.p.Note(); note != "" {
+		lines = append(lines, warnStyle.Width(w).Render("Note: "+note))
+	}
+	if n := unprintable(s.p.Files); n > 0 {
+		lines = append(lines, warnStyle.Width(w).Render(fmt.Sprintf(
+			"Warning: %s with control characters in the name, shown quoted; they are installed too.", plural(n, "file", "files"))))
+	}
 	return strings.Join(lines, "\n")
 }
 
@@ -281,7 +307,7 @@ func (s *previewScreen) textPane(width, height int) string {
 	if s.reading {
 		pathStyle = accentStyle
 	}
-	top := pathStyle.MaxWidth(width).Render(s.shown)
+	top := pathStyle.MaxWidth(width).Render(skill.File{Path: s.shown}.Display())
 	s.view.Width, s.view.Height = width, max(1, height-1)
 	if s.width != width {
 		s.width = width
@@ -291,4 +317,15 @@ func (s *previewScreen) textPane(width, height int) string {
 		top += subtleStyle.Render(fmt.Sprintf(" %3.f%%", s.view.ScrollPercent()*100))
 	}
 	return lipgloss.NewStyle().Width(width).MaxWidth(width).Render(top + "\n" + s.view.View())
+}
+
+// unprintable counts the files whose names cannot be printed as they are.
+func unprintable(files []skill.File) int {
+	n := 0
+	for _, f := range files {
+		if f.Unprintable() {
+			n++
+		}
+	}
+	return n
 }

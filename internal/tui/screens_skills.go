@@ -150,7 +150,7 @@ func (s *skillsScreen) Update(msg tea.Msg) tea.Cmd {
 			if !ok || s.co == nil {
 				return nil
 			}
-			return push(previewOfSkill(s.env, s.co, it.Value.(skill.Skill), installLatest(s.env)))
+			return push(previewOfSkill(s.env, s.co, it.Value.(skill.Skill), app.Selector{}, installLatest(s.env)))
 		case "enter":
 			if s.co == nil {
 				return nil
@@ -362,23 +362,24 @@ func (s *versionsScreen) Update(msg tea.Msg) tea.Cmd {
 // preview shows the skill as it is at version v; installing it from there
 // works like enter on v.
 func (s *versionsScreen) preview(v source.Version) *previewScreen {
-	e, co, path := s.env, s.co, s.skill.Path
-	load := func() (app.Preview, error) {
+	e, co := s.env, s.co
+	if !v.Latest {
+		sel := app.Selector{Version: v.Version, Commit: v.Commit}
+		return previewOfSkill(e, co, s.skill, sel, func(app.Preview) *wizardScreen {
+			w := newWizard(e, co, []skill.Skill{s.skill})
+			w.setSel(sel)
+			return w
+		})
+	}
+	// As enter does, the newest commit, which the checkout may be older than.
+	path := s.skill.Path
+	return newPreviewScreen(e, s.skill.Name, func() (app.Preview, error) {
 		vco, sk, err := e.app.LoadCommit(e.ctx, co.URL, co.Ref, path, v.Commit)
 		if err != nil {
 			return app.Preview{}, err
 		}
 		return app.NewPreview(vco, sk)
-	}
-	inst := func(p app.Preview) *wizardScreen {
-		if v.Latest {
-			return s.latestWizard(p.Checkout, p.Skill)
-		}
-		w := newWizard(e, co, []skill.Skill{s.skill})
-		w.setSel(app.Selector{Version: v.Version, Commit: v.Commit})
-		return w
-	}
-	return newPreviewScreen(e, s.skill.Name, load, inst)
+	}, func(p app.Preview) *wizardScreen { return s.latestWizard(p.Checkout, p.Skill) })
 }
 
 // latestWizard installs the latest version like the skills screen does, but

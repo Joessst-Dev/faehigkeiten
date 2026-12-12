@@ -44,7 +44,7 @@ var _ = Describe("Preview", func() {
 	})
 
 	It("lists and reads the files of a skill in a source", func() {
-		p, err := a.PreviewSkill(context.Background(), repo, "", "pdf")
+		p, err := a.PreviewSkill(context.Background(), nil, repo, "", "pdf", app.Selector{})
 		Expect(err).NotTo(HaveOccurred())
 		Expect(p.Skill.Name).To(Equal("pdf"))
 		Expect(p.Files).To(HaveLen(2))
@@ -59,13 +59,13 @@ var _ = Describe("Preview", func() {
 	})
 
 	It("finds skills by their directory name", func() {
-		p, err := a.PreviewSkill(context.Background(), repo, "", "pdf-tools")
+		p, err := a.PreviewSkill(context.Background(), nil, repo, "", "pdf-tools", app.Selector{})
 		Expect(err).NotTo(HaveOccurred())
 		Expect(p.Skill.Name).To(Equal("pdf"))
 	})
 
 	It("refuses files outside of the skill", func() {
-		p, err := a.PreviewSkill(context.Background(), repo, "", "pdf")
+		p, err := a.PreviewSkill(context.Background(), nil, repo, "", "pdf", app.Selector{})
 		Expect(err).NotTo(HaveOccurred())
 		_, err = p.Read("../../secret.txt")
 		Expect(err).To(MatchError(ContainSubstring("invalid file")))
@@ -76,10 +76,60 @@ var _ = Describe("Preview", func() {
 			Skip("symlinks need privileges on Windows")
 		}
 		Expect(os.Symlink(repo, filepath.Join(repo, "skills", "pdf-tools", "up"))).To(Succeed())
-		p, err := a.PreviewSkill(context.Background(), repo, "", "pdf")
+		p, err := a.PreviewSkill(context.Background(), nil, repo, "", "pdf", app.Selector{})
 		Expect(err).NotTo(HaveOccurred())
 		_, err = p.Read("up/secret.txt")
 		Expect(err).To(MatchError(ContainSubstring("outside")))
+	})
+
+	It("previews the version a pin in the target keeps", func() {
+		origin := filepath.Join(base, "origin")
+		r, err := testutil.InitRepo(origin, map[string]string{
+			"skills/pdf/SKILL.md": testutil.SkillMD("pdf", "First", "1.0.0"),
+		})
+		Expect(err).NotTo(HaveOccurred())
+		Expect(testutil.Commit(r, origin, map[string]string{
+			"skills/pdf/SKILL.md": testutil.SkillMD("pdf", "Second", "2.0.0"),
+			"skills/pdf/new.md":   "added in 2.0.0",
+		}, "v2")).To(Succeed())
+		ctx := context.Background()
+		project := filepath.Join(base, "project")
+		Expect(os.MkdirAll(project, 0o755)).To(Succeed())
+		t, err := a.Target(agent.ScopeProject, project)
+		Expect(err).NotTo(HaveOccurred())
+		in, err := a.Installer(t)
+		Expect(err).NotTo(HaveOccurred())
+
+		co, s, err := a.FindSkill(ctx, origin, "", "pdf")
+		Expect(err).NotTo(HaveOccurred())
+		req, err := a.Prepare(ctx, in, co, s, app.Selector{Version: "1.0.0"}, true)
+		Expect(err).NotTo(HaveOccurred())
+		claude, _ := a.Agents.Get("claude-code")
+		req.Agents, req.Tracking = []agent.Agent{claude}, lock.TrackVersion
+		_, err = in.Install(req)
+		Expect(err).NotTo(HaveOccurred())
+
+		p, err := a.PreviewSkill(ctx, in, origin, "", "pdf", app.Selector{})
+		Expect(err).NotTo(HaveOccurred())
+		Expect(p.Skill.Version).To(Equal("1.0.0"))
+		Expect(p.Files).To(HaveLen(1))
+		Expect(p.KeptPin).To(BeTrue())
+		Expect(p.Note()).To(ContainSubstring("pinned at 1.0.0 in this target"))
+
+		p, err = a.PreviewSkill(ctx, nil, origin, "", "pdf", app.Selector{})
+		Expect(err).NotTo(HaveOccurred())
+		Expect(p.Skill.Version).To(Equal("2.0.0"), "no target, no pin")
+		Expect(p.Note()).To(BeEmpty())
+
+		p, err = a.PreviewSkill(ctx, in, origin, "", "pdf", app.Selector{Version: app.Latest})
+		Expect(err).NotTo(HaveOccurred())
+		Expect(p.Skill.Version).To(Equal("2.0.0"), "latest removes the pin")
+
+		p, err = a.PreviewSkill(ctx, nil, origin, "", "pdf", app.Selector{Version: "1.0.0"})
+		Expect(err).NotTo(HaveOccurred())
+		Expect(p.Skill.Description).To(Equal("First"))
+		Expect(p.KeptPin).To(BeFalse())
+		Expect(p.Note()).To(Equal("installing pdf pins it at 1.0.0"))
 	})
 
 	It("previews installed and unmanaged skills", func() {

@@ -24,6 +24,24 @@ type Preview struct {
 	// Origin says where the files come from: a source and its commit, or the
 	// installed directory.
 	Origin string
+	// Pin is set when installing the skill pins it; the files are those of
+	// the pinned version then.
+	Pin Pin
+	// KeptPin is set when Pin is an existing pin of the target, which
+	// installing the skill without a version keeps.
+	KeptPin bool
+}
+
+// Note explains which version installing the skill gives when it is pinned,
+// or is empty.
+func (p Preview) Note() string {
+	switch {
+	case !p.Pin.Pinned:
+		return ""
+	case p.KeptPin:
+		return fmt.Sprintf("%s is pinned at %s in this target: installing it keeps that version, which is shown here", p.Skill.Name, p.Pin.Version)
+	}
+	return fmt.Sprintf("installing %s pins it at %s", p.Skill.Name, p.Pin.Version)
 }
 
 // NewPreview lists the files of s, a skill of the checkout co (nil for an
@@ -99,10 +117,36 @@ func (a *App) FindSkill(ctx context.Context, src, ref, name string) (*source.Che
 	return co, skills[i], nil
 }
 
+// PreviewInstall previews s, a skill of the checkout co, as installing it
+// with sel into the target of in gives it: when that pins the skill, at the
+// pinned version, also when sel keeps an existing pin of the target. Without
+// an installer (in nil) no pin is kept.
+func (a *App) PreviewInstall(ctx context.Context, in *install.Installer, co *source.Checkout, s skill.Skill, sel Selector) (Preview, error) {
+	pin := PinFor(in, co, s, sel)
+	if !pin.Pinned {
+		return NewPreview(co, s)
+	}
+	pco, ps, err := a.loadPin(ctx, co, s, pin, false)
+	if err != nil {
+		return Preview{}, err
+	}
+	p, err := NewPreview(pco, ps)
+	if err != nil {
+		return Preview{}, err
+	}
+	p.Pin, p.KeptPin = pin, sel.Version == ""
+	return p, nil
+}
+
 // PreviewSkill previews the skill named name (its name, path or directory
-// name) in the branch or tag ref of src.
-func (a *App) PreviewSkill(ctx context.Context, src, ref, name string) (Preview, error) {
-	return a.PreviewVersion(ctx, src, ref, name, "")
+// name) in the branch or tag ref of src as installing it with sel into the
+// target of in gives it (see PreviewInstall).
+func (a *App) PreviewSkill(ctx context.Context, in *install.Installer, src, ref, name string, sel Selector) (Preview, error) {
+	co, s, err := a.FindSkill(ctx, src, ref, name)
+	if err != nil {
+		return Preview{}, err
+	}
+	return a.PreviewInstall(ctx, in, co, s, sel)
 }
 
 // PreviewInstalled previews the installed copy of a lockfile entry or an
@@ -140,38 +184,4 @@ func FormatSize(n int64) string {
 		return fmt.Sprintf("%.1f KiB", float64(n)/(1<<10))
 	}
 	return fmt.Sprintf("%.1f MiB", float64(n)/(1<<20))
-}
-
-// PreviewVersion previews the skill named name in the branch or tag ref of
-// src as it is at version: "" or Latest for the newest one.
-func (a *App) PreviewVersion(ctx context.Context, src, ref, name, version string) (Preview, error) {
-	co, s, err := a.FindSkill(ctx, src, ref, name)
-	switch {
-	case err != nil:
-		return Preview{}, err
-	case version == "" || version == Latest:
-		return NewPreview(co, s)
-	}
-	return a.previewAt(ctx, co, s, version)
-}
-
-// PreviewItem previews a skill of a bundle as the bundle installs it: at its
-// pinned version, if it has one.
-func (a *App) PreviewItem(ctx context.Context, it BundleItem) (Preview, error) {
-	if it.Err != nil {
-		return Preview{}, it.Err
-	}
-	if v := it.Entry.Version; v == "" || v == Latest || v == it.Skill.Version {
-		return NewPreview(it.Checkout, it.Skill)
-	}
-	return a.previewAt(ctx, it.Checkout, it.Skill, it.Entry.Version)
-}
-
-// previewAt previews s, a skill of the checkout co, as it was at version.
-func (a *App) previewAt(ctx context.Context, co *source.Checkout, s skill.Skill, version string) (Preview, error) {
-	vco, vs, err := a.loadVersion(ctx, co.URL, co.Ref, s.Path, version, false)
-	if err != nil {
-		return Preview{}, err
-	}
-	return NewPreview(vco, vs)
 }

@@ -6,6 +6,7 @@ import (
 	"os"
 	"path/filepath"
 	"sort"
+	"strconv"
 	"unicode/utf8"
 )
 
@@ -17,15 +18,29 @@ const binarySniff = 8 << 10
 
 // File is a file of a skill directory.
 type File struct {
-	// Path is relative to the skill directory, using forward slashes.
+	// Path is relative to the skill directory, using forward slashes. It may
+	// contain control characters: print it with Display.
 	Path string
 	Size int64
 }
 
+// Unprintable reports whether the path contains control characters or
+// bidirectional overrides, which cannot be printed as they are.
+func (f File) Unprintable() bool { return hasControl(f.Path) }
+
+// Display is the path, safe to print: quoted with escapes when it is
+// unprintable, so that such names stand out and cannot be mistaken for
+// others.
+func (f File) Display() string {
+	if f.Unprintable() {
+		return strconv.Quote(f.Path)
+	}
+	return f.Path
+}
+
 // Files lists the files that installing the skill in dir copies: every
 // regular file except those in .git directories; symlinks are not copied.
-// SKILL.md comes first, the others are sorted by path. Paths with control
-// characters, which cannot be printed safely, are left out.
+// SKILL.md comes first, the others are sorted by path.
 func Files(dir string) ([]File, error) {
 	dir, err := filepath.EvalSymlinks(dir)
 	if err != nil {
@@ -50,9 +65,6 @@ func Files(dir string) ([]File, error) {
 			return err
 		}
 		rel = filepath.ToSlash(rel)
-		if hasControl(rel) {
-			return nil
-		}
 		info, err := d.Info()
 		if err != nil {
 			return err

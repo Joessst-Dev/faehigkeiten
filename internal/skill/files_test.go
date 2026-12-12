@@ -43,6 +43,26 @@ var _ = Describe("Files", func() {
 		Expect(files[2].Size).To(Equal(int64(5)))
 	})
 
+	It("keeps files with unprintable names and shows them escaped", func() {
+		if runtime.GOOS == "windows" {
+			Skip("Windows does not allow control characters in file names")
+		}
+		Expect(testutil.WriteFiles(dir, map[string]string{
+			"scripts/\x01run.sh":  "hidden",
+			"scripts/a\u202eb.sh": "bidi",
+		})).To(Succeed())
+		files, err := skill.Files(dir)
+		Expect(err).NotTo(HaveOccurred())
+		var shown []string
+		for _, f := range files {
+			if f.Unprintable() {
+				shown = append(shown, f.Display())
+			}
+		}
+		Expect(shown).To(ConsistOf(`"scripts/\x01run.sh"`, "\"scripts/a\\u202eb.sh\""))
+		Expect(skill.File{Path: "scripts/run.sh"}.Display()).To(Equal("scripts/run.sh"))
+	})
+
 	It("leaves out symlinks", func() {
 		if runtime.GOOS == "windows" {
 			Skip("symlinks need privileges on Windows")

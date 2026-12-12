@@ -8,10 +8,19 @@ read all of it: its details, every file that installing it copies, and the text 
 - The skill's name, description, version and [license](./licenses), and where the files come from: the
   repository with its branch and commit, or the directory of an installed copy.
 - Every file the install copies, with its size. That is every regular file in the skill directory except
-  `.git`; symbolic links are not copied and not listed. `SKILL.md` comes first.
+  `.git`; symbolic links are not copied and not listed. `SKILL.md` comes first. A file whose name contains
+  control characters is listed too, its name quoted with escapes (for example `"scripts/\x01run.sh"`) and
+  marked as an *unprintable name*, with a warning above the list.
 - The text of the files. Control characters and terminal escape sequences, which a file could use to
   change what your terminal shows, are replaced, and tabs are expanded. Binary files (images, archives)
   are listed but not shown, and only the first 1 MiB of a file is shown.
+
+## Which version is shown
+
+The preview shows what installing the skill into the current target gives. When the target has the skill
+[pinned](./versions) to an older version from the same source and branch, installing it keeps that pin, so
+the preview shows the files of the pinned version and says so. A version chosen in the version list, or a
+bundle skill with a version, is shown at that version.
 
 ## In the terminal UI
 
@@ -38,7 +47,10 @@ fgk preview anthropics/skills pdf                          # details, file list 
 fgk preview anthropics/skills pdf --all                    # …and every other file
 fgk preview anthropics/skills pdf --file scripts/fill.py   # one file only
 fgk preview anthropics/skills pdf@1.2.0                    # an older version
+fgk preview anthropics/skills pdf@latest                   # the newest version, even if pinned here
 fgk preview pdf                                            # the installed copy
 ```
+
+With a source, the [scope flags](../reference/cli#scope-flags) choose the target whose pin is kept.
 
 See [`fgk preview`](../reference/cli#preview) for all flags.

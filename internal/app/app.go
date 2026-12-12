@@ -198,8 +198,12 @@ func (a *App) LoadCommit(ctx context.Context, src, ref, path, commit string) (*s
 
 // keptPin returns the lockfile entry that keeps s pinned when it is installed
 // from co without a version: a pin of the same source, path and ref.
-// Installing from another ref replaces the pin.
+// Installing from another ref replaces the pin. Without an installer (in
+// nil) no pin is kept.
 func keptPin(in *install.Installer, co *source.Checkout, s skill.Skill) (lock.Entry, bool) {
+	if in == nil {
+		return lock.Entry{}, false
+	}
 	e, ok := in.Lock.Get(install.DirName(s.Name))
 	if !ok || !e.Pinned || e.Commit == "" || e.Source != co.URL || e.Path != s.Path || e.Ref != co.Ref {
 		return lock.Entry{}, false
@@ -255,16 +259,29 @@ func (a *App) Prepare(ctx context.Context, in *install.Installer, co *source.Che
 		return req, nil
 	}
 	var err error
-	if pin.Commit != "" {
-		req.Checkout, req.Skill, err = a.LoadCommit(ctx, co.URL, co.Ref, s.Path, pin.Commit)
-	} else {
-		req.Checkout, req.Skill, err = a.loadVersion(ctx, co.URL, co.Ref, s.Path, pin.Version, refresh)
-	}
-	if err != nil {
-		return req, fmt.Errorf("%s at %s: %w", s.Name, pin.Version, err)
+	if req.Checkout, req.Skill, err = a.loadPin(ctx, co, s, pin, refresh); err != nil {
+		return req, err
 	}
 	req.Pinned = true
 	return req, nil
+}
+
+// loadPin fetches s, a skill of co, at the version of pin.
+func (a *App) loadPin(ctx context.Context, co *source.Checkout, s skill.Skill, pin Pin, refresh bool) (*source.Checkout, skill.Skill, error) {
+	var (
+		pco *source.Checkout
+		ps  skill.Skill
+		err error
+	)
+	if pin.Commit != "" {
+		pco, ps, err = a.LoadCommit(ctx, co.URL, co.Ref, s.Path, pin.Commit)
+	} else {
+		pco, ps, err = a.loadVersion(ctx, co.URL, co.Ref, s.Path, pin.Version, refresh)
+	}
+	if err != nil {
+		return nil, skill.Skill{}, fmt.Errorf("%s at %s: %w", s.Name, pin.Version, err)
+	}
+	return pco, ps, nil
 }
 
 // Latest is the version selector for the newest, unpinned skill.
