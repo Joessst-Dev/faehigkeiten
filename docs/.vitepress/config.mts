@@ -10,6 +10,8 @@ export default defineConfig({
   base: '/faehigkeiten/',
   cleanUrls: true,
   lastUpdated: true,
+  // head links are not prefixed with base
+  head: [['link', { rel: 'icon', type: 'image/svg+xml', href: '/faehigkeiten/favicon.svg' }]],
 
   themeConfig: {
     nav: [
