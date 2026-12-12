@@ -6,8 +6,5 @@ coverage.out
 *.coverprofile
 .DS_Store
 
-# Local agent configuration of the developer
-/.claude/
-
-# Lockfile of skills installed into this repo with faehigkeiten
-/.faehigkeiten.lock.yaml
+# Personal Claude Code settings of the developer
+/.claude/settings.local.json
