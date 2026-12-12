@@ -48,6 +48,7 @@ var _ = Describe("Retracker", func() {
 		GinkgoT().Setenv(config.EnvConfigDir, filepath.Join(base, "config"))
 		GinkgoT().Setenv(config.EnvCacheDir, filepath.Join(base, "cache"))
 		GinkgoT().Setenv("HOME", filepath.Join(base, "home"))
+		GinkgoT().Setenv("XDG_STATE_HOME", "") // the skills CLI keeps its global lockfile below HOME then
 		GinkgoT().Setenv("USERPROFILE", filepath.Join(base, "home"))
 		origin = filepath.Join(base, "origin")
 		Expect(testutil.WriteFiles(origin, map[string]string{

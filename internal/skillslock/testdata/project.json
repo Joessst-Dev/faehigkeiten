@@ -1,0 +1,34 @@
+{
+  "skills": {
+    "docs": {
+      "computedHash": "ab",
+      "source": "https://docs.example.com",
+      "sourceType": "well-known",
+      "wellKnownDigest": "d1"
+    },
+    "lab": {
+      "computedHash": "ef",
+      "computedHashScope": "skill-file",
+      "ref": "v1",
+      "skillPath": "SKILL.md",
+      "source": "https://gitlab.com/g/r.git",
+      "sourceType": "gitlab",
+      "sourceUrl": "https://gitlab.com/g/r.git"
+    },
+    "mine": {
+      "computedHash": "cd",
+      "installMode": "copy",
+      "skillPath": "mine/SKILL.md",
+      "source": "./skills",
+      "sourceType": "local"
+    },
+    "pdf": {
+      "commit": "c82f95bc9d46711013adb11f692bcd915f559ce0",
+      "computedHash": "c9c58ce1e1c334d4beb50dfe97aee27aee1d074aed17b3aa1df03b8982028200",
+      "skillPath": "skills/pdf/SKILL.md",
+      "source": "anthropics/skills",
+      "sourceType": "github"
+    }
+  },
+  "version": 2
+}

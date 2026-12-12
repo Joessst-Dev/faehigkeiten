@@ -39,6 +39,9 @@ govulncheck failures on the standard library are fixed by bumping it.
   the config.
 - **`lock`**: the lockfile (`.faehigkeiten.lock.yaml` per project, `global.lock.yaml` in the config
   dir) and the tracking modes `version`, `hash` and `none`, plus pinning.
+- **`skillslock`**: the lockfiles of the skills CLI (`npx skills`): `skills-lock.json` per project and
+  `~/.agents/.skill-lock.json` globally, their content and tree hashes, and the `.lock` mutex they are
+  written under. `install/shared.go` keeps them in step with the fgk lockfile when they exist.
 - **`install`**: an `Installer` for one `Target` (scope + project root) copies a skill into every
   chosen agent's directory and updates the lockfile. It also finds *unmanaged* skills (copied by
   hand) and adopts them, and switches tracking modes without reinstalling.

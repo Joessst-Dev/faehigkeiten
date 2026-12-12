@@ -104,6 +104,7 @@ var _ = Describe("TUI", func() {
 		GinkgoT().Setenv(config.EnvConfigDir, filepath.Join(base, "config"))
 		GinkgoT().Setenv(config.EnvCacheDir, filepath.Join(base, "cache"))
 		GinkgoT().Setenv("HOME", filepath.Join(base, "home"))
+		GinkgoT().Setenv("XDG_STATE_HOME", "") // the skills CLI keeps its global lockfile below HOME then
 		GinkgoT().Setenv("USERPROFILE", filepath.Join(base, "home"))
 
 		project = filepath.Join(base, "project")
@@ -465,6 +466,47 @@ var _ = Describe("TUI", func() {
 		Expect(d.view()).To(ContainSubstring("created the lockfile"))
 		Expect(lockfile().Exists()).To(BeTrue())
 		Expect(d.view()).NotTo(ContainSubstring("(not created yet)"))
+	})
+
+	It("shows and restores the skills of a skills CLI lockfile", func() {
+		head, err := repo.Head()
+		Expect(err).NotTo(HaveOccurred())
+		Expect(os.WriteFile(filepath.Join(project, "skills-lock.json"), []byte(`{"version":2,"skills":{
+			"alpha":{"source":"`+testutil.FileURL(origin)+`","sourceType":"git","commit":"`+head.Hash().String()+`","skillPath":"skills/alpha/SKILL.md","computedHash":"x"},
+			"docs":{"source":"https://example.com","sourceType":"well-known","computedHash":"y"}}}`), 0o644)).To(Succeed())
+		d.keys("down", "down", "down", "enter") // Installed skills
+		v := d.view()
+		Expect(v).To(ContainSubstring("skills-lock.json"))
+		Expect(v).To(MatchRegexp(`alpha.*missing`))
+		Expect(v).To(MatchRegexp(`docs.*skills CLI only`))
+		d.keys("r")
+		Expect(d.view()).To(ContainSubstring("restored alpha"))
+		Expect(filepath.Join(project, ".agents", "skills", "alpha", "SKILL.md")).To(BeAnExistingFile())
+		Expect(d.view()).NotTo(MatchRegexp(`alpha.*missing`))
+		d.keys("down", "d") // docs
+		Expect(d.view()).To(ContainSubstring("npx skills remove docs"))
+	})
+
+	It("renders while missing skills are restored in the background", func() {
+		head, err := repo.Head()
+		Expect(err).NotTo(HaveOccurred())
+		Expect(os.WriteFile(filepath.Join(project, "skills-lock.json"), []byte(`{"version":2,"skills":{
+			"alpha":{"source":"`+testutil.FileURL(origin)+`","sourceType":"git","commit":"`+head.Hash().String()+`","skillPath":"skills/alpha/SKILL.md","computedHash":"x"}}}`), 0o644)).To(Succeed())
+		d.keys("down", "down", "down", "enter") // Installed skills
+		_, cmd := d.m.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune("r")})
+		Expect(cmd).NotTo(BeNil())
+		done := make(chan tea.Msg)
+		go func() { done <- cmd() }()
+		var msg tea.Msg
+		for msg == nil {
+			Expect(d.view()).To(ContainSubstring("restoring"), "rendering must not read the lockfile the restore changes")
+			select {
+			case msg = <-done:
+			default:
+			}
+		}
+		d.send(msg)
+		Expect(d.view()).To(ContainSubstring("restored alpha"))
 	})
 
 	It("keeps a lockfile created elsewhere while the screen was open", func() {

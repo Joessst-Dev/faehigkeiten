@@ -1,0 +1,84 @@
+package skillslock
+
+import (
+	"errors"
+	"fmt"
+	"io/fs"
+	"math/rand/v2"
+	"os"
+	"path/filepath"
+	"runtime"
+	"time"
+)
+
+// The skills CLI holds its mutex for one read and one write only, so a mutex
+// older than staleLock was left by a crashed process.
+const staleLock = 5 * time.Second
+
+// AcquireTimeout is how long Update waits for the mutex held by another
+// process, as the skills CLI does. Tests shorten it.
+var AcquireTimeout = 10 * time.Second
+
+// withFileLock runs fn while holding the exclusive companion file <p>.lock,
+// the mutex the skills CLI uses for its lockfiles.
+func withFileLock(p string, fn func() error) error {
+	abs, err := filepath.Abs(p)
+	if err != nil {
+		return err
+	}
+	mutex := abs + ".lock"
+	deadline := time.Now().Add(AcquireTimeout)
+	for {
+		f, err := os.OpenFile(mutex, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0o644)
+		if err == nil {
+			f.Close()
+			break
+		}
+		// On Windows, creating the mutex while its previous holder deletes
+		// it fails with a permission error instead.
+		if !errors.Is(err, fs.ErrExist) && (runtime.GOOS != "windows" || !errors.Is(err, fs.ErrPermission)) {
+			return err
+		}
+		if fi, err := os.Stat(mutex); err == nil && time.Since(fi.ModTime()) > staleLock {
+			breakStale(mutex, fi)
+			continue
+		}
+		if time.Now().After(deadline) {
+			return fmt.Errorf("%s is locked by another process; try again", mutex)
+		}
+		time.Sleep(time.Duration(10+rand.IntN(15)) * time.Millisecond)
+	}
+	defer os.Remove(mutex)
+	return fn()
+}
+
+// breakStale removes a stale mutex without removing a live one: only one
+// waiter can move it away, and a mutex that another holder took in between
+// is put back.
+func breakStale(mutex string, stale fs.FileInfo) {
+	claimed := fmt.Sprintf("%s.%d.%d.stale", mutex, os.Getpid(), rand.Int64())
+	if err := os.Rename(mutex, claimed); err != nil {
+		return
+	}
+	if fi, err := os.Stat(claimed); err == nil && !fi.ModTime().Equal(stale.ModTime()) {
+		_ = os.Link(claimed, mutex)
+	}
+	os.Remove(claimed)
+}
+
+// rename replaces dst, retrying briefly on Windows, where scanners and
+// readers can hold the file for a moment.
+func rename(src, dst string) error {
+	attempts := 1
+	if runtime.GOOS == "windows" {
+		attempts = 5
+	}
+	var err error
+	for i := 1; i <= attempts; i++ {
+		if err = os.Rename(src, dst); err == nil {
+			return nil
+		}
+		time.Sleep(time.Duration(i*15) * time.Millisecond)
+	}
+	return err
+}

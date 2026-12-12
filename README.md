@@ -9,6 +9,7 @@ for many coding agents at once, and keeps them up to date.
 - **Install per project or globally** for Claude Code, Codex, GitHub Copilot, Cursor, Gemini CLI, OpenCode, Windsurf, Goose, Kiro, Roo Code, Amp and the cross-agent `.agents/skills` convention.
 - **See licenses**: the license of every skill, from its `SKILL.md`, its own license file or its repository's.
 - **Track updates** per skill, by **version** (from `SKILL.md` frontmatter), by **content hash** (for skills without a version), or not at all.
+- **Work alongside [`npx skills`](https://github.com/vercel-labs/skills)**: its lockfiles are read and kept up to date, so a team can use either tool.
 - **Bundle your skills**: save skills from any repositories under a name (e.g. `go-starter`) and install them all into a new project in one step.
 
 ## Install
@@ -45,7 +46,7 @@ Run `faehigkeiten` (or `fgk`) without arguments to start the TUI:
 - **Search skills**: type to search the known repositories; <kbd>tab</kbd> switches to skills.sh; <kbd>ctrl+l</kbd> shows the license of a result;
   <kbd>ctrl+f</kbd> marks a result as a favourite and <kbd>ctrl+o</kbd> shows only favourites
 - **Add repository**: any source; it is saved and appears in the repository list
-- **Installed skills**: see and remove what is installed in the current target (press <kbd>c</kbd> to change how a skill is tracked, <kbd>i</kbd> to create the lockfile if there is none yet), including skills that were copied by hand or installed with another tool (marked *not managed*; press <kbd>l</kbd> to read a skill's license, <kbd>m</kbd> to manage one, or select several with <kbd>space</kbd>/<kbd>a</kbd> and press <kbd>m</kbd> to manage or <kbd>d</kbd> to delete them together)
+- **Installed skills**: see and remove what is installed in the current target (press <kbd>c</kbd> to change how a skill is tracked, <kbd>i</kbd> to create the lockfile if there is none yet, <kbd>r</kbd> to restore skills that are recorded but *missing* on disk), including skills that were copied by hand or installed with another tool (marked *not managed*; press <kbd>l</kbd> to read a skill's license, <kbd>m</kbd> to manage one, or select several with <kbd>space</kbd>/<kbd>a</kbd> and press <kbd>m</kbd> to manage or <kbd>d</kbd> to delete them together)
 - **Check for updates**: select and apply available updates; press <kbd>u</kbd> on a pinned skill to unpin and update it
 - **Favourite skills**: the skills you marked as favourites, from every repository; <kbd>enter</kbd> opens a skill's
   repository to install it, <kbd>d</kbd> removes it from the favourites. In the skill lists of a repository and of installed
@@ -66,6 +67,9 @@ Everything is scriptable too:
 
 ```sh
 fgk init                                                   # create an empty lockfile in the project
+fgk init --skills-lock                                     # …and a skills-lock.json for npx skills
+fgk install                                                # restore skills missing on disk (fresh clone)
+fgk install --frozen                                       # …only if they match the lockfile (CI)
 fgk install anthropics/skills --list                     # show skills in a repository
 fgk install anthropics/skills pdf docx                    # install into the current project
 fgk install obra/superpowers --all -g -a claude-code,codex # install globally for two agents
@@ -195,6 +199,49 @@ one records it in the lockfile **without changing its files**:
   with the same name never overwrites yours on the next update. The TUI lets you pick sources for the
   rest one by one or keep them local only; the CLI skips them and prints the command to adopt each.
 - Without `--track`, versioned skills track their version and the others a content hash.
+
+### Working alongside `npx skills`
+
+faehigkeiten reads and writes the lockfiles of the [skills CLI](https://github.com/vercel-labs/skills)
+(`npx skills`), so you can switch to fgk without migrating anything, and a team can use both tools in
+the same project:
+
+| Scope   | Lockfile of the skills CLI |
+|---------|----------------------------|
+| project | `<project>/skills-lock.json` |
+| global  | `~/.agents/.skill-lock.json` (`$XDG_STATE_HOME/skills/.skill-lock.json` when `XDG_STATE_HOME` is set) |
+
+When that file exists, it is the shared record of which skills are installed and where they come from:
+
+- Skills installed with `npx skills` are managed by fgk right away: `fgk list`, `check`, `update` and
+  `remove` work on them. fgk keeps its own lockfile for what only it knows (tracking mode, pins,
+  agents, licenses).
+- Whatever fgk installs, updates, adopts or removes is written to the skills lockfile too, in the format
+  the skills CLI writes: the source (`owner/repo`, a git URL, or a path relative to the project), ref,
+  commit, the path of the `SKILL.md`, and the content hash of the skill (`computedHash`) or, globally,
+  the git tree hash of its folder. Fields and entries fgk does not use are kept as they are, and the
+  file is written under the skills CLI's own `.lock` mutex.
+- Changes made with `npx skills` are picked up the next time fgk runs (each fgk entry records a
+  fingerprint of the shared entry as `skills_lock`): an update moves fgk's entry to the
+  new commit (an fgk pin is dropped, with a note), and a removal removes the skill from fgk too.
+- In a project, fgk also installs every skill into `.agents/skills/<name>`. That is the copy the skills
+  CLI checks and links agent directories to, so `npx skills install --frozen-lockfile` accepts what fgk
+  installed.
+- Skills whose source fgk cannot fetch (`well-known` endpoints, direct downloads, npm packages) are listed
+  as *skills CLI only* and never changed by fgk; manage them with `npx skills`.
+- If the skills lockfile cannot be written (for example while `npx skills` holds its mutex), fgk still
+  saves its own lockfile and lists the skills it could not record under `unshared`; the next change, or
+  `fgk install` without a source, records them.
+
+If the skill directories are not committed (for example `.agents/skills` is in `.gitignore`), the
+skills are *missing* after a fresh clone. `fgk install` without a source restores every missing skill
+from either lockfile, at the commit it records; `fgk install --frozen` refuses a skill whose content
+differs from the recorded hash, like `npx skills install --frozen-lockfile`.
+
+To start sharing from the fgk side, run `fgk init --skills-lock`: it creates an empty `skills-lock.json`
+(or, with `-g`, the global file) and records the skills fgk already manages in it. When someone else
+created the file with `npx skills`, skills fgk installed before are recorded with fgk's next change, or
+right away with `fgk init --skills-lock`.
 
 ## Bundles
 

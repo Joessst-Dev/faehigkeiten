@@ -432,8 +432,16 @@ type installedScreen struct {
 	target  install.Target // target the list shows
 	confirm any            // lock.Entry, install.Found or []install.Found awaiting confirmation
 	msg     string
-	msgErr  bool // msg reports a failure
+	msgErr  bool   // msg reports a failure
+	busy    string // set while missing skills are restored
+	missing int    // managed skills without a copy on disk, as of reload
 	err     error
+}
+
+// restoredMsg reports restored skills.
+type restoredMsg struct {
+	restored []string
+	errs     []error
 }
 
 // notify shows msg, or err when it is set.
@@ -454,7 +462,12 @@ func (s *installedScreen) Title() string   { return "Installed" }
 func (s *installedScreen) Init() tea.Cmd   { s.reload(); return nil }
 func (s *installedScreen) Resume() tea.Cmd { s.reload(); return nil }
 
+// Help must not read the installer: a restore may be changing its lockfile
+// in the background.
 func (s *installedScreen) Help() string {
+	if s.busy != "" {
+		return ""
+	}
 	if s.confirm != nil {
 		return "y confirm • n cancel"
 	}
@@ -462,7 +475,13 @@ func (s *installedScreen) Help() string {
 	if s.in != nil && !s.in.Lock.Exists() {
 		init = "i create lockfile • "
 	}
+	if s.missing > 0 {
+		init += "r restore missing • "
+	}
 	if it, ok := s.list.Current(); ok {
+		if _, foreign := it.Value.(lock.Foreign); foreign {
+			return init + "u check updates • t change target • / filter"
+		}
 		if _, unmanaged := it.Value.(install.Found); unmanaged {
 			return init + "space select • a select all • m manage • l license • d remove • B save as bundle • u check updates • t change target • F favourites only • / filter"
 		}
@@ -473,7 +492,7 @@ func (s *installedScreen) Help() string {
 
 func (s *installedScreen) reload() {
 	in, err := s.env.app.Installer(s.env.target)
-	s.in, s.err = in, err
+	s.in, s.err, s.missing = in, err, 0
 	if err != nil {
 		s.list.SetItems(nil)
 		return
@@ -494,13 +513,27 @@ func (s *installedScreen) reload() {
 		if len(e.Bundles) > 0 {
 			desc += " • bundle " + strings.Join(e.Bundles, ", ")
 		}
+		badge := install.Describe(e)
+		if in.Missing(e) {
+			badge = "missing"
+			s.missing++
+		}
 		items = append(items, pickItem{
 			Title:   e.Name,
-			Badge:   install.Describe(e),
+			Badge:   badge,
 			Desc:    withLicense(desc, install.License(e).Label()),
 			NoCheck: true,
 			Starred: s.env.app.Config.IsFavourite(e.Source, e.Path),
 			Value:   e,
+		})
+	}
+	for _, x := range in.Lock.Foreign {
+		items = append(items, pickItem{
+			Title:   x.Name,
+			Badge:   "skills CLI only",
+			Desc:    strings.TrimPrefix(x.Source+" • "+x.Reason, " • "),
+			NoCheck: true,
+			Value:   x,
 		})
 	}
 	for _, f := range found {
@@ -561,9 +594,39 @@ func confirmName(v any) string {
 	return ""
 }
 
+// restore installs the missing skills in the background.
+func (s *installedScreen) restore() tea.Cmd {
+	missing := app.Missing(s.in)
+	if len(missing) == 0 {
+		return nil
+	}
+	s.busy = fmt.Sprintf("restoring %d skill(s)", len(missing))
+	a, in, ctx := s.env.app, s.in, s.env.ctx
+	return async(s, func() tea.Msg {
+		var res restoredMsg
+		for _, e := range missing {
+			if _, err := a.Restore(ctx, in, e, false); err != nil {
+				res.errs = append(res.errs, err)
+				continue
+			}
+			res.restored = append(res.restored, e.Name)
+		}
+		if err := in.Lock.Save(); err != nil {
+			res.errs = append(res.errs, err)
+		}
+		return res
+	})
+}
+
 func (s *installedScreen) Update(msg tea.Msg) tea.Cmd {
+	if m, ok := msg.(restoredMsg); ok {
+		s.busy = ""
+		s.reload()
+		s.notify("restored "+strings.Join(m.restored, ", "), errors.Join(m.errs...))
+		return nil
+	}
 	k, ok := msg.(tea.KeyMsg)
-	if !ok {
+	if !ok || s.busy != "" {
 		return nil
 	}
 	if s.confirm != nil {
@@ -592,7 +655,15 @@ func (s *installedScreen) Update(msg tea.Msg) tea.Cmd {
 			return nil
 		}
 		if it, ok := s.list.Current(); ok {
+			if x, foreign := it.Value.(lock.Foreign); foreign {
+				s.notify("", fmt.Errorf("%s is managed by the skills CLI; remove it with \"npx skills remove %s\"", x.Name, x.Name))
+				return nil
+			}
 			s.confirm = it.Value
+		}
+	case "r":
+		if s.in != nil {
+			return s.restore()
 		}
 	case "m":
 		if checked := s.checked(); len(checked) > 0 {
@@ -682,9 +753,15 @@ func (s *installedScreen) View() string {
 	if s.err != nil {
 		return errStyle.Render(s.err.Error())
 	}
+	if s.busy != "" {
+		return s.busy + "…"
+	}
 	lockfile := "lockfile: " + s.in.Lock.Path()
 	if !s.in.Lock.Exists() {
 		lockfile += " (not created yet)"
+	}
+	if s.in.Shared != nil {
+		lockfile += " • shared with the skills CLI: " + s.in.Shared.Path
 	}
 	v := subtleStyle.Render(lockfile) + "\n\n" + s.list.View(s.env.bodyWidth(), s.env.bodyHeight()-4)
 	switch c := s.confirm.(type) {
@@ -836,13 +913,17 @@ func (s *trackingScreen) Update(msg tea.Msg) tea.Cmd {
 // apply records e in the lockfile and returns to the installed skills.
 func (s *trackingScreen) apply(e lock.Entry) tea.Cmd {
 	s.in.Lock.Upsert(e)
+	done := e.Name + " now uses " + install.Describe(e)
 	if err := s.in.Lock.Save(); err != nil {
-		// Keep the lockfile in memory as it is on disk.
-		s.in.Lock.Upsert(s.entry)
-		s.err = err
-		return nil
+		if !errors.Is(err, lock.ErrNotShared) {
+			// Keep the lockfile in memory as it is on disk.
+			s.in.Lock.Upsert(s.entry)
+			s.err = err
+			return nil
+		}
+		done += "; " + err.Error()
 	}
-	s.onDone(e.Name + " now uses " + install.Describe(e))
+	s.onDone(done)
 	return pop
 }
 

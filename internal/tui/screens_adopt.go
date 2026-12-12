@@ -2,6 +2,7 @@ package tui
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"strings"
 
@@ -173,7 +174,7 @@ func (s *adoptScreen) adopt(req install.AdoptRequest) tea.Cmd {
 	return async(s, func() tea.Msg {
 		e, err := in.Adopt(req)
 		if err == nil {
-			if err = in.Lock.Save(); err != nil {
+			if err = in.Lock.Save(); err != nil && !errors.Is(err, lock.ErrNotShared) {
 				// Undo, so that a later save does not record it anyway.
 				in.Lock.Remove(e.Name)
 			}
