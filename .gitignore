@@ -6,5 +6,10 @@ coverage.out
 *.coverprofile
 .DS_Store
 
+# Documentation site (docs/)
+/docs/node_modules/
+/docs/.vitepress/cache/
+/docs/.vitepress/dist/
+
 # Personal Claude Code settings of the developer
 /.claude/settings.local.json

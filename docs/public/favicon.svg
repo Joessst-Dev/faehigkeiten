@@ -1,0 +1,22 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1024" height="1024" viewBox="0 0 1024 1024">
+  <rect width="1024" height="1024" rx="180" fill="#050B20"/>
+  <!-- rear modular cards -->
+  <path d="M276 285 L720 285 Q758 285 770 324 L832 590 Q844 636 801 657 L724 695 L300 695 L223 657 Q180 636 192 590 L254 324 Q266 285 276 285Z"
+        fill="none" stroke="#8B45F6" stroke-width="42" stroke-linejoin="round"/>
+  <!-- foreground skill card -->
+  <rect x="300" y="226" width="424" height="572" rx="76" fill="#050B20" stroke="#36F0B4" stroke-width="34"/>
+  <!-- neural graph motif -->
+  <g stroke="#36F0B4" stroke-width="28" stroke-linecap="round" stroke-linejoin="round" fill="none">
+    <path d="M512 330 L405 395 L402 495 L512 560 L620 495 L617 395 Z"/>
+    <path d="M512 330 L512 560 M405 395 L512 445 L617 395 M402 495 L512 445 L620 495"/>
+  </g>
+  <g fill="#36F0B4">
+    <circle cx="512" cy="330" r="36"/><circle cx="405" cy="395" r="34"/>
+    <circle cx="617" cy="395" r="34"/><circle cx="402" cy="495" r="34"/>
+    <circle cx="620" cy="495" r="34"/><circle cx="512" cy="445" r="36"/>
+    <circle cx="512" cy="560" r="36"/>
+  </g>
+  <!-- skill metadata bars -->
+  <rect x="390" y="625" width="250" height="34" rx="17" fill="#8B45F6"/>
+  <rect x="390" y="685" width="160" height="34" rx="17" fill="#8B45F6"/>
+</svg>
