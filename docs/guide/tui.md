@@ -35,7 +35,7 @@ Type to search the known repositories by name, description and license.
 | <kbd>ctrl+l</kbd> | show the license of a result |
 | <kbd>ctrl+f</kbd> / <kbd>ctrl+o</kbd> | mark a result as a favourite / show only favourites |
 | <kbd>ctrl+b</kbd> | add a result to a bundle |
-| <kbd>ctrl+r</kbd> | rebuild the search index |
+| <kbd>ctrl+r</kbd> | rebuild the search index (skills.sh: search again) |
 
 Results from skills.sh cannot be favourites or added to bundles.
 
