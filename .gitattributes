@@ -1,0 +1,2 @@
+# The skills CLI fixtures must stay byte for byte as npx skills wrote them.
+internal/skillslock/testdata/** -text

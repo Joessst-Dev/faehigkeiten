@@ -242,13 +242,13 @@ var _ = Describe("Upgrade", func() {
 var _ = Describe("Sources", func() {
 	DescribeTable("maps sources of the skills CLI",
 		func(e skillslock.Entry, want string) {
-			Expect(e.SourceOf("/project")).To(Equal(filepath.FromSlash(want)))
+			Expect(e.SourceOf("/project")).To(Equal(want))
 		},
 		Entry("github shorthand", skillslock.Entry{Source: "o/r", SourceType: "github"}, "https://github.com/o/r"),
 		Entry("github URL", skillslock.Entry{Source: "o/r", SourceType: "github", SourceURL: "https://github.com/o/r.git"}, "https://github.com/o/r"),
 		Entry("gitlab", skillslock.Entry{Source: "https://gitlab.com/g/r.git", SourceType: "gitlab", SourceURL: "https://gitlab.com/g/r.git"}, "https://gitlab.com/g/r.git"),
 		Entry("ssh", skillslock.Entry{Source: "git@host:o/r.git", SourceType: "git"}, "git@host:o/r.git"),
-		Entry("relative local", skillslock.Entry{Source: "./skills", SourceType: "local"}, "/project/skills"),
+		Entry("relative local", skillslock.Entry{Source: "./skills", SourceType: "local"}, filepath.FromSlash("/project/skills")),
 	)
 
 	It("rejects unsupported sources", func() {
