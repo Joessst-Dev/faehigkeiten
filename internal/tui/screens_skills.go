@@ -52,7 +52,7 @@ func (s *skillsScreen) Help() string {
 	if s.loading {
 		return ""
 	}
-	return "space select • a all • enter install • v versions • l license • f favourite • F favourites only • b add to bundle • / filter • r refresh"
+	return "space select • a all • enter install • p preview • v versions • l license • f favourite • F favourites only • b add to bundle • / filter • r refresh"
 }
 
 func (s *skillsScreen) Init() tea.Cmd { return s.load(false) }
@@ -145,6 +145,12 @@ func (s *skillsScreen) Update(msg tea.Msg) tea.Cmd {
 				return nil
 			}
 			return push(licenseOfSkill(s.env, s.co, it.Value.(skill.Skill)))
+		case "p":
+			it, ok := s.list.Current()
+			if !ok || s.co == nil {
+				return nil
+			}
+			return push(previewOfSkill(s.env, s.co, it.Value.(skill.Skill), installLatest(s.env)))
 		case "enter":
 			if s.co == nil {
 				return nil
@@ -254,7 +260,7 @@ func (s *versionsScreen) Help() string {
 	if s.busy != "" {
 		return ""
 	}
-	return "enter install • b add to bundle • / filter"
+	return "enter install • p preview • b add to bundle • / filter"
 }
 
 func (s *versionsScreen) Init() tea.Cmd {
@@ -322,6 +328,12 @@ func (s *versionsScreen) Update(msg tea.Msg) tea.Cmd {
 			// either screen gives the same entry.
 			bs := app.NewBundleSkill(s.co, s.ref, s.skill, version)
 			return push(newBundlePicker(s.env, []config.BundleSkill{bs}, func(msg string) { s.msg = msg }))
+		case "p":
+			it, ok := s.list.Current()
+			if !ok {
+				return nil
+			}
+			return push(s.preview(it.Value.(source.Version)))
 		case "enter":
 			it, ok := s.list.Current()
 			if !ok {
@@ -345,6 +357,28 @@ func (s *versionsScreen) Update(msg tea.Msg) tea.Cmd {
 		}
 	}
 	return nil
+}
+
+// preview shows the skill as it is at version v; installing it from there
+// works like enter on v.
+func (s *versionsScreen) preview(v source.Version) *previewScreen {
+	e, co, path := s.env, s.co, s.skill.Path
+	load := func() (app.Preview, error) {
+		vco, sk, err := e.app.LoadCommit(e.ctx, co.URL, co.Ref, path, v.Commit)
+		if err != nil {
+			return app.Preview{}, err
+		}
+		return app.NewPreview(vco, sk)
+	}
+	inst := func(p app.Preview) *wizardScreen {
+		if v.Latest {
+			return s.latestWizard(p.Checkout, p.Skill)
+		}
+		w := newWizard(e, co, []skill.Skill{s.skill})
+		w.setSel(app.Selector{Version: v.Version, Commit: v.Commit})
+		return w
+	}
+	return newPreviewScreen(e, s.skill.Name, load, inst)
 }
 
 // latestWizard installs the latest version like the skills screen does, but
@@ -417,7 +451,7 @@ func (s *searchScreen) Help() string {
 	if s.remote {
 		mode, favs = "tab search known repositories", "" // skills.sh hits cannot be favourites or added to bundles
 	}
-	return "↑/↓ move • enter open • ctrl+l license • " + favs + mode + " • ctrl+r refresh index"
+	return "↑/↓ move • enter open • ctrl+p preview • ctrl+l license • " + favs + mode + " • ctrl+r refresh index"
 }
 
 // Resume shows favourites marked or unmarked on a screen opened from here.
@@ -558,6 +592,13 @@ func (s *searchScreen) Update(msg tea.Msg) tea.Cmd {
 			if it, ok := s.list.Current(); ok {
 				if ls := licenseOfHit(s.env, it.Value); ls != nil {
 					return push(ls)
+				}
+			}
+			return nil
+		case "ctrl+p":
+			if it, ok := s.list.Current(); ok {
+				if ps := previewOfHit(s.env, it.Value); ps != nil {
+					return push(ps)
 				}
 			}
 			return nil

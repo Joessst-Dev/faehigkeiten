@@ -483,9 +483,9 @@ func (s *installedScreen) Help() string {
 			return init + "u check updates • t change target • / filter"
 		}
 		if _, unmanaged := it.Value.(install.Found); unmanaged {
-			return init + "space select • a select all • m manage • l license • d remove • B save as bundle • u check updates • t change target • F favourites only • / filter"
+			return init + "space select • a select all • m manage • p preview • l license • d remove • B save as bundle • u check updates • t change target • F favourites only • / filter"
 		}
-		return init + "c change tracking • l license • f favourite • b add to bundle • B save as bundle • d remove • u check updates • t change target • F favourites only • / filter"
+		return init + "c change tracking • p preview • l license • f favourite • b add to bundle • B save as bundle • d remove • u check updates • t change target • F favourites only • / filter"
 	}
 	return init + "u check updates • t change target • F favourites only • / filter"
 }
@@ -678,6 +678,12 @@ func (s *installedScreen) Update(msg tea.Msg) tea.Cmd {
 		if it, ok := s.list.Current(); ok {
 			if ls := licenseOfInstalled(s.env, s.in, it.Value); ls != nil {
 				return push(ls)
+			}
+		}
+	case "p":
+		if it, ok := s.list.Current(); ok {
+			if ps := previewOfInstalled(s.env, s.in, it.Value); ps != nil {
+				return push(ps)
 			}
 		}
 	case "c":

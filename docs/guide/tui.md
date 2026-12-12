@@ -15,14 +15,15 @@ In the skills of a repository:
 |-----|--------|
 | <kbd>space</kbd> / <kbd>a</kbd> | select a skill / all skills |
 | <kbd>enter</kbd> | install the selected skills (opens the install wizard) |
+| <kbd>p</kbd> | [preview](./preview) a skill and read all its files |
 | <kbd>v</kbd> | list the versions of a skill, to install an older one ([pinned](./versions)) |
 | <kbd>l</kbd> | read the skill's [license](./licenses) |
 | <kbd>f</kbd> / <kbd>F</kbd> | mark a skill as a favourite (★) / show only favourites |
 | <kbd>b</kbd> | add the selected skills to a [bundle](./bundles) |
 | <kbd>r</kbd> | fetch the repository again |
 
-In the version list, <kbd>enter</kbd> installs a version and <kbd>b</kbd> adds it to a bundle (installed
-pinned). *latest (unpinned)* installs the newest version and removes a pin.
+In the version list, <kbd>enter</kbd> installs a version, <kbd>p</kbd> previews it and <kbd>b</kbd> adds it
+to a bundle (installed pinned). *latest (unpinned)* installs the newest version and removes a pin.
 
 ## Search skills
 
@@ -32,6 +33,7 @@ Type to search the known repositories by name, description and license.
 |-----|--------|
 | <kbd>enter</kbd> | open the result's repository |
 | <kbd>tab</kbd> | switch between the known repositories and [skills.sh](https://skills.sh) |
+| <kbd>ctrl+p</kbd> | [preview](./preview) a result and its files |
 | <kbd>ctrl+l</kbd> | show the license of a result |
 | <kbd>ctrl+f</kbd> / <kbd>ctrl+o</kbd> | mark a result as a favourite / show only favourites |
 | <kbd>ctrl+b</kbd> | add a result to a bundle |
@@ -52,6 +54,7 @@ another tool (marked *not managed*).
 | Key | Action |
 |-----|--------|
 | <kbd>c</kbd> | change how a skill is [tracked](./update-tracking#changing-the-tracking-mode) |
+| <kbd>p</kbd> | [preview](./preview) the installed copy of a skill |
 | <kbd>l</kbd> | read a skill's license |
 | <kbd>f</kbd> / <kbd>F</kbd> | mark a skill as a favourite / show only favourites |
 | <kbd>b</kbd> | add a skill to a bundle |
@@ -91,7 +94,7 @@ Your named collections of skills (see [Bundles](./bundles)).
 | <kbd>i</kbd> | import a bundle from a file, or link a [bundle repository](./bundle-repositories) |
 
 An open bundle lists its skills: <kbd>enter</kbd> installs them all, <kbd>d</kbd> removes a skill from the
-bundle (not for linked bundle repositories), <kbd>l</kbd> shows a license and <kbd>r</kbd> reloads it.
+bundle (not for linked bundle repositories), <kbd>p</kbd> previews a skill, <kbd>l</kbd> shows a license and <kbd>r</kbd> reloads it.
 
 Skills are added to a bundle with <kbd>b</kbd> on the skills of a repository (all selected ones), a
 version in the version list (installed pinned), a favourite or an installed skill, and with
@@ -105,6 +108,12 @@ Switch between a project directory (its git root is detected) and the global sco
 
 Edit the [configuration](../reference/configuration): default agents, agent directories and your
 repositories.
+
+## The preview
+
+Opened with <kbd>p</kbd> (<kbd>ctrl+p</kbd> in search), it lists the files of a skill next to the text of
+the selected one. <kbd>enter</kbd> or <kbd>tab</kbd> moves into the text, <kbd>[</kbd> / <kbd>]</kbd> go
+to the previous or next file and <kbd>i</kbd> installs the skill. See [Previewing skills](./preview).
 
 ## The install wizard
 

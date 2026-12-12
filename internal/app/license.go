@@ -24,7 +24,7 @@ var ErrNoLicense = errors.New("no license found")
 // license file, or the license field when there is none.
 func LicenseText(root string, l skill.License) (string, error) {
 	if l.File != "" {
-		file, err := within(root, l.File)
+		file, err := within(root, l.File, "license file")
 		if err != nil {
 			return "", err
 		}
@@ -36,11 +36,12 @@ func LicenseText(root string, l skill.License) (string, error) {
 	return "", ErrNoLicense
 }
 
-// within returns the slash-separated path rel below root, refusing paths
-// that leave it, also through symlinked directories of an untrusted tree.
-func within(root, rel string) (string, error) {
+// within returns the slash-separated path rel of a file (what names its kind
+// in errors) below root, refusing paths that leave it, also through symlinked
+// directories of an untrusted tree.
+func within(root, rel, what string) (string, error) {
 	if !filepath.IsLocal(filepath.FromSlash(rel)) {
-		return "", fmt.Errorf("invalid license file %q", rel)
+		return "", fmt.Errorf("invalid %s %q", what, rel)
 	}
 	base, err := filepath.EvalSymlinks(root)
 	if err != nil {
@@ -52,7 +53,7 @@ func within(root, rel string) (string, error) {
 		return "", err
 	}
 	if r, err := filepath.Rel(base, dir); err != nil || !filepath.IsLocal(r) && r != "." {
-		return "", fmt.Errorf("license file %q is outside of %s", rel, root)
+		return "", fmt.Errorf("%s %q is outside of %s", what, rel, root)
 	}
 	return filepath.Join(dir, filepath.Base(filepath.FromSlash(rel))), nil
 }
@@ -68,22 +69,13 @@ func FoundLicenseText(f install.Found) (string, error) {
 // SkillLicenseText returns the license text of the skill named name (its
 // name, path or directory name) in the branch or tag ref of src.
 func (a *App) SkillLicenseText(ctx context.Context, src, ref, name string) (string, error) {
-	co, skills, err := a.Load(ctx, src, ref, false)
+	co, s, err := a.FindSkill(ctx, src, ref, name)
 	if err != nil {
 		return "", err
 	}
-	selected, err := Select(skills, []string{name})
+	text, err := LicenseText(co.Dir, s.License)
 	if err != nil {
-		// Directories such as skills.sh lists them are named by the directory.
-		i := slices.IndexFunc(skills, func(s skill.Skill) bool { return strings.EqualFold(path.Base(s.Path), name) })
-		if i < 0 {
-			return "", err
-		}
-		selected = skills[i : i+1]
-	}
-	text, err := LicenseText(co.Dir, selected[0].License)
-	if err != nil {
-		return "", fmt.Errorf("%s: %w", selected[0].Name, err)
+		return "", fmt.Errorf("%s: %w", s.Name, err)
 	}
 	return text, nil
 }

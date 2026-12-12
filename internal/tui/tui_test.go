@@ -391,6 +391,73 @@ var _ = Describe("TUI", func() {
 		Expect(d.view()).To(ContainSubstring("lockfile:"))
 	})
 
+	It("previews a skill and its files before installing it", func() {
+		Expect(testutil.Commit(repo, origin, map[string]string{
+			"skills/alpha/SKILL.md":          testutil.SkillMD("alpha", "Versioned skill", "1.0.0") + "Use the helper script.\n",
+			"skills/alpha/scripts/helper.sh": "#!/bin/sh\necho \x1b[2Jcleared\n",
+			"skills/alpha/logo.png":          "\x89PNG\x00\x00",
+		}, "files")).To(Succeed())
+		addRepo()
+		d.keys("p")
+		v := d.view()
+		Expect(v).To(ContainSubstring("alpha preview"))
+		Expect(v).To(ContainSubstring("3 files"))
+		Expect(v).To(ContainSubstring("Use the helper script."))
+		Expect(v).To(ContainSubstring("scripts/helper.sh"))
+
+		d.keys("down") // logo.png
+		Expect(d.view()).To(ContainSubstring("Binary file"))
+		d.keys("tab", "]") // read, next file
+		v = d.view()
+		Expect(v).To(ContainSubstring("echo  [2Jcleared"))
+		Expect(v).NotTo(ContainSubstring("\x1b[2J"))
+		Expect(v).To(ContainSubstring("[/] previous/next file"))
+
+		d.keys("tab", "esc")
+		Expect(d.view()).To(ContainSubstring("enter install"))
+		d.keys("p", "i")
+		Expect(d.view()).To(ContainSubstring("Where should skills be installed?"))
+		d.keys("esc")
+		Expect(d.view()).To(ContainSubstring("p preview")) // back on the skills, not the preview
+	})
+
+	It("previews an older version", func() {
+		Expect(testutil.Commit(repo, origin, map[string]string{
+			"skills/alpha/SKILL.md": testutil.SkillMD("alpha", "Second version", "2.0.0"),
+		}, "v2")).To(Succeed())
+		addRepo()
+		d.keys("v")
+		Expect(d.view()).To(ContainSubstring("v1.0.0"))
+		d.keys("down", "p")
+		v := d.view()
+		Expect(v).To(ContainSubstring("Versioned skill"))
+		Expect(v).NotTo(ContainSubstring("Second version"))
+	})
+
+	It("previews installed skills", func() {
+		Expect(testutil.WriteFiles(project, map[string]string{
+			".claude/skills/handmade/SKILL.md": testutil.SkillMD("handmade", "Copied manually", "") + "handmade body\n",
+		})).To(Succeed())
+		d.keys("down", "down", "down", "enter", "p") // Installed skills
+		v := d.view()
+		Expect(v).To(ContainSubstring("handmade preview"))
+		Expect(v).To(ContainSubstring("handmade body"))
+		Expect(v).NotTo(ContainSubstring("i install"))
+		d.keys("i")
+		Expect(d.view()).To(ContainSubstring("handmade preview"))
+	})
+
+	It("previews search results", func() {
+		Expect(testutil.SeedIndex(a.Config, os.Getenv(config.EnvCacheDir))).To(Succeed())
+		addRepo()
+		d.keys("esc", "esc", "up", "enter") // Search skills
+		d.keys("beta")
+		d.send(tea.KeyMsg{Type: tea.KeyCtrlP})
+		v := d.view()
+		Expect(v).To(ContainSubstring("beta preview"))
+		Expect(v).To(ContainSubstring("Unversioned skill"))
+	})
+
 	It("reports skills without a license", func() {
 		Expect(testutil.WriteFiles(project, map[string]string{
 			".claude/skills/handmade/SKILL.md": testutil.SkillMD("handmade", "Copied manually", ""),

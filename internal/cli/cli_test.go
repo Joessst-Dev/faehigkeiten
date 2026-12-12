@@ -221,6 +221,83 @@ var _ = Describe("CLI", func() {
 		})
 	})
 
+	Describe("preview", func() {
+		BeforeEach(func() {
+			Expect(testutil.Commit(repo, origin, map[string]string{
+				"skills/alpha/SKILL.md":          testutil.SkillMD("alpha", "Versioned", "2.0.0") + "Run the helper.\n",
+				"skills/alpha/scripts/helper.sh": "#!/bin/sh\necho \x1b]52;c;x\x07hi\n",
+				"skills/alpha/logo.png":          "\x89PNG\x00\x00",
+			}, "files")).To(Succeed())
+		})
+
+		It("prints the details, files and SKILL.md of a skill in a source", func() {
+			code, out, errOut := run("preview", origin, "alpha")
+			Expect(code).To(Equal(0), errOut)
+			Expect(out).To(ContainSubstring("name:        alpha"))
+			Expect(out).To(ContainSubstring("version:     2.0.0"))
+			Expect(out).To(ContainSubstring("3 files"))
+			Expect(out).To(MatchRegexp(`\d+ B\s+scripts/helper.sh`))
+			Expect(out).To(ContainSubstring("==> SKILL.md <==\n---\nname: alpha"))
+			Expect(out).To(ContainSubstring("Run the helper."))
+			Expect(out).NotTo(ContainSubstring("==> scripts/helper.sh <=="))
+		})
+
+		It("prints every file with --all, without escape sequences or binary content", func() {
+			code, out, errOut := run("preview", origin, "alpha", "--all")
+			Expect(code).To(Equal(0), errOut)
+			Expect(out).To(ContainSubstring("==> scripts/helper.sh <==\n#!/bin/sh\necho  ]52;c;x hi\n"))
+			Expect(out).To(ContainSubstring("==> logo.png <==\n(binary, 6 B, not shown)"))
+			Expect(out).NotTo(ContainSubstring("\x1b"))
+		})
+
+		It("prints one file with --file", func() {
+			code, out, errOut := run("preview", origin, "alpha", "--file", "scripts/helper.sh")
+			Expect(code).To(Equal(0), errOut)
+			Expect(out).To(Equal("#!/bin/sh\necho  ]52;c;x hi\n"))
+
+			code, _, errOut = run("preview", origin, "alpha", "--file", "logo.png")
+			Expect(code).To(Equal(1))
+			Expect(errOut).To(ContainSubstring("binary file"))
+
+			code, _, errOut = run("preview", origin, "alpha", "--file", "../beta/SKILL.md")
+			Expect(code).To(Equal(1))
+			Expect(errOut).To(ContainSubstring("has no file"))
+
+			code, _, errOut = run("preview", origin, "alpha", "--file", "SKILL.md", "--all")
+			Expect(code).To(Equal(1))
+			Expect(errOut).To(ContainSubstring("none of the others can be"))
+		})
+
+		It("previews older versions", func() {
+			code, out, errOut := run("preview", origin, "alpha@1.0.0")
+			Expect(code).To(Equal(0), errOut)
+			Expect(out).To(ContainSubstring("version:     1.0.0"))
+			Expect(out).To(ContainSubstring("1 file,"))
+			Expect(out).NotTo(ContainSubstring("Run the helper."))
+		})
+
+		It("previews installed skills", func() {
+			code, _, errOut := run("install", origin, "beta", "-p", project, "-a", "claude-code")
+			Expect(code).To(Equal(0), errOut)
+			code, out, errOut := run("preview", "beta", "-p", project)
+			Expect(code).To(Equal(0), errOut)
+			Expect(out).To(ContainSubstring("from:        " + filepath.Join(project, ".claude", "skills", "beta")))
+			Expect(out).To(ContainSubstring("description: Unversioned"))
+
+			code, _, errOut = run("preview", "missing", "-p", project)
+			Expect(code).To(Equal(1))
+			Expect(errOut).To(ContainSubstring("not installed"))
+
+			code, _, errOut = run("preview", origin, "beta", "-g")
+			Expect(code).To(Equal(1))
+			Expect(errOut).To(ContainSubstring("cannot be used with a source"))
+
+			code, _, errOut = run("preview", "beta", "--ref", "main")
+			Expect(code).To(Equal(1))
+			Expect(errOut).To(ContainSubstring("--ref needs a source"))
+		})
+	})
+
 	It("requires skill names or --all", func() {
 		code, _, errOut := run("install", origin, "-p", project)
 		Expect(code).To(Equal(1))

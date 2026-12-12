@@ -16,6 +16,7 @@ for many coding agents at once, and keeps them up to date.
 - **Track updates** by version, by content hash, or not at all; pin older versions.
 - **Work alongside [`npx skills`](https://github.com/vercel-labs/skills)**: its lockfiles are read and kept up to date.
 - **Bundle your skills** and install them into a new project in one step, or share a bundle as a repository.
+- **Preview a skill** and read every file it installs before installing it.
 - **See licenses** of every skill.
 
 ## Install
@@ -47,6 +48,7 @@ fgk update                                # apply them
 - [Working alongside `npx skills`](https://joessst-dev.github.io/faehigkeiten/guide/npx-skills)
 - [Bundles](https://joessst-dev.github.io/faehigkeiten/guide/bundles) and
   [bundle repositories](https://joessst-dev.github.io/faehigkeiten/guide/bundle-repositories)
+- [Previewing skills](https://joessst-dev.github.io/faehigkeiten/guide/preview)
 - [Licenses](https://joessst-dev.github.io/faehigkeiten/guide/licenses)
 - Reference: [CLI commands](https://joessst-dev.github.io/faehigkeiten/reference/cli),
   [lockfile](https://joessst-dev.github.io/faehigkeiten/reference/lockfile),
