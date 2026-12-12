@@ -920,6 +920,24 @@ var _ = Describe("CLI", func() {
 			Expect(bundle("web").Skills).To(BeEmpty())
 		})
 
+		It("removes nothing and reports nothing when one of the skills is not in the bundle", func() {
+			succeed("bundle", "add", "go", origin, "alpha", "beta")
+			code, out, errOut := run("bundle", "rm", "go", "alpha", "typo")
+			Expect(code).To(Equal(1))
+			Expect(out).To(BeEmpty())
+			Expect(errOut).To(ContainSubstring("typo is not in bundle go"))
+			Expect(bundle("go").Skills).To(HaveLen(2))
+		})
+
+		It("finds skills added upstream since the source was last fetched", func() {
+			url := testutil.FileURL(origin) // cloned into the cache, unlike a local directory
+			succeed("bundle", "add", "go", url, "alpha")
+			Expect(testutil.Commit(repo, origin, map[string]string{"skills/gamma/SKILL.md": testutil.SkillMD("gamma", "New", "")}, "add gamma")).To(Succeed())
+			code, out, errOut := run("bundle", "add", "go", url, "gamma")
+			Expect(code).To(Equal(0), errOut)
+			Expect(out).To(Equal("added gamma (latest)\n"))
+		})
+
 		It("asks for the source or path when several skills match", func() {
 			other := filepath.Join(filepath.Dir(origin), "other")
 			_, err := testutil.InitRepo(other, map[string]string{"skills/alpha/SKILL.md": testutil.SkillMD("alpha", "Other", "")})

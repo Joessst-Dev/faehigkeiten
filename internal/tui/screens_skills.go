@@ -138,7 +138,7 @@ func (s *skillsScreen) Update(msg tea.Msg) tea.Cmd {
 			if !ok || s.co == nil {
 				return nil
 			}
-			return push(newVersionsScreen(s.env, s.co, it.Value.(skill.Skill)))
+			return push(newVersionsScreen(s.env, s.co, s.ref, it.Value.(skill.Skill)))
 		case "l":
 			it, ok := s.list.Current()
 			if !ok || s.co == nil {
@@ -232,6 +232,7 @@ type (
 type versionsScreen struct {
 	env   *env
 	co    *source.Checkout
+	ref   string // the ref the skills screen was opened with, "" for the default branch
 	skill skill.Skill
 	busy  string
 	spin  spinner.Model
@@ -243,9 +244,9 @@ type versionsScreen struct {
 // newVersionsScreen lists the versions in the history of a skill's SKILL.md
 // in the checkout co and installs the chosen one: the current version
 // unpinned, older ones pinned.
-func newVersionsScreen(e *env, co *source.Checkout, sk skill.Skill) *versionsScreen {
+func newVersionsScreen(e *env, co *source.Checkout, ref string, sk skill.Skill) *versionsScreen {
 	l := newPickList(nil, false)
-	return &versionsScreen{env: e, co: co, skill: sk, spin: newSpinner(), list: l}
+	return &versionsScreen{env: e, co: co, ref: ref, skill: sk, spin: newSpinner(), list: l}
 }
 
 func (s *versionsScreen) Title() string { return s.skill.Name + " versions" }
@@ -317,8 +318,9 @@ func (s *versionsScreen) Update(msg tea.Msg) tea.Cmd {
 			if v.Latest {
 				version = app.Latest // installs the newest version, unpinned
 			}
-			// The ref is the one of the checkout the skills screen showed.
-			bs := app.NewBundleSkill(s.co, s.co.Ref, s.skill, version)
+			// The ref the skills screen stores too, so adding the skill from
+			// either screen gives the same entry.
+			bs := app.NewBundleSkill(s.co, s.ref, s.skill, version)
 			return push(newBundlePicker(s.env, []config.BundleSkill{bs}, func(msg string) { s.msg = msg }))
 		case "enter":
 			it, ok := s.list.Current()

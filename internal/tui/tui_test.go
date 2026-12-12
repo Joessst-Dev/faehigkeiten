@@ -914,7 +914,10 @@ var _ = Describe("TUI", func() {
 
 			d.keys("up", "b", "enter") // the latest version removes the pin
 			Expect(d.view()).To(ContainSubstring("updated alpha in go"))
-			Expect(saved("go").Skills[0].Version).To(BeEmpty())
+			Expect(saved("go").Skills).To(Equal([]config.BundleSkill{alpha}), "the default branch is stored as no ref, as on the skills screen")
+
+			d.keys("esc", "b", "enter") // the same skill from the skills screen
+			Expect(d.view()).To(ContainSubstring("alpha is already in go"))
 		})
 
 		It("opens a bundle and installs it", func() {

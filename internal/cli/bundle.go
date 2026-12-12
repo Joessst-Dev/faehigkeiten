@@ -180,7 +180,8 @@ changes its version or branch.`,
 // (skill[@version]) as bundle skills. Versions are checked against the
 // history of each skill.
 func sourceBundleSkills(cmd *cobra.Command, a *app.App, src, ref string, selectors []string) ([]config.BundleSkill, error) {
-	co, all, err := a.Load(cmd.Context(), src, ref, false)
+	// Refreshed like install does, so skills added upstream are found.
+	co, all, err := a.Load(cmd.Context(), src, ref, true)
 	if err != nil {
 		return nil, err
 	}
@@ -264,7 +265,10 @@ with "faehigkeiten remove".`,
 					from = src
 				}
 			}
-			return changeConfig(func(cfg *config.Config) error {
+			// Nothing is saved if any selector fails, so the removals are only
+			// reported once the config is written.
+			var removed []string
+			err := changeConfig(func(cfg *config.Config) error {
 				for _, sel := range args[1:] {
 					b, err := findBundle(cfg, args[0])
 					if err != nil {
@@ -275,10 +279,17 @@ with "faehigkeiten remove".`,
 						return err
 					}
 					cfg.RemoveFromBundle(b.Name, s.URL, s.Path)
-					fmt.Fprintln(cmd.OutOrStdout(), "removed", s.Name)
+					removed = append(removed, s.Name)
 				}
 				return nil
 			})
+			if err != nil {
+				return err
+			}
+			for _, n := range removed {
+				fmt.Fprintln(cmd.OutOrStdout(), "removed", n)
+			}
+			return nil
 		},
 	}
 	cmd.Flags().StringVar(&from, "from", "", "source of the skill, when several in the bundle share a name")
