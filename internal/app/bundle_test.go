@@ -2,7 +2,10 @@ package app_test
 
 import (
 	"context"
+	"os"
 	"path/filepath"
+
+	"github.com/go-git/go-git/v5"
 
 	. "github.com/onsi/ginkgo/v2"
 	. "github.com/onsi/gomega"
@@ -46,7 +49,9 @@ var _ = Describe("Bundles", func() {
 			{Name: "missing", URL: u1, Path: "skills/missing"},
 			{Name: "gone", URL: testutil.FileURL(filepath.Join(one, "nope")), Path: "x"},
 		}}
-		items := a.LoadBundle(context.Background(), b, false)
+		got, items, err := a.LoadBundle(context.Background(), b, false)
+		Expect(err).NotTo(HaveOccurred())
+		Expect(got).To(Equal(b))
 		Expect(items).To(HaveLen(5))
 		Expect(items[0].Err).NotTo(HaveOccurred())
 		Expect(items[0].Skill.Name).To(Equal("alpha"))
@@ -58,6 +63,101 @@ var _ = Describe("Bundles", func() {
 		Expect(items[3].Err).To(MatchError(ContainSubstring("skill missing not found")))
 		Expect(items[4].Err).To(HaveOccurred())
 		Expect(items[4].Checkout).To(BeNil())
+	})
+
+	Describe("bundle repositories", func() {
+		var bundleDir string
+		var repo *git.Repository
+
+		BeforeEach(func() {
+			bundleDir = filepath.Join(filepath.Dir(one), "my-bundle")
+			var err error
+			repo, err = testutil.InitRepo(bundleDir, map[string]string{
+				".bundle.yaml": "description: Team skills\nskills:\n" +
+					"  - {name: ours, path: skills/ours}\n" +
+					"  - {name: gamma, source: " + testutil.FileURL(other) + ", path: gamma}\n",
+				"skills/ours/SKILL.md": testutil.SkillMD("ours", "Ours", "1.0.0"),
+			})
+			Expect(err).NotTo(HaveOccurred())
+		})
+
+		It("links a bundle to a repository and loads the skills of its bundle file", func() {
+			u := testutil.FileURL(bundleDir) // cloned into the cache, unlike a local directory
+			b, skills, err := a.BundleFromSource(context.Background(), u, "", "")
+			Expect(err).NotTo(HaveOccurred())
+			Expect(b).To(Equal(config.Bundle{Name: "my-bundle", Source: u}), "named after the repository")
+			Expect(skills).To(Equal([]config.BundleSkill{
+				{Name: "ours", URL: u, Path: "skills/ours"},
+				{Name: "gamma", URL: testutil.FileURL(other), Path: "gamma"},
+			}))
+
+			got, items, err := a.LoadBundle(context.Background(), b, false)
+			Expect(err).NotTo(HaveOccurred())
+			Expect(got.Description).To(Equal("Team skills"))
+			Expect(got.Skills).To(Equal(skills))
+			Expect(items).To(HaveLen(2))
+			Expect(items[0].Err).NotTo(HaveOccurred())
+			Expect(items[0].Skill.Name).To(Equal("ours"))
+			Expect(items[0].Checkout.URL).To(Equal(u))
+			Expect(items[1].Skill.Name).To(Equal("gamma"))
+
+			By("reading changes of the bundle file on refresh")
+			Expect(testutil.Commit(repo, bundleDir, map[string]string{
+				".bundle.yaml": "name: team\nskills:\n  - {name: ours, path: skills/ours, version: 1.0.0}\n",
+			}, "pin")).To(Succeed())
+			b.Description = "Mine"
+			got, items, err = a.LoadBundle(context.Background(), b, true)
+			Expect(err).NotTo(HaveOccurred())
+			Expect(got.Name).To(Equal("my-bundle"), "the local name is kept")
+			Expect(got.Description).To(Equal("Mine"), "a local description wins")
+			Expect(items).To(HaveLen(1))
+			Expect(items[0].Selector()).To(Equal(app.Selector{Version: "1.0.0"}))
+
+			b, _, err = a.BundleFromSource(context.Background(), u, "", "")
+			Expect(err).NotTo(HaveOccurred())
+			Expect(b.Name).To(Equal("team"), "the name of the bundle file")
+			b, _, err = a.BundleFromSource(context.Background(), u, "", "other")
+			Expect(err).NotTo(HaveOccurred())
+			Expect(b.Name).To(Equal("other"))
+		})
+
+		It("resolves relative sources in bundle directories", func() {
+			Expect(testutil.WriteFiles(bundleDir, map[string]string{
+				".bundle.yaml": "skills:\n  - {name: gamma, url: ../other, path: gamma}\n",
+			})).To(Succeed())
+			_, skills, err := a.BundleFromSource(context.Background(), bundleDir, "", "")
+			Expect(err).NotTo(HaveOccurred())
+			Expect(skills[0].URL).To(Equal(other))
+
+			Expect(testutil.Commit(repo, bundleDir, map[string]string{}, "relative")).To(Succeed())
+			_, _, err = a.BundleFromSource(context.Background(), testutil.FileURL(bundleDir), "", "")
+			Expect(err).To(MatchError(ContainSubstring("only works in a bundle directory")))
+		})
+
+		DescribeTable("rejects repositories without exactly one valid bundle file",
+			func(files map[string]string, msg string) {
+				Expect(os.Remove(filepath.Join(bundleDir, ".bundle.yaml"))).To(Succeed())
+				Expect(testutil.WriteFiles(bundleDir, files)).To(Succeed())
+				_, _, err := a.BundleFromSource(context.Background(), bundleDir, "", "")
+				Expect(err).To(MatchError(ContainSubstring(msg)))
+				_, _, err = a.LoadBundle(context.Background(), config.Bundle{Name: "b", Source: bundleDir}, false)
+				Expect(err).To(MatchError(ContainSubstring(msg)))
+			},
+			Entry("none", map[string]string{}, "is not a bundle repository"),
+			Entry("two", map[string]string{".bundle.yml": "skills: []", ".bundle.json": `{"skills": []}`}, "several bundle files (.bundle.yml, .bundle.json)"),
+			Entry("invalid", map[string]string{".bundle.json": `{"skills": [{"path": "x"}]}`}, ".bundle.json of my-bundle: skill 1 has no name"),
+			Entry("bad source", map[string]string{".bundle.yaml": "skills:\n  - {name: x, url: 'http://example.com/x'}"}, "skill x: refusing insecure source"),
+		)
+
+		It("tells bundle repositories from bundle names", func() {
+			Expect(app.IsBundleSource("owner/repo")).To(BeTrue())
+			Expect(app.IsBundleSource("https://example.com/x.git")).To(BeTrue())
+			Expect(app.IsBundleSource(bundleDir)).To(BeTrue())
+			Expect(app.IsBundleSource("go-starter")).To(BeFalse())
+			GinkgoT().Chdir(filepath.Dir(bundleDir))
+			Expect(app.IsBundleSource("my-bundle")).To(BeTrue(), "a directory with a bundle file")
+			Expect(app.IsBundleSource("one")).To(BeFalse(), "a directory without one")
+		})
 	})
 
 	It("describes skills of a source and installed skills as bundle skills", func() {

@@ -1,11 +1,13 @@
 package cli
 
 import (
+	"cmp"
 	"errors"
 	"fmt"
 	"io"
 	"os"
 	"slices"
+	"strconv"
 	"strings"
 
 	"github.com/spf13/cobra"
@@ -27,6 +29,13 @@ example the skills you want in every new Go project. Bundles are stored in
 the config file; "bundle install" installs all their skills into a project
 or globally.
 
+A bundle repository shares a bundle: a git repository or directory with a
+.bundle.yaml (or .bundle.yml, .bundle.json) file in its root that lists the
+skills, which may include skills of the repository itself. "bundle import"
+links it: its skills are read from the bundle file whenever the bundle is
+shown or installed. "bundle install" and "bundle show" also take a bundle
+repository directly.
+
 Skills of a bundle are installed at the newest version of their branch or
 tag, unless they were added with @version: then they are installed pinned.
 Skills installed from a bundle record its name in the lockfile.`,
@@ -35,7 +44,9 @@ Skills installed from a bundle record its name in the lockfile.`,
   faehigkeiten bundle show go-starter
   faehigkeiten bundle install go-starter
   faehigkeiten bundle export go-starter -o go-starter.yaml
-  faehigkeiten bundle import go-starter.yaml --name go-team`,
+  faehigkeiten bundle import go-starter.yaml --name go-team
+  faehigkeiten bundle import my-org/go-bundle
+  faehigkeiten bundle install my-org/go-bundle -p ~/code/new-service`,
 	}
 	cmd.AddCommand(
 		newBundleCreateCommand(),
@@ -60,6 +71,35 @@ func findBundle(cfg *config.Config, name string) (config.Bundle, error) {
 		return b, fmt.Errorf("%w: %s (see `faehigkeiten bundle list`)", config.ErrBundleNotFound, name)
 	}
 	return b, nil
+}
+
+// bundleOrSource returns the bundle named arg, or else, if arg is a bundle
+// repository, a bundle linked to it (named by its bundle file once it is
+// resolved). ref is the branch or tag of a bundle repository.
+func bundleOrSource(cfg *config.Config, arg, ref string) (config.Bundle, error) {
+	if b, ok := cfg.Bundle(arg); ok {
+		if ref != "" {
+			return b, fmt.Errorf("--ref only applies to bundle repositories, and %s is a saved bundle", b.Name)
+		}
+		return b, nil
+	}
+	if !app.IsBundleSource(arg) {
+		return findBundle(cfg, arg)
+	}
+	src, err := source.Normalize(arg)
+	if err != nil {
+		return config.Bundle{}, err
+	}
+	return config.Bundle{Source: src, Ref: ref}, nil
+}
+
+// linkedFrom describes the bundle repository of the linked bundle b.
+func linkedFrom(b config.Bundle) string {
+	s := source.DisplayName(b.Source)
+	if b.Ref != "" {
+		s += "@" + b.Ref
+	}
+	return s
 }
 
 // changeConfig loads the config file, applies change and saves it.
@@ -139,6 +179,9 @@ changes its version or branch.`,
 			a, err := app.New()
 			if err != nil {
 				return err
+			}
+			if b, ok := a.Config.Bundle(name); ok && b.Linked() {
+				return config.LinkedError(b)
 			}
 			var skills []config.BundleSkill
 			if installed {
@@ -274,6 +317,9 @@ with "faehigkeiten remove".`,
 					if err != nil {
 						return err
 					}
+					if b.Linked() {
+						return config.LinkedError(b)
+					}
 					s, err := selectBundleSkill(b, from, sel)
 					if err != nil {
 						return err
@@ -396,9 +442,14 @@ func newBundleListCommand() *cobra.Command {
 				return nil
 			}
 			config.SortBundles(bundles)
-			tw := newTable(out, "NAME\tSKILLS\tDESCRIPTION")
+			tw := newTable(out, "NAME\tSKILLS\tSOURCE\tDESCRIPTION")
 			for _, b := range bundles {
-				fmt.Fprintf(tw, "%s\t%d\t%s\n", b.Name, len(b.Skills), truncate(b.Description, 60))
+				// The skills of linked bundles are not fetched for the list.
+				skills, from := strconv.Itoa(len(b.Skills)), "-"
+				if b.Linked() {
+					skills, from = "-", linkedFrom(b)
+				}
+				fmt.Fprintf(tw, "%s\t%s\t%s\t%s\n", b.Name, skills, from, truncate(b.Description, 60))
 			}
 			return tw.Flush()
 		},
@@ -406,20 +457,29 @@ func newBundleListCommand() *cobra.Command {
 }
 
 func newBundleShowCommand() *cobra.Command {
-	return &cobra.Command{
-		Use:   "show <bundle>",
+	var ref string
+	cmd := &cobra.Command{
+		Use:   "show <bundle|bundle-repository>",
 		Short: "List the skills of a bundle",
-		Args:  cobra.ExactArgs(1),
+		Long: `List the skills of a bundle. The skills of a linked bundle, and of a bundle
+repository given directly, are read from its bundle file.`,
+		Args: cobra.ExactArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
-			cfg, err := config.Load()
+			a, err := app.New()
 			if err != nil {
 				return err
 			}
-			b, err := findBundle(cfg, args[0])
+			b, err := bundleOrSource(a.Config, args[0], ref)
 			if err != nil {
 				return err
 			}
 			out := cmd.OutOrStdout()
+			if b.Linked() {
+				if b, err = a.ResolveBundle(cmd.Context(), b, true); err != nil {
+					return err
+				}
+				fmt.Fprintf(out, "bundle %s from %s\n", b.Name, linkedFrom(b))
+			}
 			if len(b.Skills) == 0 {
 				fmt.Fprintf(out, "bundle %s has no skills\n", b.Name)
 				return nil
@@ -431,6 +491,8 @@ func newBundleShowCommand() *cobra.Command {
 			return tw.Flush()
 		},
 	}
+	cmd.Flags().StringVar(&ref, "ref", "", "branch or tag of a bundle repository")
+	return cmd
 }
 
 func newBundleInstallCommand() *cobra.Command {
@@ -438,16 +500,21 @@ func newBundleInstallCommand() *cobra.Command {
 		scope  scopeFlags
 		agents []string
 		track  string
+		ref    string
 		force  bool
 	)
 	cmd := &cobra.Command{
-		Use:   "install <bundle>",
+		Use:   "install <bundle|bundle-repository>",
 		Short: "Install every skill of a bundle",
 		Long: `Install every skill of a bundle into the project (or globally with -g).
 Skills added with a version are installed pinned. Skills that cannot be
-installed are reported; the others are installed anyway.`,
+installed are reported; the others are installed anyway.
+
+A bundle repository can be installed without importing it first: its bundle
+file names the bundle, which is recorded in the lockfile.`,
 		Example: `  faehigkeiten bundle install go-starter
-  faehigkeiten bundle install go-starter -p ~/code/new-service -a claude-code,codex`,
+  faehigkeiten bundle install go-starter -p ~/code/new-service -a claude-code,codex
+  faehigkeiten bundle install my-org/go-bundle --ref v2`,
 		Args: cobra.ExactArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			tracking, err := parseTrack(track)
@@ -458,11 +525,11 @@ installed are reported; the others are installed anyway.`,
 			if err != nil {
 				return err
 			}
-			b, err := findBundle(a.Config, args[0])
+			b, err := bundleOrSource(a.Config, args[0], ref)
 			if err != nil {
 				return err
 			}
-			if len(b.Skills) == 0 {
+			if !b.Linked() && len(b.Skills) == 0 {
 				return fmt.Errorf("bundle %s has no skills; add some with `faehigkeiten bundle add`", b.Name)
 			}
 			t, err := scope.target(a)
@@ -478,7 +545,13 @@ installed are reported; the others are installed anyway.`,
 				return err
 			}
 			out, errOut := cmd.OutOrStdout(), cmd.ErrOrStderr()
-			items := a.LoadBundle(cmd.Context(), b, true)
+			b, items, err := a.LoadBundle(cmd.Context(), b, true)
+			if err != nil {
+				return err
+			}
+			if len(items) == 0 {
+				return fmt.Errorf("bundle %s has no skills; add some to its bundle file in %s", b.Name, linkedFrom(b))
+			}
 			refresher := app.HistoryRefresher{}
 			var errs []error
 			for _, it := range items {
@@ -516,6 +589,7 @@ installed are reported; the others are installed anyway.`,
 	scope.register(cmd)
 	cmd.Flags().StringSliceVarP(&agents, "agent", "a", nil, "target agents (comma separated, see `faehigkeiten agents`)")
 	cmd.Flags().StringVarP(&track, "track", "t", "", "tracking mode: version, hash or none")
+	cmd.Flags().StringVar(&ref, "ref", "", "branch or tag of a bundle repository")
 	cmd.Flags().BoolVarP(&force, "force", "f", false, "overwrite existing skill directories")
 	return cmd
 }
@@ -527,7 +601,8 @@ func newBundleExportCommand() *cobra.Command {
 		Short: "Write a bundle as YAML, to share it",
 		Long: `Write a bundle as a YAML document to standard output or a file, to import it
 on another machine with "faehigkeiten bundle import". Skills from local
-directories only work where that directory exists.`,
+directories only work where that directory exists. A linked bundle is
+written with its bundle repository instead of its skills.`,
 		Args: cobra.ExactArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			cfg, err := config.Load()
@@ -560,29 +635,25 @@ directories only work where that directory exists.`,
 func newBundleImportCommand() *cobra.Command {
 	var (
 		name  string
+		ref   string
 		force bool
 	)
 	cmd := &cobra.Command{
-		Use:   "import <file|->",
-		Short: "Add a bundle exported with `bundle export`",
-		Args:  cobra.ExactArgs(1),
+		Use:   "import <file|bundle-repository|->",
+		Short: "Add a bundle exported with `bundle export`, or link a bundle repository",
+		Long: `Add a bundle from a file written by "faehigkeiten bundle export", or link a
+bundle repository: a git repository or directory with a .bundle.yaml (or
+.bundle.yml, .bundle.json) file in its root. The skills of a linked bundle
+are read from that file whenever it is shown or installed, so they follow
+the repository; change them there.`,
+		Example: `  faehigkeiten bundle import go-starter.yaml
+  faehigkeiten bundle import my-org/go-bundle --name go
+  faehigkeiten bundle import ~/code/team-bundle --ref main`,
+		Args: cobra.ExactArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
-			var data []byte
-			var err error
-			if args[0] == "-" {
-				data, err = io.ReadAll(cmd.InOrStdin())
-			} else {
-				data, err = os.ReadFile(args[0])
-			}
+			b, msg, err := readImport(cmd, args[0], ref, name)
 			if err != nil {
 				return err
-			}
-			b, err := config.ParseBundle(data)
-			if err != nil {
-				return err
-			}
-			if name != "" {
-				b.Name = name
 			}
 			err = changeConfig(func(cfg *config.Config) error {
 				if _, exists := cfg.Bundle(b.Name); exists && !force {
@@ -593,13 +664,58 @@ func newBundleImportCommand() *cobra.Command {
 			if err != nil {
 				return err
 			}
-			fmt.Fprintf(cmd.OutOrStdout(), "imported bundle %s (%d skills)\n", b.Name, len(b.Skills))
+			fmt.Fprintln(cmd.OutOrStdout(), msg)
 			return nil
 		},
 	}
 	cmd.Flags().StringVar(&name, "name", "", "import the bundle under this name")
+	cmd.Flags().StringVar(&ref, "ref", "", "branch or tag of a bundle repository")
 	cmd.Flags().BoolVarP(&force, "force", "f", false, "replace a bundle with the same name")
 	return cmd
+}
+
+// readImport reads the bundle to import from arg, a file, "-" for standard
+// input or a bundle repository, named name if it is set, and describes it.
+func readImport(cmd *cobra.Command, arg, ref, name string) (config.Bundle, string, error) {
+	fi, statErr := os.Stat(arg)
+	if arg != "-" && (statErr != nil || fi.IsDir()) {
+		if _, err := source.Normalize(arg); err != nil {
+			return config.Bundle{}, "", cmp.Or(statErr, err)
+		}
+		a, err := app.New()
+		if err != nil {
+			return config.Bundle{}, "", err
+		}
+		b, skills, err := a.BundleFromSource(cmd.Context(), arg, ref, name)
+		if err != nil {
+			return config.Bundle{}, "", err
+		}
+		return b, fmt.Sprintf("imported bundle %s from %s (%d skills)", b.Name, linkedFrom(b), len(skills)), nil
+	}
+	if ref != "" {
+		return config.Bundle{}, "", errors.New("--ref only applies to bundle repositories")
+	}
+	var data []byte
+	var err error
+	if arg == "-" {
+		data, err = io.ReadAll(cmd.InOrStdin())
+	} else {
+		data, err = os.ReadFile(arg)
+	}
+	if err != nil {
+		return config.Bundle{}, "", err
+	}
+	b, err := config.ParseBundle(data)
+	if err != nil {
+		return config.Bundle{}, "", err
+	}
+	if name != "" {
+		b.Name = name
+	}
+	if b.Linked() {
+		return b, fmt.Sprintf("imported bundle %s from %s", b.Name, linkedFrom(b)), nil
+	}
+	return b, fmt.Sprintf("imported bundle %s (%d skills)", b.Name, len(b.Skills)), nil
 }
 
 // bundlesColumn lists bundle names for a table.

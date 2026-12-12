@@ -9,6 +9,8 @@ import (
 	"strings"
 
 	"gopkg.in/yaml.v3"
+
+	"github.com/Joessst-Dev/faehigkeiten/internal/source"
 )
 
 // BundleSkill is a skill of a bundle, identified by its source URL and its
@@ -23,6 +25,28 @@ type BundleSkill struct {
 	Version string `yaml:"version,omitempty"`
 }
 
+// UnmarshalYAML reads a bundle skill, accepting "source" (as in lockfiles)
+// in place of "url".
+func (s *BundleSkill) UnmarshalYAML(n *yaml.Node) error {
+	type plain BundleSkill
+	var v struct {
+		plain  `yaml:",inline"`
+		Source string `yaml:"source"`
+	}
+	if err := n.Decode(&v); err != nil {
+		return err
+	}
+	*s = BundleSkill(v.plain)
+	switch {
+	case v.Source == "":
+	case s.URL != "":
+		return fmt.Errorf("line %d: skill %s has both url and source", n.Line, s.Name)
+	default:
+		s.URL = v.Source
+	}
+	return nil
+}
+
 // Is reports whether s is the skill at path in the source url. URLs are
 // compared ignoring case, since GitHub owner and repository names are.
 func (s BundleSkill) Is(url, path string) bool {
@@ -32,9 +56,26 @@ func (s BundleSkill) Is(url, path string) bool {
 // Bundle is a named collection of skills from any number of sources,
 // installed together.
 type Bundle struct {
-	Name        string        `yaml:"name"`
-	Description string        `yaml:"description,omitempty"`
-	Skills      []BundleSkill `yaml:"skills"`
+	Name        string `yaml:"name"`
+	Description string `yaml:"description,omitempty"`
+	// Source and Ref link the bundle to a bundle repository: its skills are
+	// read from the bundle file (see BundleFileNames) of the branch or tag
+	// Ref of Source whenever the bundle is loaded, and Skills is empty.
+	Source string        `yaml:"source,omitempty"`
+	Ref    string        `yaml:"ref,omitempty"`
+	Skills []BundleSkill `yaml:"skills,omitempty"`
+}
+
+// BundleFileNames are the names of the file that defines the bundle of a
+// bundle repository, in its root directory.
+var BundleFileNames = []string{".bundle.yaml", ".bundle.yml", ".bundle.json"}
+
+// Linked reports whether b comes from a bundle repository.
+func (b Bundle) Linked() bool { return b.Source != "" }
+
+// LinkedError is the error for changing the skills of the linked bundle b.
+func LinkedError(b Bundle) error {
+	return fmt.Errorf("%w %s comes from %s: change its skills in the bundle file there", ErrBundleLinked, b.Name, source.DisplayName(b.Source))
 }
 
 // clone returns a copy of b that shares no slices with it.
@@ -58,7 +99,16 @@ func cloneBundles(bs []Bundle) []Bundle {
 var (
 	ErrBundleNotFound = errors.New("bundle not found")
 	ErrBundleExists   = errors.New("bundle already exists")
+	ErrBundleLinked   = errors.New("linked bundle")
 )
+
+// checkLinked rejects a linked bundle that also lists skills.
+func checkLinked(b Bundle) error {
+	if b.Linked() && len(b.Skills) > 0 {
+		return fmt.Errorf("bundle %s has a source and skills: the skills of a linked bundle come from its bundle file", b.Name)
+	}
+	return nil
+}
 
 var bundleName = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._-]*$`)
 
@@ -127,7 +177,7 @@ func (c *Config) Bundle(name string) (Bundle, bool) {
 // CreateBundle adds b. It fails with ErrBundleExists when a bundle with the
 // same name exists.
 func (c *Config) CreateBundle(b Bundle) error {
-	if err := ValidateBundleName(b.Name); err != nil {
+	if err := cmp.Or(ValidateBundleName(b.Name), checkLinked(b)); err != nil {
 		return err
 	}
 	c.mu.Lock()
@@ -141,7 +191,7 @@ func (c *Config) CreateBundle(b Bundle) error {
 
 // PutBundle adds b, replacing a bundle with the same name.
 func (c *Config) PutBundle(b Bundle) error {
-	if err := ValidateBundleName(b.Name); err != nil {
+	if err := cmp.Or(ValidateBundleName(b.Name), checkLinked(b)); err != nil {
 		return err
 	}
 	c.mu.Lock()
@@ -202,7 +252,7 @@ func (c *Config) SetBundleDescription(name, desc string) error {
 
 // AddToBundle adds s to the bundle named name, creating the bundle when it
 // does not exist. A skill with the same URL and path is replaced, so its ref
-// and version can be changed.
+// and version can be changed. Linked bundles cannot be changed.
 func (c *Config) AddToBundle(name string, s BundleSkill) (BundleChange, error) {
 	if err := ValidateBundleName(name); err != nil {
 		return BundleUnchanged, err
@@ -215,6 +265,9 @@ func (c *Config) AddToBundle(name string, s BundleSkill) (BundleChange, error) {
 		i = len(c.bundles) - 1
 	}
 	b := &c.bundles[i]
+	if b.Linked() {
+		return BundleUnchanged, LinkedError(*b)
+	}
 	j := slices.IndexFunc(b.Skills, func(x BundleSkill) bool { return x.Is(s.URL, s.Path) })
 	switch {
 	case j < 0:
@@ -243,12 +296,23 @@ func (c *Config) RemoveFromBundle(name, url, path string) bool {
 }
 
 // MarshalBundle encodes b as a YAML document, the format ParseBundle reads.
+// A linked bundle is written with its source instead of skills.
 func MarshalBundle(b Bundle) ([]byte, error) {
-	b = b.clone()
-	if b.Skills == nil {
-		b.Skills = []BundleSkill{}
+	if b.Linked() {
+		b.Skills = nil
+		return marshal(b)
 	}
-	return marshal(b)
+	// Unlike in the config file, an empty list of skills is written.
+	type exported struct {
+		Name        string        `yaml:"name"`
+		Description string        `yaml:"description,omitempty"`
+		Skills      []BundleSkill `yaml:"skills"`
+	}
+	skills := slices.Clone(b.Skills)
+	if skills == nil {
+		skills = []BundleSkill{}
+	}
+	return marshal(exported{Name: b.Name, Description: b.Description, Skills: skills})
 }
 
 // ParseBundle decodes and checks a bundle exported with MarshalBundle.
@@ -260,25 +324,72 @@ func ParseBundle(data []byte) (Bundle, error) {
 	if b.Name == "" {
 		return Bundle{}, errors.New("parse bundle: no name")
 	}
+	if err := cmp.Or(ValidateBundleName(b.Name), checkLinked(b)); err != nil {
+		return Bundle{}, err
+	}
+	if b.Linked() {
+		src, err := source.Normalize(b.Source)
+		if err != nil {
+			return Bundle{}, fmt.Errorf("parse bundle: %w", err)
+		}
+		b.Source = src
+		return b, nil
+	}
+	skills, err := checkBundleSkills(b.Skills, false)
+	if err != nil {
+		return Bundle{}, fmt.Errorf("parse bundle: %w", err)
+	}
+	b.Skills = skills
+	return b, nil
+}
+
+// ParseBundleFile decodes and checks the bundle file of a bundle repository
+// (see BundleFileNames; JSON is read as YAML). Its name is optional and
+// defaults to fallbackName. Skills without a url are skills of the bundle
+// repository itself and come from the same checkout, so they have no ref;
+// the caller resolves them and the other urls.
+func ParseBundleFile(data []byte, fallbackName string) (Bundle, error) {
+	var b Bundle
+	if err := yaml.Unmarshal(data, &b); err != nil {
+		return Bundle{}, err
+	}
+	if b.Linked() || b.Ref != "" {
+		return Bundle{}, errors.New("a bundle file cannot have a source or ref of its own: list its skills")
+	}
+	if b.Name == "" {
+		b.Name = fallbackName
+	}
 	if err := ValidateBundleName(b.Name); err != nil {
 		return Bundle{}, err
 	}
+	skills, err := checkBundleSkills(b.Skills, true)
+	if err != nil {
+		return Bundle{}, err
+	}
+	b.Skills = skills
+	return b, nil
+}
+
+// checkBundleSkills normalises the paths of skills and checks that each has
+// a name and, unless local is set, a url, and that none is listed twice.
+func checkBundleSkills(in []BundleSkill, local bool) ([]BundleSkill, error) {
 	var skills []BundleSkill
-	for i, s := range b.Skills {
+	for i, s := range in {
 		s.Path = strings.Trim(s.Path, "/")
 		if s.Path == "" {
 			s.Path = "."
 		}
 		switch {
-		case s.URL == "":
-			return Bundle{}, fmt.Errorf("parse bundle: skill %d (%s) has no url", i+1, s.Name)
+		case s.URL == "" && !local:
+			return nil, fmt.Errorf("skill %d (%s) has no url", i+1, s.Name)
+		case s.URL == "" && s.Ref != "":
+			return nil, fmt.Errorf("skill %d (%s) has a ref but no url: skills of the bundle repository come from the bundle's own ref", i+1, s.Name)
 		case s.Name == "":
-			return Bundle{}, fmt.Errorf("parse bundle: skill %d has no name", i+1)
+			return nil, fmt.Errorf("skill %d has no name", i+1)
 		case slices.ContainsFunc(skills, func(x BundleSkill) bool { return x.Is(s.URL, s.Path) }):
-			return Bundle{}, fmt.Errorf("parse bundle: %s at %s is listed twice", s.Name, s.Path)
+			return nil, fmt.Errorf("%s at %s is listed twice", s.Name, s.Path)
 		}
 		skills = append(skills, s)
 	}
-	b.Skills = skills
-	return b, nil
+	return skills, nil
 }

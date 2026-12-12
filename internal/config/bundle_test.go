@@ -153,6 +153,60 @@ var _ = Describe("Bundles", func() {
 		)
 	})
 
+	Describe("linked bundles", func() {
+		linked := config.Bundle{Name: "team", Description: "Ours", Source: url, Ref: "main"}
+
+		It("round-trips them through export files", func() {
+			data, err := config.MarshalBundle(linked)
+			Expect(err).NotTo(HaveOccurred())
+			Expect(string(data)).To(Equal("name: team\ndescription: Ours\nsource: " + url + "\nref: main\n"))
+			Expect(config.ParseBundle(data)).To(Equal(linked))
+			b, err := config.ParseBundle([]byte("name: t\nsource: owner/repo\n"))
+			Expect(err).NotTo(HaveOccurred())
+			Expect(b.Source).To(Equal("https://github.com/owner/repo"))
+			_, err = config.ParseBundle([]byte("name: t\nsource: owner/repo\nskills:\n  - {name: x, url: u}\n"))
+			Expect(err).To(MatchError(ContainSubstring("has a source and skills")))
+		})
+
+		It("cannot be changed skill by skill", func() {
+			Expect(cfg.PutBundle(linked)).To(Succeed())
+			_, err := cfg.AddToBundle("TEAM", pdf)
+			Expect(err).To(MatchError(config.ErrBundleLinked))
+			Expect(err).To(MatchError(ContainSubstring("linked bundle team comes from a: change its skills")))
+			Expect(cfg.CreateBundle(config.Bundle{Name: "x", Source: url, Skills: []config.BundleSkill{pdf}})).NotTo(Succeed())
+			b, _ := cfg.Bundle("team")
+			Expect(b).To(Equal(linked))
+		})
+	})
+
+	Describe("bundle files", func() {
+		It("reads skills of the repository itself, the source alias and JSON", func() {
+			b, err := config.ParseBundleFile([]byte(`{"description": "D", "skills": [
+				{"name": "ours", "path": "skills/ours/"},
+				{"name": "pdf", "source": "owner/repo", "path": "skills/pdf", "ref": "v1", "version": "1.0.0"}]}`), "my-bundle")
+			Expect(err).NotTo(HaveOccurred())
+			Expect(b).To(Equal(config.Bundle{Name: "my-bundle", Description: "D", Skills: []config.BundleSkill{
+				{Name: "ours", Path: "skills/ours"},
+				{Name: "pdf", URL: "owner/repo", Path: "skills/pdf", Ref: "v1", Version: "1.0.0"},
+			}}))
+			b, err = config.ParseBundleFile([]byte("name: team\n"), "my-bundle")
+			Expect(err).NotTo(HaveOccurred())
+			Expect(b.Name).To(Equal("team"))
+		})
+
+		DescribeTable("rejects invalid bundle files",
+			func(doc, msg string) {
+				_, err := config.ParseBundleFile([]byte(doc), "fallback")
+				Expect(err).To(MatchError(ContainSubstring(msg)))
+			},
+			Entry("source", "source: owner/repo", "cannot have a source"),
+			Entry("bad name", "name: a b", "invalid bundle name"),
+			Entry("url and source", "skills:\n  - {name: x, url: a, source: b}", "has both url and source"),
+			Entry("ref without url", "skills:\n  - {name: x, path: p, ref: main}", "has a ref but no url"),
+			Entry("duplicate", "skills:\n  - {name: x, path: p}\n  - {name: y, path: /p}", "listed twice"),
+		)
+	})
+
 	It("keeps bundles when other settings change through a reloaded file", func() {
 		Expect(cfg.AddToBundle("a", pdf)).To(Equal(config.BundleAdded))
 		Expect(cfg.Save()).To(Succeed())

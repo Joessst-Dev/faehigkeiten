@@ -1056,6 +1056,50 @@ var _ = Describe("TUI", func() {
 			Expect(saved("copy").Skills).To(Equal(saved("web-ui").Skills))
 		})
 
+		It("links a bundle repository and installs its skills", func() {
+			bundleDir := filepath.Join(filepath.Dir(origin), "team-bundle")
+			_, err := testutil.InitRepo(bundleDir, map[string]string{
+				".bundle.json": `{"name": "team", "skills": [{"name": "ours", "path": "skills/ours"},
+					{"name": "beta", "source": "` + filepath.ToSlash(origin) + `", "path": "skills/beta"}]}`,
+				"skills/ours/SKILL.md": testutil.SkillMD("ours", "Our skill", "1.0.0"),
+			})
+			Expect(err).NotTo(HaveOccurred())
+
+			d.keys("down", "down")
+			openBundles()
+			d.keys("i", "not a source", "enter")
+			Expect(d.view()).To(ContainSubstring("neither a file nor a bundle repository"))
+			d.m.top().(*bundleFileScreen).form.inputs[0].SetValue(bundleDir)
+			d.keys("enter")
+			Expect(d.view()).To(ContainSubstring("imported team from team-bundle (2 skills)"))
+			Expect(saved("team")).To(Equal(config.Bundle{Name: "team", Source: bundleDir}))
+			Expect(d.view()).To(ContainSubstring("from team-bundle"))
+
+			d.keys("enter")
+			v := d.view()
+			Expect(v).To(ContainSubstring("2 skills from team-bundle"))
+			Expect(v).To(ContainSubstring("team-bundle • skills/ours"))
+			d.keys("d")
+			Expect(d.view()).To(ContainSubstring("linked bundle team comes from team-bundle"))
+
+			d.keys("enter")
+			Expect(d.view()).To(ContainSubstring("Where should skills be installed?"))
+			d.keys("enter", "enter", "enter") // Project, prefilled directory, agents
+			Expect(d.view()).To(ContainSubstring("Installing bundle team (2 skills)"))
+			d.keys("enter", "enter") // tracking, install
+			Expect(d.view()).To(ContainSubstring("✓ ours"))
+			e, ok := lockfile().Get("ours")
+			Expect(ok).To(BeTrue())
+			Expect(e.Source).To(Equal(bundleDir))
+			Expect(e.Bundles).To(Equal([]string{"team"}))
+
+			By("not offering linked bundles to add skills to")
+			Expect(a.Config.CreateBundle(config.Bundle{Name: "go"})).To(Succeed())
+			picker := newBundlePicker(d.m.env, []config.BundleSkill{alpha}, func(string) {})
+			Expect(picker.View()).To(ContainSubstring("go"))
+			Expect(picker.View()).NotTo(ContainSubstring("team"))
+		})
+
 		It("saves the installed skills as a bundle and adds single ones", func() {
 			addRepo()
 			d.keys("a", "enter", "enter", "enter", "enter", "enter", "enter", "enter") // install alpha and beta
