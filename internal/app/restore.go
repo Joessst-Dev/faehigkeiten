@@ -85,8 +85,8 @@ func (a *App) restoreSource(ctx context.Context, e lock.Entry) (*source.Checkout
 
 // checkFrozen fails when s differs from what the lockfiles record for e.
 func checkFrozen(in *install.Installer, e lock.Entry, s skill.Skill) error {
-	if want := in.Shared.ExpectedHash(e.Name); want != "" {
-		if got, err := skillslock.Hash(s.Dir); err != nil || got != want {
+	if matches, recorded := in.Shared.MatchesRecorded(e.Name, s.Dir); recorded {
+		if !matches {
 			return fmt.Errorf("%s differs from the content recorded in %s", e.Name, skillslock.ProjectFileName)
 		}
 		return nil

@@ -225,18 +225,17 @@ func (f *File) Init() error {
 
 // Save writes the lockfile, sorted by skill name. An empty lockfile is only
 // written when it is already on disk; once created, the file is kept. If
-// OnSave fails, the lockfile is still written and the error returned.
+// OnSave fails, nothing is written and the changed names are kept, so the
+// file on disk stays consistent with what OnSave shares, and callers can
+// undo their change or save again.
 func (f *File) Save() error {
-	var hookErr error
 	if f.OnSave != nil {
-		if hookErr = f.OnSave(f, f.Changed()); hookErr == nil {
-			f.changed = nil
+		if err := f.OnSave(f, f.Changed()); err != nil {
+			return err
 		}
+		f.changed = nil
 	}
-	if err := f.save(); err != nil {
-		return errors.Join(err, hookErr)
-	}
-	return hookErr
+	return f.save()
 }
 
 func (f *File) save() error {

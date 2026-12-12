@@ -1,6 +1,8 @@
 package install_test
 
 import (
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"os"
 	"path/filepath"
@@ -260,6 +262,71 @@ var _ = Describe("Shared skills CLI lockfile", func() {
 		Expect(se.SourceType).To(Equal(skillslock.TypeLocal))
 		got, _ := open().Lock.Get("mine")
 		Expect(got.Source).To(Equal(local))
+	})
+
+	Describe("recorded content", func() {
+		canonical := func() string { return filepath.Join(project, ".agents", "skills", "pdf") }
+
+		It("hashes only SKILL.md for the skill-file scope", func() {
+			content := testutil.SkillMD("pdf", "PDF", "1.0.0")
+			Expect(testutil.WriteFiles(canonical(), map[string]string{"SKILL.md": content, "extra.md": "more\n"})).To(Succeed())
+			want, err := skillslock.HashSkillFile(canonical())
+			Expect(err).NotTo(HaveOccurred())
+			writeShared(map[string]map[string]string{"pdf": {
+				"source": "o/r", "sourceType": "github", "computedHash": want, "computedHashScope": skillslock.ScopeSkillFile,
+			}})
+			in := open()
+			matches, recorded := in.Shared.MatchesRecorded("pdf", canonical())
+			Expect(recorded).To(BeTrue())
+			Expect(matches).To(BeTrue())
+		})
+
+		It("verifies a version 1 hash like when attaching", func() {
+			content := testutil.SkillMD("pdf", "PDF", "1.0.0")
+			Expect(testutil.WriteFiles(canonical(), map[string]string{"SKILL.md": content})).To(Succeed())
+			sum := sha256.Sum256([]byte("SKILL.md" + content))
+			doc := map[string]any{"version": 1, "skills": map[string]any{"pdf": map[string]string{
+				"source": "o/r", "sourceType": "github", "computedHash": hex.EncodeToString(sum[:]),
+			}}}
+			data, err := json.Marshal(doc)
+			Expect(err).NotTo(HaveOccurred())
+			Expect(os.WriteFile(sharedPath, data, 0o644)).To(Succeed())
+			in := open()
+			matches, recorded := in.Shared.MatchesRecorded("pdf", canonical())
+			Expect(recorded).To(BeTrue())
+			Expect(matches).To(BeTrue())
+		})
+
+		It("reports other content and names it does not record", func() {
+			Expect(testutil.WriteFiles(canonical(), map[string]string{"SKILL.md": testutil.SkillMD("pdf", "PDF", "1.0.0")})).To(Succeed())
+			writeShared(map[string]map[string]string{"pdf": {"source": "o/r", "sourceType": "github", "computedHash": "0000"}})
+			in := open()
+			matches, recorded := in.Shared.MatchesRecorded("pdf", canonical())
+			Expect(recorded).To(BeTrue())
+			Expect(matches).To(BeFalse())
+			_, recorded = in.Shared.MatchesRecorded("other", canonical())
+			Expect(recorded).To(BeFalse())
+		})
+	})
+
+	It("writes neither lockfile when the shared write fails, and shares on the next save", func() {
+		writeShared(map[string]map[string]string{})
+		in := open()
+		_, err := in.Install(install.Request{Skill: pdf, Checkout: co, Agents: []agent.Agent{claude}})
+		Expect(err).NotTo(HaveOccurred())
+		good, err := os.ReadFile(sharedPath)
+		Expect(err).NotTo(HaveOccurred())
+		Expect(os.WriteFile(sharedPath, []byte("{not json"), 0o644)).To(Succeed())
+
+		Expect(in.Lock.Save()).NotTo(Succeed())
+		Expect(filepath.Join(project, lock.FileName)).NotTo(BeAnExistingFile())
+		Expect(in.Lock.Changed()).To(ContainElement("pdf"))
+
+		Expect(os.WriteFile(sharedPath, good, 0o644)).To(Succeed())
+		Expect(in.Lock.Save()).To(Succeed())
+		Expect(filepath.Join(project, lock.FileName)).To(BeAnExistingFile())
+		Expect(readShared().Has("pdf")).To(BeTrue())
+		Expect(in.Lock.Changed()).To(BeEmpty())
 	})
 
 	Describe("global lockfile", func() {

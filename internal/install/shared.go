@@ -6,7 +6,6 @@ import (
 	"io/fs"
 	"path/filepath"
 	"slices"
-	"strings"
 	"time"
 
 	"github.com/Joessst-Dev/faehigkeiten/internal/agent"
@@ -441,17 +440,30 @@ func RestoreTracking(e lock.Entry, s skill.Skill) lock.Tracking {
 	return e.Tracking
 }
 
-// ExpectedHash returns the content hash the shared lockfile records for
-// name, in the form of skillslock.Hash; "" when there is none.
-func (sh *Shared) ExpectedHash(name string) string {
+// MatchesRecorded reports whether the skill folder dir has the content the
+// shared lockfile records for name, hashed as recorded: the whole folder, or
+// only its SKILL.md for the "skill-file" scope. Older lockfile versions are
+// upgraded first, as when attaching. recorded is false when there is no
+// content hash to compare with, e.g. in a global lockfile.
+func (sh *Shared) MatchesRecorded(name, dir string) (matches, recorded bool) {
 	if sh == nil || sh.Kind != skillslock.Project {
-		return ""
+		return false, false
 	}
 	f, err := skillslock.Load(sh.Path, sh.Kind)
 	if err != nil {
-		return ""
+		return false, false
 	}
-	return strings.TrimSpace(f.Skills[name].ComputedHash)
+	f.Upgrade(sh.in.Target.ProjectRoot)
+	se, ok := f.Skills[name]
+	if !ok || se.ComputedHash == "" {
+		return false, false
+	}
+	hash := skillslock.Hash
+	if se.ComputedHashScope == skillslock.ScopeSkillFile {
+		hash = skillslock.HashSkillFile
+	}
+	got, err := hash(dir)
+	return err == nil && got == se.ComputedHash, true
 }
 
 // EnsureCanonical gives a project skill a copy in .agents/skills, the copy

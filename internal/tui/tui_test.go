@@ -487,6 +487,28 @@ var _ = Describe("TUI", func() {
 		Expect(d.view()).To(ContainSubstring("npx skills remove docs"))
 	})
 
+	It("renders while missing skills are restored in the background", func() {
+		head, err := repo.Head()
+		Expect(err).NotTo(HaveOccurred())
+		Expect(os.WriteFile(filepath.Join(project, "skills-lock.json"), []byte(`{"version":2,"skills":{
+			"alpha":{"source":"`+testutil.FileURL(origin)+`","sourceType":"git","commit":"`+head.Hash().String()+`","skillPath":"skills/alpha/SKILL.md","computedHash":"x"}}}`), 0o644)).To(Succeed())
+		d.keys("down", "down", "down", "enter") // Installed skills
+		_, cmd := d.m.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune("r")})
+		Expect(cmd).NotTo(BeNil())
+		done := make(chan tea.Msg)
+		go func() { done <- cmd() }()
+		var msg tea.Msg
+		for msg == nil {
+			Expect(d.view()).To(ContainSubstring("restoring"), "rendering must not read the lockfile the restore changes")
+			select {
+			case msg = <-done:
+			default:
+			}
+		}
+		d.send(msg)
+		Expect(d.view()).To(ContainSubstring("restored alpha"))
+	})
+
 	It("keeps a lockfile created elsewhere while the screen was open", func() {
 		d.keys("down", "down", "down", "enter") // Installed skills
 		lf := lockfile()

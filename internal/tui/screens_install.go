@@ -398,6 +398,7 @@ type installedScreen struct {
 	msg     string
 	msgErr  bool   // msg reports a failure
 	busy    string // set while missing skills are restored
+	missing int    // managed skills without a copy on disk, as of reload
 	err     error
 }
 
@@ -425,7 +426,12 @@ func (s *installedScreen) Title() string   { return "Installed" }
 func (s *installedScreen) Init() tea.Cmd   { s.reload(); return nil }
 func (s *installedScreen) Resume() tea.Cmd { s.reload(); return nil }
 
+// Help must not read the installer: a restore may be changing its lockfile
+// in the background.
 func (s *installedScreen) Help() string {
+	if s.busy != "" {
+		return ""
+	}
 	if s.confirm != nil {
 		return "y confirm • n cancel"
 	}
@@ -433,7 +439,7 @@ func (s *installedScreen) Help() string {
 	if s.in != nil && !s.in.Lock.Exists() {
 		init = "i create lockfile • "
 	}
-	if s.in != nil && len(app.Missing(s.in)) > 0 {
+	if s.missing > 0 {
 		init += "r restore missing • "
 	}
 	if it, ok := s.list.Current(); ok {
@@ -450,7 +456,7 @@ func (s *installedScreen) Help() string {
 
 func (s *installedScreen) reload() {
 	in, err := s.env.app.Installer(s.env.target)
-	s.in, s.err = in, err
+	s.in, s.err, s.missing = in, err, 0
 	if err != nil {
 		s.list.SetItems(nil)
 		return
@@ -470,6 +476,7 @@ func (s *installedScreen) reload() {
 		badge := install.Describe(e)
 		if in.Missing(e) {
 			badge = "missing"
+			s.missing++
 		}
 		items = append(items, pickItem{
 			Title:   e.Name,

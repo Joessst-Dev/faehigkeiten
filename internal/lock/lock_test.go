@@ -1,6 +1,7 @@
 package lock_test
 
 import (
+	"errors"
 	"io/fs"
 	"os"
 	"path/filepath"
@@ -69,6 +70,38 @@ var _ = Describe("Lockfile", func() {
 		Expect(err).NotTo(HaveOccurred())
 		Expect(loaded.Exists()).To(BeTrue())
 		Expect(loaded.Skills).To(BeEmpty())
+	})
+
+	It("writes nothing and keeps the changes when the save hook fails", func() {
+		f, _ := lock.Load(p)
+		f.Upsert(lock.Entry{Name: "a"})
+		Expect(f.Save()).To(Succeed())
+		before, err := os.ReadFile(p)
+		Expect(err).NotTo(HaveOccurred())
+
+		var got [][]string
+		fail := errors.New("shared lockfile is busy")
+		f.OnSave = func(_ *lock.File, changed []string) error {
+			got = append(got, changed)
+			return fail
+		}
+		f.Upsert(lock.Entry{Name: "b"})
+		Expect(f.Remove("a")).To(BeTrue())
+		Expect(f.Save()).To(MatchError(fail))
+		Expect(os.ReadFile(p)).To(Equal(before))
+		Expect(f.Changed()).To(Equal([]string{"a", "b"}))
+
+		f.OnSave = func(_ *lock.File, changed []string) error {
+			got = append(got, changed)
+			return nil
+		}
+		Expect(f.Save()).To(Succeed())
+		Expect(got).To(Equal([][]string{{"a", "b"}, {"a", "b"}}))
+		Expect(f.Changed()).To(BeEmpty())
+		loaded, err := lock.Load(p)
+		Expect(err).NotTo(HaveOccurred())
+		Expect(loaded.Skills).To(HaveLen(1))
+		Expect(loaded.Skills[0].Name).To(Equal("b"))
 	})
 
 	It("does not create a file for an empty lockfile", func() {
