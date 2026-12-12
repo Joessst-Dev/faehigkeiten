@@ -684,6 +684,9 @@ func (in *Installer) AdoptAll(reqs []AdoptRequest) (entries []lock.Entry, errs [
 		return nil, errs, nil
 	}
 	if err := in.Lock.Save(); err != nil {
+		if errors.Is(err, lock.ErrNotShared) {
+			return entries, errs, err // adopted, only not shared yet
+		}
 		for _, e := range entries {
 			in.Lock.Remove(e.Name)
 		}

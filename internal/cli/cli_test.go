@@ -6,6 +6,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"time"
 
 	"github.com/go-git/go-git/v5"
 	. "github.com/onsi/ginkgo/v2"
@@ -899,6 +900,48 @@ var _ = Describe("CLI", func() {
 			code, _, errOut := run("install", "-p", project, "--frozen")
 			Expect(code).To(Equal(1))
 			Expect(errOut).To(ContainSubstring("alpha differs from the content recorded in skills-lock.json"))
+			Expect(filepath.Join(project, ".claude", "skills", "alpha")).NotTo(BeADirectory())
+		})
+
+		It("keeps installs and removals that could not be recorded for the next run", func() {
+			Expect(skillslock.Create(shared, skillslock.Project)).To(Succeed())
+			timeout := skillslock.AcquireTimeout
+			skillslock.AcquireTimeout = 50 * time.Millisecond
+			DeferCleanup(func() { skillslock.AcquireTimeout = timeout })
+			mutex := shared + ".lock"
+			busy := func() { Expect(os.WriteFile(mutex, nil, 0o644)).To(Succeed()) } // as if npx skills held it
+			free := func() { Expect(os.Remove(mutex)).To(Succeed()) }
+			recorded := func() map[string]skillslock.Entry {
+				f, err := skillslock.Load(shared, skillslock.Project)
+				Expect(err).NotTo(HaveOccurred())
+				return f.Skills
+			}
+
+			busy()
+			code, _, errOut := run("install", origin, "alpha", "-p", project, "-a", "claude-code")
+			Expect(code).To(Equal(1))
+			Expect(errOut).To(ContainSubstring("locked by another process"))
+			Expect(errOut).To(ContainSubstring("will be shared with the next one"))
+			free()
+			Expect(recorded()).To(BeEmpty())
+			code, out, errOut := run("list", "-p", project)
+			Expect(code).To(Equal(0), errOut)
+			Expect(out).To(MatchRegexp(`alpha\s`))
+			Expect(errOut + out).To(ContainSubstring("1 change(s) not yet in skills-lock.json"))
+
+			code, _, errOut = run("install", origin, "alpha", "-p", project, "-a", "claude-code")
+			Expect(code).To(Equal(0), errOut)
+			Expect(recorded()).To(HaveKey("alpha"))
+
+			busy()
+			code, _, _ = run("remove", "alpha", "-p", project)
+			Expect(code).To(Equal(1))
+			free()
+			Expect(recorded()).To(HaveKey("alpha"))
+			code, out, errOut = run("install", "-p", project)
+			Expect(code).To(Equal(0), errOut)
+			Expect(out).To(ContainSubstring("every skill in the lockfile is installed"))
+			Expect(recorded()).To(BeEmpty())
 			Expect(filepath.Join(project, ".claude", "skills", "alpha")).NotTo(BeADirectory())
 		})
 

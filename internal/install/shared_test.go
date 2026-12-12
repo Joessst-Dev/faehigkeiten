@@ -265,25 +265,30 @@ var _ = Describe("Shared skills CLI lockfile", func() {
 	})
 
 	Describe("recorded content", func() {
-		canonical := func() string { return filepath.Join(project, ".agents", "skills", "pdf") }
+		// The folder restored from the source, checked before it is copied
+		// anywhere: the canonical copy does not exist yet.
+		var restored string
+		content := testutil.SkillMD("pdf", "PDF", "1.0.0")
+
+		BeforeEach(func() {
+			restored = filepath.Join(GinkgoT().TempDir(), "pdf")
+			Expect(testutil.WriteFiles(restored, map[string]string{"SKILL.md": content})).To(Succeed())
+		})
 
 		It("hashes only SKILL.md for the skill-file scope", func() {
-			content := testutil.SkillMD("pdf", "PDF", "1.0.0")
-			Expect(testutil.WriteFiles(canonical(), map[string]string{"SKILL.md": content, "extra.md": "more\n"})).To(Succeed())
-			want, err := skillslock.HashSkillFile(canonical())
+			want, err := skillslock.HashSkillFile(restored)
 			Expect(err).NotTo(HaveOccurred())
+			Expect(testutil.WriteFiles(restored, map[string]string{"extra.md": "more\n"})).To(Succeed())
 			writeShared(map[string]map[string]string{"pdf": {
 				"source": "o/r", "sourceType": "github", "computedHash": want, "computedHashScope": skillslock.ScopeSkillFile,
 			}})
 			in := open()
-			matches, recorded := in.Shared.MatchesRecorded("pdf", canonical())
+			matches, recorded := in.Shared.MatchesRecorded("pdf", restored)
 			Expect(recorded).To(BeTrue())
 			Expect(matches).To(BeTrue())
 		})
 
-		It("verifies a version 1 hash like when attaching", func() {
-			content := testutil.SkillMD("pdf", "PDF", "1.0.0")
-			Expect(testutil.WriteFiles(canonical(), map[string]string{"SKILL.md": content})).To(Succeed())
+		It("checks a version 1 hash against the restored folder", func() {
 			sum := sha256.Sum256([]byte("SKILL.md" + content))
 			doc := map[string]any{"version": 1, "skills": map[string]any{"pdf": map[string]string{
 				"source": "o/r", "sourceType": "github", "computedHash": hex.EncodeToString(sum[:]),
@@ -292,41 +297,96 @@ var _ = Describe("Shared skills CLI lockfile", func() {
 			Expect(err).NotTo(HaveOccurred())
 			Expect(os.WriteFile(sharedPath, data, 0o644)).To(Succeed())
 			in := open()
-			matches, recorded := in.Shared.MatchesRecorded("pdf", canonical())
+			Expect(filepath.Join(project, ".agents", "skills", "pdf")).NotTo(BeADirectory())
+			matches, recorded := in.Shared.MatchesRecorded("pdf", restored)
 			Expect(recorded).To(BeTrue())
 			Expect(matches).To(BeTrue())
+
+			Expect(testutil.WriteFiles(restored, map[string]string{"SKILL.md": content + "changed\n"})).To(Succeed())
+			matches, recorded = in.Shared.MatchesRecorded("pdf", restored)
+			Expect(recorded).To(BeTrue())
+			Expect(matches).To(BeFalse())
 		})
 
 		It("reports other content and names it does not record", func() {
-			Expect(testutil.WriteFiles(canonical(), map[string]string{"SKILL.md": testutil.SkillMD("pdf", "PDF", "1.0.0")})).To(Succeed())
 			writeShared(map[string]map[string]string{"pdf": {"source": "o/r", "sourceType": "github", "computedHash": "0000"}})
 			in := open()
-			matches, recorded := in.Shared.MatchesRecorded("pdf", canonical())
+			matches, recorded := in.Shared.MatchesRecorded("pdf", restored)
 			Expect(recorded).To(BeTrue())
 			Expect(matches).To(BeFalse())
-			_, recorded = in.Shared.MatchesRecorded("other", canonical())
+			_, recorded = in.Shared.MatchesRecorded("other", restored)
 			Expect(recorded).To(BeFalse())
 		})
 	})
 
-	It("writes neither lockfile when the shared write fails, and shares on the next save", func() {
-		writeShared(map[string]map[string]string{})
-		in := open()
-		_, err := in.Install(install.Request{Skill: pdf, Checkout: co, Agents: []agent.Agent{claude}})
-		Expect(err).NotTo(HaveOccurred())
-		good, err := os.ReadFile(sharedPath)
-		Expect(err).NotTo(HaveOccurred())
-		Expect(os.WriteFile(sharedPath, []byte("{not json"), 0o644)).To(Succeed())
+	Describe("when the shared lockfile cannot be written", func() {
+		var good []byte
+		fail := func() {
+			var err error
+			good, err = os.ReadFile(sharedPath)
+			Expect(err).NotTo(HaveOccurred())
+			Expect(os.WriteFile(sharedPath, []byte("{not json"), 0o644)).To(Succeed())
+		}
+		repair := func() { Expect(os.WriteFile(sharedPath, good, 0o644)).To(Succeed()) }
 
-		Expect(in.Lock.Save()).NotTo(Succeed())
-		Expect(filepath.Join(project, lock.FileName)).NotTo(BeAnExistingFile())
-		Expect(in.Lock.Changed()).To(ContainElement("pdf"))
+		It("saves an install and shares it in a later run", func() {
+			writeShared(map[string]map[string]string{})
+			in := open()
+			_, err := in.Install(install.Request{Skill: pdf, Checkout: co, Agents: []agent.Agent{claude}})
+			Expect(err).NotTo(HaveOccurred())
+			fail()
+			Expect(in.Lock.Save()).To(MatchError(lock.ErrNotShared))
+			repair()
 
-		Expect(os.WriteFile(sharedPath, good, 0o644)).To(Succeed())
-		Expect(in.Lock.Save()).To(Succeed())
-		Expect(filepath.Join(project, lock.FileName)).To(BeAnExistingFile())
-		Expect(readShared().Has("pdf")).To(BeTrue())
-		Expect(in.Lock.Changed()).To(BeEmpty())
+			in = open()
+			e, ok := in.Lock.Get("pdf")
+			Expect(ok).To(BeTrue())
+			Expect(in.Missing(e)).To(BeFalse())
+			Expect(in.Lock.Changed()).To(Equal([]string{"pdf"}))
+			Expect(in.Lock.Save()).To(Succeed())
+			Expect(readShared().Skills["pdf"].Source).To(Equal("o/r"))
+			Expect(open().Lock.Changed()).To(BeEmpty())
+		})
+
+		It("saves a removal and shares it in a later run", func() {
+			writeShared(map[string]map[string]string{})
+			in := open()
+			_, err := in.Install(install.Request{Skill: pdf, Checkout: co, Agents: []agent.Agent{claude}})
+			Expect(err).NotTo(HaveOccurred())
+			Expect(in.Lock.Save()).To(Succeed())
+			Expect(in.Uninstall("pdf")).To(Succeed())
+			fail()
+			Expect(in.Lock.Save()).To(MatchError(lock.ErrNotShared))
+			repair()
+			Expect(readShared().Has("pdf")).To(BeTrue())
+
+			in = open()
+			_, ok := in.Lock.Get("pdf")
+			Expect(ok).To(BeFalse(), "not restored from the shared lockfile")
+			Expect(in.Lock.Save()).To(Succeed())
+			Expect(readShared().Has("pdf")).To(BeFalse())
+		})
+
+		It("keeps an update over the shared entry it replaces", func() {
+			writeShared(map[string]map[string]string{})
+			in := open()
+			_, err := in.Install(install.Request{Skill: pdf, Checkout: co, Agents: []agent.Agent{claude}})
+			Expect(err).NotTo(HaveOccurred())
+			Expect(in.Lock.Save()).To(Succeed())
+			co2 := *co
+			co2.Commit = "c2"
+			_, err = in.Install(install.Request{Skill: pdf, Checkout: &co2, Agents: []agent.Agent{claude}, Force: true})
+			Expect(err).NotTo(HaveOccurred())
+			fail()
+			Expect(in.Lock.Save()).To(MatchError(lock.ErrNotShared))
+			repair()
+
+			in = open()
+			e, _ := in.Lock.Get("pdf")
+			Expect(e.Commit).To(Equal("c2"))
+			Expect(in.Lock.Save()).To(Succeed())
+			Expect(readShared().Skills["pdf"].Commit).To(Equal("c2"))
+		})
 	})
 
 	Describe("global lockfile", func() {

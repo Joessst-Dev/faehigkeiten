@@ -846,13 +846,17 @@ func (s *trackingScreen) Update(msg tea.Msg) tea.Cmd {
 // apply records e in the lockfile and returns to the installed skills.
 func (s *trackingScreen) apply(e lock.Entry) tea.Cmd {
 	s.in.Lock.Upsert(e)
+	done := e.Name + " now uses " + install.Describe(e)
 	if err := s.in.Lock.Save(); err != nil {
-		// Keep the lockfile in memory as it is on disk.
-		s.in.Lock.Upsert(s.entry)
-		s.err = err
-		return nil
+		if !errors.Is(err, lock.ErrNotShared) {
+			// Keep the lockfile in memory as it is on disk.
+			s.in.Lock.Upsert(s.entry)
+			s.err = err
+			return nil
+		}
+		done += "; " + err.Error()
 	}
-	s.onDone(e.Name + " now uses " + install.Describe(e))
+	s.onDone(done)
 	return pop
 }
 

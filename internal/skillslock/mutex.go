@@ -13,10 +13,11 @@ import (
 
 // The skills CLI holds its mutex for one read and one write only, so a mutex
 // older than staleLock was left by a crashed process.
-const (
-	acquireTimeout = 10 * time.Second
-	staleLock      = 5 * time.Second
-)
+const staleLock = 5 * time.Second
+
+// AcquireTimeout is how long Update waits for the mutex held by another
+// process, as the skills CLI does. Tests shorten it.
+var AcquireTimeout = 10 * time.Second
 
 // withFileLock runs fn while holding the exclusive companion file <p>.lock,
 // the mutex the skills CLI uses for its lockfiles.
@@ -26,7 +27,7 @@ func withFileLock(p string, fn func() error) error {
 		return err
 	}
 	mutex := abs + ".lock"
-	deadline := time.Now().Add(acquireTimeout)
+	deadline := time.Now().Add(AcquireTimeout)
 	for {
 		f, err := os.OpenFile(mutex, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0o644)
 		if err == nil {

@@ -234,3 +234,24 @@ func collationKey(s string) string {
 	}
 	return b.String()
 }
+
+// Matches reports whether the skill folder dir has the content f records for
+// name, hashed the way it was recorded: with the version 1 hash in a project
+// lockfile not yet upgraded, else the whole folder or, for the "skill-file"
+// scope, its SKILL.md alone. recorded is false when f has no content hash
+// for name, as in a global lockfile.
+func (f *File) Matches(name, dir string) (matches, recorded bool) {
+	e, ok := f.Skills[name]
+	if f.Kind != Project || !ok || e.ComputedHash == "" {
+		return false, false
+	}
+	if f.Version < f.Kind.version() {
+		return legacyHashMatches(dir, e.ComputedHash), true
+	}
+	hash := Hash
+	if e.ComputedHashScope == ScopeSkillFile {
+		hash = HashSkillFile
+	}
+	got, err := hash(dir)
+	return err == nil && got == e.ComputedHash, true
+}

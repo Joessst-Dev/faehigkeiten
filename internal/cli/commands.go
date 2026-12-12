@@ -198,7 +198,11 @@ func restoreMissing(cmd *cobra.Command, scope scopeFlags, frozen bool) error {
 	missing := app.Missing(in)
 	if len(missing) == 0 {
 		fmt.Fprintln(out, "every skill in the lockfile is installed")
-		return nil
+		if len(in.Lock.Changed()) == 0 {
+			return nil
+		}
+		// Share what an earlier run could not.
+		return in.Lock.Save()
 	}
 	failed := 0
 	for _, e := range missing {
@@ -229,10 +233,15 @@ func printNotes(w io.Writer, in *install.Installer) {
 	}
 }
 
-// missingHint tells the user how to restore skills that are not on disk.
+// missingHint tells the user how to restore skills that are not on disk and
+// to record changes an earlier run could not write to the skills CLI's
+// lockfile.
 func missingHint(w io.Writer, in *install.Installer, scope scopeFlags) {
 	if n := len(app.Missing(in)); n > 0 {
 		fmt.Fprintf(w, "%d skill(s) not on disk; run \"faehigkeiten install%s\" to restore them\n", n, scope.args())
+	}
+	if n := len(in.Lock.Unshared); n > 0 && in.Shared != nil {
+		fmt.Fprintf(w, "%d change(s) not yet in %s; run \"faehigkeiten install%s\" to record them\n", n, filepath.Base(in.Shared.Path), scope.args())
 	}
 }
 
@@ -376,15 +385,14 @@ func newListCommand() *cobra.Command {
 			printNotes(cmd.ErrOrStderr(), in)
 			if len(entries) == 0 && len(found) == 0 && len(foreign) == 0 {
 				fmt.Fprintln(out, "no skills installed")
+				missingHint(out, in, scope)
 				return nil
 			}
 			tw := newTable(out, "NAME\tTRACKING\tLICENSE\tAGENTS\tSOURCE")
-			missing := 0
 			for _, e := range entries {
 				tracking := install.Describe(e)
 				if in.Missing(e) {
 					tracking = "missing"
-					missing++
 				}
 				fmt.Fprintf(tw, "%s\t%s\t%s\t%s\t%s\n", e.Name, tracking, licenseColumn(install.License(e).Label()), strings.Join(e.Agents, ","), source.DisplayName(e.Source))
 			}
@@ -397,9 +405,7 @@ func newListCommand() *cobra.Command {
 			if err := tw.Flush(); err != nil {
 				return err
 			}
-			if missing > 0 {
-				missingHint(out, in, scope)
-			}
+			missingHint(out, in, scope)
 			return nil
 		},
 	}

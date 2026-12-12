@@ -213,6 +213,9 @@ When that file exists, it is the shared record of which skills are installed and
   installed.
 - Skills whose source fgk cannot fetch (`well-known` endpoints, direct downloads, npm packages) are listed
   as *skills CLI only* and never changed by fgk; manage them with `npx skills`.
+- If the skills lockfile cannot be written (for example while `npx skills` holds its mutex), fgk still
+  saves its own lockfile and lists the skills it could not record under `unshared`; the next change, or
+  `fgk install` without a source, records them.
 
 If the skill directories are not committed (for example `.agents/skills` is in `.gitignore`), the
 skills are *missing* after a fresh clone. `fgk install` without a source restores every missing skill

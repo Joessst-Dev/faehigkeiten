@@ -72,12 +72,10 @@ var _ = Describe("Lockfile", func() {
 		Expect(loaded.Skills).To(BeEmpty())
 	})
 
-	It("writes nothing and keeps the changes when the save hook fails", func() {
+	It("writes the lockfile and keeps the changes for the next run when the save hook fails", func() {
 		f, _ := lock.Load(p)
 		f.Upsert(lock.Entry{Name: "a"})
 		Expect(f.Save()).To(Succeed())
-		before, err := os.ReadFile(p)
-		Expect(err).NotTo(HaveOccurred())
 
 		var got [][]string
 		fail := errors.New("shared lockfile is busy")
@@ -87,21 +85,33 @@ var _ = Describe("Lockfile", func() {
 		}
 		f.Upsert(lock.Entry{Name: "b"})
 		Expect(f.Remove("a")).To(BeTrue())
-		Expect(f.Save()).To(MatchError(fail))
-		Expect(os.ReadFile(p)).To(Equal(before))
+		err := f.Save()
+		Expect(err).To(MatchError(fail))
+		Expect(err).To(MatchError(lock.ErrNotShared))
 		Expect(f.Changed()).To(Equal([]string{"a", "b"}))
 
-		f.OnSave = func(_ *lock.File, changed []string) error {
-			got = append(got, changed)
-			return nil
-		}
-		Expect(f.Save()).To(Succeed())
-		Expect(got).To(Equal([][]string{{"a", "b"}, {"a", "b"}}))
-		Expect(f.Changed()).To(BeEmpty())
+		// A later run loads the names that were not shared.
 		loaded, err := lock.Load(p)
 		Expect(err).NotTo(HaveOccurred())
 		Expect(loaded.Skills).To(HaveLen(1))
 		Expect(loaded.Skills[0].Name).To(Equal("b"))
+		Expect(loaded.Unshared).To(Equal([]string{"a", "b"}))
+		Expect(loaded.Changed()).To(Equal([]string{"a", "b"}))
+
+		loaded.OnSave = func(_ *lock.File, changed []string) error {
+			got = append(got, changed)
+			return nil
+		}
+		Expect(loaded.Save()).To(Succeed())
+		Expect(got).To(Equal([][]string{{"a", "b"}, {"a", "b"}}))
+		Expect(loaded.Changed()).To(BeEmpty())
+		Expect(os.ReadFile(p)).NotTo(ContainSubstring("unshared"))
+	})
+
+	It("rejects invalid unshared names", func() {
+		Expect(os.WriteFile(p, []byte("version: 1\nskills: []\nunshared: [../x]\n"), 0o644)).To(Succeed())
+		_, err := lock.Load(p)
+		Expect(err).To(MatchError(ContainSubstring("invalid skill name")))
 	})
 
 	It("does not create a file for an empty lockfile", func() {

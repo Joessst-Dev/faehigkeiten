@@ -91,6 +91,9 @@ type Foreign struct {
 type File struct {
 	Version int     `yaml:"version"`
 	Skills  []Entry `yaml:"skills"`
+	// Unshared lists the skills whose last change OnSave could not
+	// record, so that a later run records them.
+	Unshared []string `yaml:"unshared,omitempty"`
 
 	path string
 	// exists records that the file is on disk, so saving keeps it even
@@ -105,6 +108,10 @@ type File struct {
 	OnSave  func(f *File, changed []string) error `yaml:"-"`
 	changed map[string]bool
 }
+
+// ErrNotShared marks a Save whose OnSave failed: the lockfile was written,
+// and the changed names are kept in it for the next Save.
+var ErrNotShared = errors.New("the change is saved and will be shared with the next one")
 
 // PathFor returns the lockfile location for a scope.
 func PathFor(scope agent.Scope, projectRoot, configDir string) (string, error) {
@@ -142,6 +149,12 @@ func Load(p string) (*File, error) {
 		if err := e.validate(); err != nil {
 			return nil, fmt.Errorf("%s: %w", p, err)
 		}
+	}
+	for _, name := range f.Unshared {
+		if err := ValidateName(name); err != nil {
+			return nil, fmt.Errorf("%s: unshared: %w", p, err)
+		}
+		f.MarkChanged(name)
 	}
 	return f, nil
 }
@@ -224,18 +237,30 @@ func (f *File) Init() error {
 }
 
 // Save writes the lockfile, sorted by skill name. An empty lockfile is only
-// written when it is already on disk; once created, the file is kept. If
-// OnSave fails, nothing is written and the changed names are kept, so the
-// file on disk stays consistent with what OnSave shares, and callers can
-// undo their change or save again.
+// written when it is already on disk; once created, the file is kept.
+//
+// OnSave is called first. The lockfile is written even when it fails, as it
+// records what is on disk, but the changed names are then kept in it as
+// Unshared, so that the next Save, in this run or a later one, passes them
+// to OnSave again. The error then wraps ErrNotShared.
 func (f *File) Save() error {
+	var shareErr error
 	if f.OnSave != nil {
-		if err := f.OnSave(f, f.Changed()); err != nil {
-			return err
+		if shareErr = f.OnSave(f, f.Changed()); shareErr == nil {
+			f.changed = nil
 		}
-		f.changed = nil
 	}
-	return f.save()
+	f.Unshared = nil
+	if shareErr != nil {
+		f.Unshared = f.Changed()
+	}
+	if err := f.save(); err != nil {
+		return errors.Join(err, shareErr)
+	}
+	if shareErr != nil {
+		return fmt.Errorf("%w (%w)", shareErr, ErrNotShared)
+	}
+	return nil
 }
 
 func (f *File) save() error {

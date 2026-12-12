@@ -86,6 +86,12 @@ func (sh *Shared) base() string {
 func (sh *Shared) sync(f *skillslock.File, defaults []string) {
 	in := sh.in
 	in.Lock.Foreign = nil
+	// Changes an earlier run could not share are newer than the shared
+	// entries: the next save writes them.
+	unshared := map[string]bool{}
+	for _, name := range in.Lock.Changed() {
+		unshared[name] = true
+	}
 	var found map[string]Found
 	for _, name := range f.Names() {
 		se, ok := f.Skills[name]
@@ -99,7 +105,7 @@ func (sh *Shared) sync(f *skillslock.File, defaults []string) {
 			continue
 		}
 		prev, managed := in.Lock.Get(name)
-		if managed && prev.SkillsLock == e.SkillsLock {
+		if unshared[name] || managed && prev.SkillsLock == e.SkillsLock {
 			continue
 		}
 		if found == nil {
@@ -121,7 +127,7 @@ func (sh *Shared) sync(f *skillslock.File, defaults []string) {
 	}
 	for _, e := range slices.Clone(in.Lock.Skills) {
 		switch {
-		case f.Has(e.Name):
+		case f.Has(e.Name), unshared[e.Name]:
 		case e.SkillsLock != "":
 			// Synced before and gone now: the skills CLI removed it.
 			in.Lock.Forget(e.Name)
@@ -441,29 +447,18 @@ func RestoreTracking(e lock.Entry, s skill.Skill) lock.Tracking {
 }
 
 // MatchesRecorded reports whether the skill folder dir has the content the
-// shared lockfile records for name, hashed as recorded: the whole folder, or
-// only its SKILL.md for the "skill-file" scope. Older lockfile versions are
-// upgraded first, as when attaching. recorded is false when there is no
-// content hash to compare with, e.g. in a global lockfile.
+// shared lockfile records for name, as skillslock.File.Matches checks it.
+// The file is read as it is on disk, not upgraded: upgrading verifies a
+// version 1 hash against the canonical copy, which a restore lacks.
 func (sh *Shared) MatchesRecorded(name, dir string) (matches, recorded bool) {
-	if sh == nil || sh.Kind != skillslock.Project {
+	if sh == nil {
 		return false, false
 	}
 	f, err := skillslock.Load(sh.Path, sh.Kind)
 	if err != nil {
 		return false, false
 	}
-	f.Upgrade(sh.in.Target.ProjectRoot)
-	se, ok := f.Skills[name]
-	if !ok || se.ComputedHash == "" {
-		return false, false
-	}
-	hash := skillslock.Hash
-	if se.ComputedHashScope == skillslock.ScopeSkillFile {
-		hash = skillslock.HashSkillFile
-	}
-	got, err := hash(dir)
-	return err == nil && got == se.ComputedHash, true
+	return f.Matches(name, dir)
 }
 
 // EnsureCanonical gives a project skill a copy in .agents/skills, the copy
