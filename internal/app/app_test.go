@@ -55,6 +55,7 @@ var _ = Describe("ProjectRoot", func() {
 	It("expands only the current user's home", func() {
 		home := GinkgoT().TempDir()
 		GinkgoT().Setenv("HOME", home)
+		GinkgoT().Setenv("XDG_STATE_HOME", "") // the skills CLI keeps its global lockfile below HOME then
 		GinkgoT().Setenv("USERPROFILE", home)
 		Expect(os.Mkdir(filepath.Join(home, "proj"), 0o755)).To(Succeed())
 		Expect(app.ProjectRoot("~/proj")).To(Equal(filepath.Join(home, "proj")))
@@ -117,6 +118,7 @@ var _ = Describe("Resolver", func() {
 		GinkgoT().Setenv(config.EnvConfigDir, filepath.Join(base, "config"))
 		GinkgoT().Setenv(config.EnvCacheDir, filepath.Join(base, "cache"))
 		GinkgoT().Setenv("HOME", filepath.Join(base, "home"))
+		GinkgoT().Setenv("XDG_STATE_HOME", "") // the skills CLI keeps its global lockfile below HOME then
 		GinkgoT().Setenv("USERPROFILE", filepath.Join(base, "home"))
 		origin = filepath.Join(base, "origin")
 		_, err := testutil.InitRepo(origin, map[string]string{
@@ -181,6 +183,7 @@ var _ = Describe("Resolver.ResolveAll", func() {
 		GinkgoT().Setenv(config.EnvConfigDir, filepath.Join(base, "config"))
 		GinkgoT().Setenv(config.EnvCacheDir, filepath.Join(base, "cache"))
 		GinkgoT().Setenv("HOME", filepath.Join(base, "home"))
+		GinkgoT().Setenv("XDG_STATE_HOME", "") // the skills CLI keeps its global lockfile below HOME then
 		GinkgoT().Setenv("USERPROFILE", filepath.Join(base, "home"))
 		origin := filepath.Join(base, "origin")
 		files := map[string]string{}

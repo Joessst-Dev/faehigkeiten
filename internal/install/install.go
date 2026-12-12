@@ -162,6 +162,18 @@ type Installer struct {
 	Lock     *lock.File
 	Registry *agent.Registry
 	Now      func() time.Time
+	// Shared is the skills CLI lockfile kept in step, if any (see
+	// AttachShared).
+	Shared *Shared
+}
+
+// foreignErr returns an error when name belongs to a skill of the shared
+// lockfile that faehigkeiten cannot manage.
+func (in *Installer) foreignErr(name string) error {
+	if x, ok := in.Lock.GetForeign(name); ok {
+		return fmt.Errorf("%w: %s is managed by the skills CLI (%s)", ErrConflict, name, x.Reason)
+	}
+	return nil
 }
 
 // Install copies the skill to every agent directory and records it in the
@@ -185,6 +197,13 @@ func (in *Installer) Install(req Request) (lock.Entry, error) {
 			return lock.Entry{}, err
 		}
 		name = req.Name
+	}
+	if err := in.foreignErr(name); err != nil {
+		return lock.Entry{}, err
+	}
+	if in.Shared != nil {
+		// The skills CLI hashes and links the copy in .agents/skills.
+		req.Agents = in.Shared.withCanonical(req.Agents)
 	}
 	dirs, err := in.Target.Dirs(req.Agents)
 	if err != nil {
@@ -250,6 +269,7 @@ func (in *Installer) Install(req Request) (lock.Entry, error) {
 			return lock.Entry{}, err
 		}
 	}
+	in.Shared.recordTree(name, req.Checkout, req.Skill.Path)
 	in.Lock.Upsert(entry)
 	return entry, nil
 }
@@ -609,8 +629,13 @@ func (in *Installer) Unmanaged() []Found {
 		}
 		for _, de := range entries {
 			dir := filepath.Join(root, de.Name())
-			// Names a lockfile cannot hold (e.g. hidden ones) cannot be managed.
+			// Names a lockfile cannot hold (e.g. hidden ones) cannot be managed,
+			// and skills of the shared lockfile that faehigkeiten cannot manage
+			// are listed as such.
 			if managed[dir] || lock.ValidateName(de.Name()) != nil {
+				continue
+			}
+			if _, foreign := in.Lock.GetForeign(de.Name()); foreign {
 				continue
 			}
 			// Stat follows symlinks, which other installers commonly use.
@@ -724,6 +749,9 @@ func (in *Installer) Adopt(req AdoptRequest) (lock.Entry, error) {
 	if _, ok := in.Lock.Get(f.Name); ok {
 		return lock.Entry{}, fmt.Errorf("%w: %s is already managed", ErrConflict, f.Name)
 	}
+	if err := in.foreignErr(f.Name); err != nil {
+		return lock.Entry{}, err
+	}
 	entry := lock.Entry{Name: f.Name, Agents: f.Agents, Tracking: lock.TrackNone, InstalledAt: in.now()}
 	// Local-only skills have no path; their directory is their root.
 	SetLicense(&entry, f.License())
@@ -750,6 +778,7 @@ func (in *Installer) Adopt(req AdoptRequest) (lock.Entry, error) {
 	if local == upstream {
 		// Only claim a commit when the local copy matches it exactly.
 		entry.Commit = req.Checkout.Commit
+		in.Shared.recordTree(f.Name, req.Checkout, req.Upstream.Path)
 	}
 	entry.Tracking = req.Tracking
 	if entry.Tracking == "" {
@@ -772,6 +801,27 @@ func (in *Installer) Adopt(req AdoptRequest) (lock.Entry, error) {
 	if entry.Tracking != lock.TrackNone {
 		entry.Hash = local
 	}
+	if err := in.copyCanonical(&entry, f.Dirs[0]); err != nil {
+		return lock.Entry{}, err
+	}
 	in.Lock.Upsert(entry)
 	return entry, nil
+}
+
+// copyCanonical copies an adopted project skill from dir into .agents/skills
+// when a skills CLI lockfile is kept in step and it has no copy there yet,
+// since that is the copy the skills CLI hashes and links to.
+func (in *Installer) copyCanonical(e *lock.Entry, dir string) error {
+	d := in.Shared.canonicalDir()
+	if d == "" {
+		return nil
+	}
+	if dirs, err := in.entryDirs(*e); err != nil || slices.Contains(dirs, d) {
+		return err
+	}
+	if err := replaceDirs(dir, []string{filepath.Join(d, e.Name)}); err != nil {
+		return err
+	}
+	e.Agents = append(e.Agents, CanonicalAgent)
+	return nil
 }

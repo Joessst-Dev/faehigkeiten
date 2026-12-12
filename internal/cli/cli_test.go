@@ -15,6 +15,7 @@ import (
 	"github.com/Joessst-Dev/faehigkeiten/internal/config"
 	"github.com/Joessst-Dev/faehigkeiten/internal/lock"
 	"github.com/Joessst-Dev/faehigkeiten/internal/registry"
+	"github.com/Joessst-Dev/faehigkeiten/internal/skillslock"
 	"github.com/Joessst-Dev/faehigkeiten/internal/testutil"
 )
 
@@ -37,6 +38,7 @@ var _ = Describe("CLI", func() {
 		GinkgoT().Setenv(config.EnvConfigDir, cfgDir)
 		GinkgoT().Setenv(config.EnvCacheDir, filepath.Join(base, "cache"))
 		GinkgoT().Setenv("HOME", home)
+		GinkgoT().Setenv("XDG_STATE_HOME", "") // the skills CLI keeps its global lockfile below HOME then
 		GinkgoT().Setenv("USERPROFILE", home)
 		project = filepath.Join(base, "project")
 		Expect(os.MkdirAll(project, 0o755)).To(Succeed())
@@ -838,6 +840,121 @@ var _ = Describe("CLI", func() {
 		_, out, _ := run("agents")
 		Expect(out).To(ContainSubstring("claude-code"))
 		Expect(out).To(ContainSubstring(".github/skills"))
+	})
+
+	Describe("the skills CLI lockfile", func() {
+		var shared string
+
+		BeforeEach(func() {
+			shared = filepath.Join(project, skillslock.ProjectFileName)
+		})
+
+		// writeShared records alpha at the head of origin, as "npx skills add"
+		// does, with the given content hash.
+		writeShared := func(hash string) {
+			head, err := repo.Head()
+			Expect(err).NotTo(HaveOccurred())
+			Expect(os.WriteFile(shared, []byte(`{"version":2,"skills":{"alpha":{
+				"source":"`+testutil.FileURL(origin)+`","sourceUrl":"`+testutil.FileURL(origin)+`","sourceType":"git",
+				"commit":"`+head.Hash().String()+`","skillPath":"skills/alpha/SKILL.md","computedHash":"`+hash+`"}}}`), 0o644)).To(Succeed())
+		}
+
+		alphaHash := func() string {
+			dir := GinkgoT().TempDir()
+			Expect(testutil.WriteFiles(dir, map[string]string{"SKILL.md": testutil.SkillMD("alpha", "Versioned", "1.0.0")})).To(Succeed())
+			h, err := skillslock.Hash(dir)
+			Expect(err).NotTo(HaveOccurred())
+			return h
+		}
+
+		It("restores the skills it records and removes them from it", func() {
+			writeShared(alphaHash())
+			code, out, errOut := run("list", "-p", project)
+			Expect(code).To(Equal(0), errOut)
+			Expect(out).To(MatchRegexp(`alpha\s+missing`))
+			Expect(out).To(ContainSubstring(`run "faehigkeiten install --project`))
+
+			code, out, errOut = run("install", "-p", project, "--frozen")
+			Expect(code).To(Equal(0), errOut)
+			Expect(out).To(ContainSubstring("restored alpha (version 1.0.0) for claude-code, agents"))
+			Expect(filepath.Join(project, ".claude", "skills", "alpha", "SKILL.md")).To(BeAnExistingFile())
+			Expect(filepath.Join(project, ".agents", "skills", "alpha", "SKILL.md")).To(BeAnExistingFile())
+			f, err := skillslock.Load(shared, skillslock.Project)
+			Expect(err).NotTo(HaveOccurred())
+			Expect(f.Skills["alpha"].ComputedHash).To(Equal(alphaHash()), "unchanged by the restore")
+
+			code, out, _ = run("install", "-p", project)
+			Expect(code).To(Equal(0))
+			Expect(out).To(ContainSubstring("every skill in the lockfile is installed"))
+
+			code, _, errOut = run("remove", "alpha", "-p", project)
+			Expect(code).To(Equal(0), errOut)
+			f, err = skillslock.Load(shared, skillslock.Project)
+			Expect(err).NotTo(HaveOccurred())
+			Expect(f.Skills).To(BeEmpty())
+		})
+
+		It("refuses to restore skills that differ with --frozen", func() {
+			writeShared("0000")
+			code, _, errOut := run("install", "-p", project, "--frozen")
+			Expect(code).To(Equal(1))
+			Expect(errOut).To(ContainSubstring("alpha differs from the content recorded in skills-lock.json"))
+			Expect(filepath.Join(project, ".claude", "skills", "alpha")).NotTo(BeADirectory())
+		})
+
+		It("rejects install options that need a source", func() {
+			code, _, errOut := run("install", "-p", project, "--all")
+			Expect(code).To(Equal(1))
+			Expect(errOut).To(ContainSubstring("without a source"))
+			code, _, errOut = run("install", origin, "alpha", "-p", project, "--frozen")
+			Expect(code).To(Equal(1))
+			Expect(errOut).To(ContainSubstring("--frozen is only used without a source"))
+		})
+
+		It("is created with init --skills-lock and gets the installed skills", func() {
+			code, _, errOut := run("install", origin, "beta", "-p", project, "-a", "claude-code")
+			Expect(code).To(Equal(0), errOut)
+			code, out, errOut := run("init", "--skills-lock", "-p", project)
+			Expect(code).To(Equal(0), errOut)
+			Expect(out).To(ContainSubstring("created " + shared))
+			Expect(filepath.Join(project, ".agents", "skills", "beta", "SKILL.md")).To(BeAnExistingFile())
+			f, err := skillslock.Load(shared, skillslock.Project)
+			Expect(err).NotTo(HaveOccurred())
+			Expect(f.Skills["beta"].SkillPath).To(Equal("skills/beta/SKILL.md"))
+			Expect(f.Skills["beta"].SourceType).To(Equal(skillslock.TypeLocal))
+
+			code, out, _ = run("init", "--skills-lock", "-p", project)
+			Expect(code).To(Equal(0))
+			Expect(out).To(ContainSubstring("already exists"))
+			Expect(out).NotTo(ContainSubstring("recorded"))
+		})
+
+		It("shares skills installed before the skills CLI joined with init --skills-lock", func() {
+			code, _, errOut := run("install", origin, "beta", "-p", project, "-a", "claude-code")
+			Expect(code).To(Equal(0), errOut)
+			Expect(skillslock.Create(shared, skillslock.Project)).To(Succeed())
+			code, out, errOut := run("init", "--skills-lock", "-p", project)
+			Expect(code).To(Equal(0), errOut)
+			Expect(out).To(ContainSubstring("already exists"))
+			Expect(out).To(ContainSubstring("recorded 1 skill(s) in skills-lock.json"))
+			f, err := skillslock.Load(shared, skillslock.Project)
+			Expect(err).NotTo(HaveOccurred())
+			Expect(f.Skills).To(HaveKey("beta"))
+		})
+
+		It("lists skills it cannot manage", func() {
+			Expect(os.WriteFile(shared, []byte(`{"version":2,"skills":{"docs":{"source":"https://example.com","sourceType":"well-known","computedHash":"x"}}}`), 0o644)).To(Succeed())
+			code, out, errOut := run("list", "-p", project)
+			Expect(code).To(Equal(0), errOut)
+			Expect(out).To(MatchRegexp(`docs\s+skills CLI only`))
+		})
+
+		It("refuses lockfiles of a newer skills CLI", func() {
+			Expect(os.WriteFile(shared, []byte(`{"version":9,"skills":{}}`), 0o644)).To(Succeed())
+			code, _, errOut := run("list", "-p", project)
+			Expect(code).To(Equal(1))
+			Expect(errOut).To(ContainSubstring("please upgrade faehigkeiten"))
+		})
 	})
 
 	It("rejects unknown agents", func() {

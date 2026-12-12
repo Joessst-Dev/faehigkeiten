@@ -87,7 +87,15 @@ func (a *App) Installer(t install.Target) (*install.Installer, error) {
 	if err != nil {
 		return nil, err
 	}
-	return &install.Installer{Target: t, Lock: lf, Registry: a.Agents}, nil
+	in := &install.Installer{Target: t, Lock: lf, Registry: a.Agents}
+	sh, err := in.AttachShared(install.SharedPath(t), a.DefaultAgents(t))
+	if err != nil {
+		return nil, err
+	}
+	if sh != nil {
+		sh.TreeHash = a.Sources.TreeHash
+	}
+	return in, nil
 }
 
 // DefaultAgents returns the agents to preselect: the configured defaults,

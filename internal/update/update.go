@@ -5,6 +5,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"slices"
 	"strings"
 
 	"github.com/Masterminds/semver/v3"
@@ -183,6 +184,14 @@ func Apply(in *install.Installer, st Status) (lock.Entry, error) {
 	})
 	if err != nil {
 		return lock.Entry{}, err
+	}
+	// Keep the unknown agents, and those Install added (see
+	// install.CanonicalAgent).
+	st.Entry.Agents = slices.Clone(st.Entry.Agents)
+	for _, id := range e.Agents {
+		if !slices.Contains(st.Entry.Agents, id) {
+			st.Entry.Agents = append(st.Entry.Agents, id)
+		}
 	}
 	e.Agents = st.Entry.Agents
 	in.Lock.Upsert(e)

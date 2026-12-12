@@ -15,12 +15,14 @@ import (
 
 	"github.com/spf13/cobra"
 
+	"github.com/Joessst-Dev/faehigkeiten/internal/agent"
 	"github.com/Joessst-Dev/faehigkeiten/internal/app"
 	"github.com/Joessst-Dev/faehigkeiten/internal/config"
 	"github.com/Joessst-Dev/faehigkeiten/internal/install"
 	"github.com/Joessst-Dev/faehigkeiten/internal/lock"
 	"github.com/Joessst-Dev/faehigkeiten/internal/registry"
 	"github.com/Joessst-Dev/faehigkeiten/internal/skill"
+	"github.com/Joessst-Dev/faehigkeiten/internal/skillslock"
 	"github.com/Joessst-Dev/faehigkeiten/internal/source"
 	"github.com/Joessst-Dev/faehigkeiten/internal/update"
 )
@@ -36,12 +38,19 @@ func newInstallCommand() *cobra.Command {
 		listOnly bool
 		favsOnly bool
 		versions bool
+		frozen   bool
 	)
 	cmd := &cobra.Command{
-		Use:   "install <source> [skill[@version]...]",
-		Short: "Install skills from a repository",
+		Use:   "install [<source> [skill[@version]...]]",
+		Short: "Install skills from a repository, or restore missing ones",
 		Long: `Install skills from a source: "owner/repo" (GitHub), a git URL or a local directory.
 Select skills by name or path, or use --all.
+
+Without a source, install restores the skills of the lockfiles that have no
+copy on disk, e.g. after cloning a project whose skill directories are not
+committed: each one is fetched at its recorded commit for its agents. With
+--frozen, a skill whose content differs from the recorded hash is not
+restored.
 
 Append @version to a skill to install an older version from the history of
 its SKILL.md (see --versions). Such installs are pinned: check still reports
@@ -57,9 +66,18 @@ Tracking modes:
   faehigkeiten install anthropics/skills --list --favourites
   faehigkeiten install anthropics/skills pdf --versions
   faehigkeiten install anthropics/skills pdf@1.2.0
-  faehigkeiten install ./my-skills my-skill --global --agent claude-code,codex --track hash`,
-		Args: cobra.MinimumNArgs(1),
+  faehigkeiten install ./my-skills my-skill --global --agent claude-code,codex --track hash
+  faehigkeiten install --frozen`,
 		RunE: func(cmd *cobra.Command, args []string) error {
+			if len(args) == 0 {
+				if listOnly || versions || all || favsOnly || force || ref != "" || track != "" || len(agents) > 0 {
+					return errors.New("without a source, install restores missing skills and only takes --frozen, --global and --project")
+				}
+				return restoreMissing(cmd, scope, frozen)
+			}
+			if frozen {
+				return errors.New("--frozen is only used without a source, to restore missing skills")
+			}
 			if favsOnly && !listOnly {
 				return errors.New("--favourites needs --list")
 			}
@@ -162,9 +180,60 @@ Tracking modes:
 	cmd.Flags().BoolVarP(&listOnly, "list", "l", false, "list skills in the source without installing")
 	cmd.Flags().BoolVar(&favsOnly, "favourites", false, "with --list, only show favourite skills")
 	cmd.Flags().BoolVar(&versions, "versions", false, "list the versions of a skill without installing")
+	cmd.Flags().BoolVar(&frozen, "frozen", false, "without a source, fail instead of restoring skills that differ from the lockfile")
 	cmd.MarkFlagsMutuallyExclusive("all", "versions")
 	cmd.MarkFlagsMutuallyExclusive("list", "versions")
 	return cmd
+}
+
+// restoreMissing installs the skills of the target's lockfiles that have no
+// copy on disk.
+func restoreMissing(cmd *cobra.Command, scope scopeFlags, frozen bool) error {
+	a, in, err := scope.open()
+	if err != nil {
+		return err
+	}
+	out, errOut := cmd.OutOrStdout(), cmd.ErrOrStderr()
+	printNotes(errOut, in)
+	missing := app.Missing(in)
+	if len(missing) == 0 {
+		fmt.Fprintln(out, "every skill in the lockfile is installed")
+		return nil
+	}
+	failed := 0
+	for _, e := range missing {
+		got, err := a.Restore(cmd.Context(), in, e, frozen)
+		if err != nil {
+			failed++
+			fmt.Fprintf(errOut, "skipping %v\n", err)
+			continue
+		}
+		fmt.Fprintf(out, "restored %s (%s) for %s\n", got.Name, install.Describe(got), strings.Join(got.Agents, ", "))
+	}
+	if err := in.Lock.Save(); err != nil {
+		return err
+	}
+	if failed > 0 {
+		return fmt.Errorf("%d of %d skill(s) could not be restored", failed, len(missing))
+	}
+	return nil
+}
+
+// printNotes prints what syncing with the skills CLI's lockfile changed.
+func printNotes(w io.Writer, in *install.Installer) {
+	if in.Shared == nil {
+		return
+	}
+	for _, n := range in.Shared.Notes {
+		fmt.Fprintln(w, "note:", n)
+	}
+}
+
+// missingHint tells the user how to restore skills that are not on disk.
+func missingHint(w io.Writer, in *install.Installer, scope scopeFlags) {
+	if n := len(app.Missing(in)); n > 0 {
+		fmt.Fprintf(w, "%d skill(s) not on disk; run \"faehigkeiten install%s\" to restore them\n", n, scope.args())
+	}
 }
 
 // parseSelectors splits skill[@version] arguments into names and version
@@ -300,18 +369,38 @@ func newListCommand() *cobra.Command {
 					return nil
 				}
 			}
-			if len(entries) == 0 && len(found) == 0 {
+			foreign := in.Lock.Foreign
+			if favsOnly {
+				foreign = nil
+			}
+			printNotes(cmd.ErrOrStderr(), in)
+			if len(entries) == 0 && len(found) == 0 && len(foreign) == 0 {
 				fmt.Fprintln(out, "no skills installed")
 				return nil
 			}
 			tw := newTable(out, "NAME\tTRACKING\tLICENSE\tAGENTS\tSOURCE")
+			missing := 0
 			for _, e := range entries {
-				fmt.Fprintf(tw, "%s\t%s\t%s\t%s\t%s\n", e.Name, install.Describe(e), licenseColumn(install.License(e).Label()), strings.Join(e.Agents, ","), source.DisplayName(e.Source))
+				tracking := install.Describe(e)
+				if in.Missing(e) {
+					tracking = "missing"
+					missing++
+				}
+				fmt.Fprintf(tw, "%s\t%s\t%s\t%s\t%s\n", e.Name, tracking, licenseColumn(install.License(e).Label()), strings.Join(e.Agents, ","), source.DisplayName(e.Source))
+			}
+			for _, x := range foreign {
+				fmt.Fprintf(tw, "%s\t%s\t%s\t%s\t%s\n", x.Name, "skills CLI only", "-", "-", dash(x.Source))
 			}
 			for _, f := range found {
 				fmt.Fprintf(tw, "%s\t%s\t%s\t%s\t%s\n", f.Name, "not managed", licenseColumn(f.License().Label()), strings.Join(f.Agents, ","), "-")
 			}
-			return tw.Flush()
+			if err := tw.Flush(); err != nil {
+				return err
+			}
+			if missing > 0 {
+				missingHint(out, in, scope)
+			}
+			return nil
 		},
 	}
 	scope.register(cmd)
@@ -400,6 +489,8 @@ Exits with status 1 if any skill could not be checked.`,
 			if err != nil {
 				return err
 			}
+			printNotes(cmd.ErrOrStderr(), in)
+			missingHint(cmd.ErrOrStderr(), in, scope)
 			sts := update.Check(cmd.Context(), a.Sources, in)
 			available, failed := printStatuses(cmd.OutOrStdout(), sts)
 			switch {
@@ -484,6 +575,8 @@ Exits with status 1 if any skill could not be checked or updated.`,
 			if err != nil {
 				return err
 			}
+			printNotes(cmd.ErrOrStderr(), in)
+			missingHint(cmd.ErrOrStderr(), in, scope)
 			if unpin && len(args) == 0 {
 				return errors.New("--unpin needs the names of the skills to unpin")
 			}
@@ -609,22 +702,38 @@ func newRemoveCommand() *cobra.Command {
 }
 
 func newInitCommand() *cobra.Command {
-	var scope scopeFlags
+	var (
+		scope      scopeFlags
+		skillsLock bool
+	)
 	cmd := &cobra.Command{
 		Use:   "init",
 		Short: "Create an empty lockfile",
 		Long: `Create an empty lockfile in the project (or the global scope with --global),
 so it can be committed before any skill is installed. Once created, the
-lockfile is kept even when its last skill is removed.`,
+lockfile is kept even when its last skill is removed.
+
+With --skills-lock, also create the lockfile of the skills CLI ("npx skills"):
+skills-lock.json in the project, or its global .skill-lock.json. faehigkeiten
+keeps that lockfile in step with its own from then on, so a team can use
+either tool. The skills faehigkeiten already manages are recorded in it, also
+when the file exists already.`,
 		Args: cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error {
-			_, in, err := scope.open()
+			a, in, err := scope.open()
 			if err != nil {
 				return err
 			}
 			out := cmd.OutOrStdout()
+			if skillsLock {
+				if err := initSkillsLock(out, a, in); err != nil {
+					return err
+				}
+			}
 			if err := in.Lock.Init(); errors.Is(err, fs.ErrExist) {
-				fmt.Fprintf(out, "%s already exists\n", in.Lock.Path())
+				if !skillsLock {
+					fmt.Fprintf(out, "%s already exists\n", in.Lock.Path())
+				}
 				return nil
 			} else if err != nil {
 				return err
@@ -637,7 +746,43 @@ lockfile is kept even when its last skill is removed.`,
 		},
 	}
 	scope.register(cmd)
+	cmd.Flags().BoolVar(&skillsLock, "skills-lock", false, "also create the lockfile of the skills CLI (npx skills) and keep it in step")
 	return cmd
+}
+
+// initSkillsLock creates the skills CLI's lockfile of in's target, attaches
+// it and writes the installed skills to it.
+func initSkillsLock(out io.Writer, a *app.App, in *install.Installer) error {
+	p := install.SharedPath(in.Target)
+	kind := skillslock.Project
+	if in.Target.Scope == agent.ScopeGlobal {
+		kind = skillslock.Global
+	}
+	switch err := skillslock.Create(p, kind); {
+	case errors.Is(err, fs.ErrExist):
+		fmt.Fprintf(out, "%s already exists\n", p)
+	case err != nil:
+		return err
+	default:
+		fmt.Fprintln(out, "created", p)
+	}
+	if in.Shared == nil {
+		sh, err := in.AttachShared(p, a.DefaultAgents(in.Target))
+		if err != nil {
+			return err
+		}
+		sh.TreeHash = a.Sources.TreeHash
+	}
+	// Attaching marked the skills it does not record yet for sharing.
+	n := len(in.Lock.Changed())
+	if n == 0 {
+		return nil
+	}
+	if err := in.Lock.Save(); err != nil {
+		return err
+	}
+	fmt.Fprintf(out, "recorded %d skill(s) in %s\n", n, filepath.Base(p))
+	return nil
 }
 
 func newTrackCommand() *cobra.Command {
