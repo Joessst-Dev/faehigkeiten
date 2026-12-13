@@ -46,6 +46,7 @@ fgk bundle import go-starter.yaml --name team-go           # …and import it el
 fgk bundle import my-org/go-bundle                         # link a bundle repository
 fgk bundle install my-org/go-bundle -p ~/code/new-service  # …or install one without importing it
 fgk bundle import my-org/bundles#web                       # one of the bundles of a repository
+fgk bundle repo init team-bundle                           # write a bundle repository of your own
 fgk list --bundle go-starter                               # installed skills that came from a bundle
 fgk repo add my-org/skills --ref main
 fgk agents                                                 # supported agents and their directories
@@ -302,6 +303,27 @@ Wherever a bundle is expected, `show`, `install` and `import` also take a
 | `bundle install <bundle> [flags]` | install every skill of a bundle; takes `-a`, `-t`, `-f`, `--ref` and the [scope flags](#scope-flags), like `install` |
 | `bundle export <bundle> [-o <file>]` | write a bundle as YAML to standard output or a file; a linked bundle is written with its repository |
 | `bundle import <file\|repository\|-> [--name <name>] [--ref <ref>] [-f]` | add an exported bundle, or link a bundle repository; `--force` replaces a bundle of the same name |
+
+### bundle repo
+
+Write a [bundle repository](../guide/bundle-repositories#creating-a-bundle-repository): change the
+bundle file of the current directory, or of `-C, --dir <dir>`. Commands that change one bundle take
+`-b, --bundle <bundle>` when the file lists several.
+
+| Command | Meaning |
+|---------|---------|
+| `bundle repo init [<dir>] [--name <name>] [-d <description>]` | create `.bundle.yaml` with an empty bundle (named after the directory) and a `skills/` directory |
+| `bundle repo skill <name> [-d <description>] [--path <dir>] [--no-add]` | write `skills/<name>/SKILL.md` and add the skill to the bundle |
+| `bundle repo add <source> <skill[@version]>... [--ref <ref>]` | add skills of a source; `@version` installs that version pinned, `@latest` removes the version |
+| `bundle repo add --local [skill[@version]...]` | add skills of the repository itself; without names, all that the bundle does not list |
+| `bundle repo remove <skill>... [--from <source>]` | remove skills by name or path (alias: `rm`) |
+| `bundle repo create <bundle> [-d <description>]` | add a bundle; a single-bundle file becomes a list of bundles |
+| `bundle repo delete <bundle>` | remove a bundle (not the only one) |
+| `bundle repo rename <bundle> <new-name>` | rename a bundle |
+| `bundle repo describe <bundle> <description>` | set the description (`""` clears it) |
+| `bundle repo publish <bundle> [--as <name>] [-f] [--link]` | write a saved bundle into the bundle file (creating it if needed); `--force` replaces a bundle of the same name, `--link` links the saved bundle to the repository's `origin` |
+| `bundle repo show` | list the bundles and skills of the bundle file, without fetching (alias: `ls`) |
+| `bundle repo check [--offline]` | check the bundle file as others will read it; exits with status 1 on errors |
 
 ## agents
 

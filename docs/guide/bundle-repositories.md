@@ -28,6 +28,76 @@ skills:
     version: 1.2.0                     # optional: install pinned at this version
 ```
 
+## Creating a bundle repository
+
+`fgk bundle repo` writes the bundle file for you. Its commands work on the bundle file of the current
+directory, or of the one given with `-C <dir>`. They keep the comments and layout of the file, and never
+write a file that others could not read.
+
+```sh
+fgk bundle repo init team-bundle -d "Skills for our Go services"  # .bundle.yaml and skills/
+cd team-bundle
+fgk bundle repo skill our-conventions -d "How we write Go; use when writing Go"
+fgk bundle repo add samber/cc-skills-golang golang-cli golang-testing@1.2.0
+fgk bundle repo show                                              # what the bundle file lists
+fgk bundle repo check                                             # check it as others will read it
+git init && git add -A && git commit -m "Add the team bundle"     # …then push it
+```
+
+- `init [<dir>]` creates `.bundle.yaml` with one empty bundle, named after the directory unless
+  `--name` is given, and a `skills/` directory.
+- `skill <name>` writes `skills/<name>/SKILL.md` (or `--path <dir>`) with its name, description and
+  version `0.1.0`, and adds it to the bundle (not with `--no-add`). Write the instructions for the agent
+  into it.
+- `add <source> <skill[@version]>...` adds skills of another repository, like [`fgk bundle
+  add`](./bundles): `@version` installs that version pinned, `--ref` picks a branch or tag.
+  `add --local [skill...]` adds skills of the repository itself; without names, all that the bundle does
+  not list yet.
+- `remove <skill>...` (alias `rm`) takes skills out of a bundle again.
+
+In a git repository, which others clone, skills can only come from `owner/repo` and git URLs (see
+[Sources in a bundle file](#sources-in-a-bundle-file)), besides the skills of the repository itself:
+adding skills from a directory on your machine is refused. GitHub repositories are written as
+`owner/repo`; in a plain directory, other directories are written relative to it.
+
+### Several bundles
+
+`fgk bundle repo create <bundle>` adds another bundle. A file with the skills of a single bundle becomes
+a [list of bundles](#several-bundles-in-one-repository) first; bundles linked to the repository without
+naming one then have to name one (`<repository>#<bundle>`). With several bundles, the commands that
+change one take `-b <bundle>`:
+
+```sh
+fgk bundle repo create web -d "Frontend"
+fgk bundle repo add -b web --local our-conventions
+fgk bundle repo rename web frontend      # links to <repository>#web no longer find it
+fgk bundle repo describe frontend ""     # clear the description
+fgk bundle repo delete frontend
+```
+
+### Publishing a saved bundle
+
+`fgk bundle repo publish <bundle>` writes one of your saved [bundles](./bundles) into the bundle file,
+as a new bundle (`--as` names it differently, `--force` replaces the skills of one with the same name).
+A directory without a bundle file gets one, so this turns a bundle into a bundle repository in one step:
+
+```sh
+fgk bundle repo publish go-starter -C ~/code/team-bundle
+fgk bundle repo publish go-starter --link   # …and link the saved bundle to the repository
+```
+
+With `--link`, the saved bundle is linked to the repository through its `origin` remote afterwards, so
+it follows the bundle file from then on; push the bundle file before installing it.
+
+### Checking a bundle repository
+
+`fgk bundle repo check` reads the bundle file as others will, fetches every source and reports skills
+that are not found and pinned versions that are not in their history. It also warns about skills of the
+repository that no bundle lists and, in a git repository, about changes that are not committed, which
+others do not get. `--offline` checks only the bundle file and the repository's own skills. It exits with
+status 1 if there are errors, so it can run in CI: [install faehigkeiten](./installation) there and run
+`faehigkeiten bundle repo check` in the repository.
+
 ## Several bundles in one repository
 
 A bundle file can also define **several bundles**, which share the skills of the repository, in a list
