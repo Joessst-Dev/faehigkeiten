@@ -118,6 +118,7 @@ func OpenBundleDir(dir string) (*BundleDir, error) {
 	if d.File, err = config.OpenBundleFile(d.Dir); err != nil {
 		return nil, err
 	}
+	d.File.SameSource = d.sameSource
 	return d, nil
 }
 
@@ -137,6 +138,7 @@ func CreateBundleDir(dir string, b config.Bundle) (*BundleDir, error) {
 	if d.File, err = config.NewBundleFile(d.Dir, b); err != nil {
 		return nil, err
 	}
+	d.File.SameSource = d.sameSource
 	if err := d.File.Save(); err != nil {
 		return nil, err
 	}
@@ -149,6 +151,27 @@ func (d *BundleDir) rules() sourceRules {
 		return rulesRemote
 	}
 	return rulesDir
+}
+
+// sameSource reports whether the sources a and b, as the bundle file of d
+// writes them, name the same repository: owner/repo and its GitHub URL, a
+// relative and an absolute path, with or without .git.
+func (d *BundleDir) sameSource(a, b string) bool {
+	return sourceKey(d.resolve(a)) == sourceKey(d.resolve(b))
+}
+
+// resolve normalizes the source url of d's bundle file as readers do, or
+// returns it as it is if they would reject it.
+func (d *BundleDir) resolve(url string) string {
+	if u, err := bundleSkillSource(d.checkout(), url, d.rules()); err == nil {
+		return u
+	}
+	return url
+}
+
+// sourceKey is a normalized source as it is compared.
+func sourceKey(u string) string {
+	return strings.TrimSuffix(strings.TrimSuffix(strings.ToLower(u), "/"), ".git")
 }
 
 // checkout returns d as a checkout, to read its skills and bundle file.
@@ -165,7 +188,7 @@ func (d *BundleDir) Own(url, ref string) bool {
 	if strings.EqualFold(url, d.Dir) {
 		return true
 	}
-	return d.Origin != "" && ref == "" && strings.EqualFold(url, d.Origin)
+	return d.Origin != "" && ref == "" && sourceKey(url) == sourceKey(d.Origin)
 }
 
 // BundleSkills returns skills (with normalized sources, as the config holds
@@ -423,7 +446,8 @@ func (d *BundleDir) uncommitted(file config.BundleFile) []Problem {
 			if s.Worktree == git.Unmodified && s.Staging == git.Unmodified {
 				continue
 			}
-			if p == prefix || strings.HasPrefix(p, prefix+"/") {
+			// A skill at the root of the repository has the path ".".
+			if prefix == "." || p == prefix || strings.HasPrefix(p, prefix+"/") {
 				return true
 			}
 		}

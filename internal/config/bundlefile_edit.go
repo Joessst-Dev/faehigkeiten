@@ -44,6 +44,10 @@ var (
 type EditableBundleFile struct {
 	// Path is the file.
 	Path string
+	// SameSource reports whether two sources as the file writes them name the
+	// same repository, so that a skill written with another spelling of its
+	// source is found again. Without it, sources are compared ignoring case.
+	SameSource func(a, b string) bool
 	// repoName names the bundle of a single-bundle file without a name.
 	repoName string
 	json     bool
@@ -82,6 +86,11 @@ func OpenBundleFile(dir string) (*EditableBundleFile, error) {
 		return nil, fmt.Errorf("%s: not a mapping", found[0])
 	}
 	f.doc = &doc
+	// An empty "bundles:" reads as no list of bundles: drop it, so that the
+	// file is edited as the single bundle it is read as.
+	if _, v := mapGet(f.top(), "bundles"); v != nil && v.Kind != yaml.SequenceNode {
+		mapDelete(f.top(), "bundles")
+	}
 	return f, nil
 }
 
@@ -133,14 +142,14 @@ func (f *EditableBundleFile) Parse() (BundleFile, error) {
 // Multi reports whether the file lists several bundles under "bundles".
 func (f *EditableBundleFile) Multi() bool {
 	_, v := mapGet(f.top(), "bundles")
-	return v != nil
+	return v != nil && v.Kind == yaml.SequenceNode
 }
 
 func (f *EditableBundleFile) top() *yaml.Node { return f.doc.Content[0] }
 
 // bundleNodes returns the mapping nodes of the bundles of the file.
 func (f *EditableBundleFile) bundleNodes() []*yaml.Node {
-	if _, v := mapGet(f.top(), "bundles"); v != nil {
+	if _, v := mapGet(f.top(), "bundles"); v != nil && v.Kind == yaml.SequenceNode {
 		return v.Content
 	}
 	return []*yaml.Node{f.top()}
@@ -304,11 +313,7 @@ func (f *EditableBundleFile) SetSkills(name string, skills []BundleSkill) error 
 	if err != nil {
 		return err
 	}
-	_, seq := mapGet(n, "skills")
-	if seq == nil {
-		seq = &yaml.Node{Kind: yaml.SequenceNode, Tag: "!!seq"}
-		mapSet(n, "skills", seq)
-	}
+	seq := skillsNode(n)
 	seq.Content, seq.Style = nil, yaml.FlowStyle
 	for _, s := range skills {
 		if _, err := f.PutSkill(found, s); err != nil {
@@ -327,18 +332,14 @@ func (f *EditableBundleFile) PutSkill(name string, s BundleSkill) (BundleChange,
 		return BundleUnchanged, err
 	}
 	s.Path = cleanSkillPath(s.Path)
-	_, seq := mapGet(n, "skills")
-	if seq == nil {
-		seq = &yaml.Node{Kind: yaml.SequenceNode, Tag: "!!seq"}
-		mapSet(n, "skills", seq)
-	}
+	seq := skillsNode(n)
 	for _, item := range seq.Content {
 		var cur BundleSkill
 		if err := item.Decode(&cur); err != nil {
 			return BundleUnchanged, err
 		}
 		cur.Path = cleanSkillPath(cur.Path)
-		if !cur.Is(s.URL, s.Path) {
+		if !f.same(cur, s.URL, s.Path) {
 			continue
 		}
 		if cur == s {
@@ -363,7 +364,7 @@ func (f *EditableBundleFile) RemoveSkill(name, url, path string) (bool, error) {
 		return false, err
 	}
 	_, seq := mapGet(n, "skills")
-	if seq == nil {
+	if seq == nil || seq.Kind != yaml.SequenceNode {
 		return false, nil
 	}
 	path = cleanSkillPath(path)
@@ -376,7 +377,7 @@ func (f *EditableBundleFile) RemoveSkill(name, url, path string) (bool, error) {
 			return false
 		}
 		cur.Path = cleanSkillPath(cur.Path)
-		return cur.Is(url, path)
+		return f.same(cur, url, path)
 	})
 	if decodeErr != nil {
 		return false, decodeErr
@@ -444,6 +445,32 @@ func writeFileAtomic(p string, data []byte) error {
 		return err
 	}
 	return os.Rename(tmp.Name(), p)
+}
+
+// same reports whether cur is the skill at path in the source url.
+func (f *EditableBundleFile) same(cur BundleSkill, url, path string) bool {
+	if cur.Path != path {
+		return false
+	}
+	if (cur.URL == "") != (url == "") {
+		return false
+	}
+	if f.SameSource != nil && cur.URL != "" {
+		return f.SameSource(cur.URL, url)
+	}
+	return strings.EqualFold(cur.URL, url)
+}
+
+// skillsNode returns the sequence of skills of the bundle node n, replacing a
+// missing or empty "skills:".
+func skillsNode(n *yaml.Node) *yaml.Node {
+	_, seq := mapGet(n, "skills")
+	if seq == nil || seq.Kind != yaml.SequenceNode {
+		seq = &yaml.Node{Kind: yaml.SequenceNode, Tag: "!!seq", Style: yaml.FlowStyle}
+		mapSet(n, "skills", seq)
+		_, seq = mapGet(n, "skills")
+	}
+	return seq
 }
 
 // cleanSkillPath normalizes the path of a skill as ParseBundleFile does.

@@ -3,6 +3,7 @@ package config_test
 import (
 	"os"
 	"path/filepath"
+	"strings"
 
 	. "github.com/onsi/ginkgo/v2"
 	. "github.com/onsi/gomega"
@@ -113,6 +114,56 @@ var _ = Describe("EditableBundleFile", func() {
 		Expect(err).NotTo(HaveOccurred())
 		Expect(f.Save()).To(Succeed())
 		Expect(read(".bundle.yaml")).To(Equal("# header\nbundles:\n  - name: go\n    skills: []\n  - name: web\n    skills: []\n"))
+	})
+
+	It("edits files with an empty bundles or skills key", func() {
+		write(".bundle.yaml", "bundles:\n")
+		f := open()
+		Expect(f.Multi()).To(BeFalse())
+		Expect(f.PutSkill("", local)).To(Equal(config.BundleAdded))
+		Expect(f.RenameBundle("", "go")).To(Succeed())
+		Expect(f.Save()).To(Succeed())
+		Expect(read(".bundle.yaml")).To(Equal("name: go\nskills:\n  - name: ours\n    path: skills/ours\n"))
+
+		write(".bundle.yaml", "bundles: ~\nskills: []\n")
+		f = open()
+		_, err := f.CreateBundle(config.Bundle{Name: "web"})
+		Expect(err).NotTo(HaveOccurred())
+		Expect(f.Save()).To(Succeed())
+		Expect(open().Parse()).To(HaveField("Bundles", HaveLen(2)))
+
+		write(".bundle.yaml", "name: x\nskills:\n")
+		f = open()
+		Expect(f.PutSkill("", local)).To(Equal(config.BundleAdded))
+		Expect(f.Save()).To(Succeed())
+		Expect(read(".bundle.yaml")).To(Equal("name: x\nskills:\n  - name: ours\n    path: skills/ours\n"))
+
+		write(".bundle.yaml", "name: x\nskills:\n")
+		f = open()
+		Expect(f.SetSkills("x", []config.BundleSkill{local})).To(Succeed())
+		Expect(f.Save()).To(Succeed())
+		Expect(read(".bundle.yaml")).To(Equal("name: x\nskills:\n  - name: ours\n    path: skills/ours\n"))
+	})
+
+	It("finds a skill again under another spelling of its source", func() {
+		write(".bundle.yaml", "skills:\n  - {name: golang-cli, url: https://github.com/samber/cc-skills-golang.git, path: skills/golang-cli}\n")
+		f := open()
+		Expect(f.PutSkill("", remote)).To(Equal(config.BundleAdded), "without SameSource, sources are compared as written")
+		f = open()
+		f.SameSource = func(a, b string) bool {
+			key := func(s string) string {
+				s = strings.TrimSuffix(strings.TrimPrefix(s, "https://github.com/"), ".git")
+				return s
+			}
+			return key(a) == key(b)
+		}
+		pinned := remote
+		pinned.Version = "1.0.0"
+		Expect(f.PutSkill("", pinned)).To(Equal(config.BundleUpdated))
+		b, err := f.Bundle("")
+		Expect(err).NotTo(HaveOccurred())
+		Expect(b.Skills).To(Equal([]config.BundleSkill{pinned}))
+		Expect(f.RemoveSkill("", "https://github.com/samber/cc-skills-golang", "skills/golang-cli")).To(BeTrue())
 	})
 
 	It("renames, describes and deletes bundles", func() {

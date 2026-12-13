@@ -107,6 +107,21 @@ var _ = Describe("Bundle directories", func() {
 			Expect(problems).To(BeEmpty(), "offline, only the skills of the directory are checked")
 		})
 
+		It("updates a skill listed under another spelling of its source", func() {
+			Expect(d.File.PutSkill("", config.BundleSkill{Name: "alpha", URL: one, Path: "skills/alpha"})).To(Equal(config.BundleAdded))
+			Expect(d.File.PutSkill("", config.BundleSkill{Name: "golang-cli", URL: "https://github.com/samber/cc-skills-golang.git", Path: "skills/golang-cli"})).To(Equal(config.BundleAdded))
+			Expect(d.File.Save()).To(Succeed())
+			d, err := app.OpenBundleDir(d.Dir)
+			Expect(err).NotTo(HaveOccurred())
+			src, err := d.WriteSource(one)
+			Expect(err).NotTo(HaveOccurred())
+			Expect(d.File.PutSkill("", config.BundleSkill{Name: "alpha", URL: src, Path: "skills/alpha", Version: "1.0.0"})).To(Equal(config.BundleUpdated))
+			Expect(d.File.PutSkill("", config.BundleSkill{Name: "golang-cli", URL: "samber/cc-skills-golang", Path: "skills/golang-cli"})).To(Equal(config.BundleUpdated))
+			b, err := d.File.Bundle("")
+			Expect(err).NotTo(HaveOccurred())
+			Expect(b.Skills).To(HaveLen(2))
+		})
+
 		It("has nothing to link to", func() {
 			_, err := d.Link("team")
 			Expect(err).To(MatchError(ContainSubstring("no origin remote")))
@@ -152,6 +167,21 @@ var _ = Describe("Bundle directories", func() {
 			}))
 			_, err = d.BundleSkills([]config.BundleSkill{{Name: "alpha", URL: one, Path: "skills/alpha"}})
 			Expect(err).To(MatchError(ContainSubstring("alpha: ")))
+		})
+
+		It("warns about changes not committed to a skill at its root", func() {
+			root := filepath.Join(base, "root-skill")
+			_, err := testutil.InitRepo(root, map[string]string{
+				".bundle.yaml": "skills:\n  - {name: root, path: .}\n",
+				"SKILL.md":     testutil.SkillMD("root", "R", ""),
+			})
+			Expect(err).NotTo(HaveOccurred())
+			Expect(testutil.WriteFiles(root, map[string]string{"SKILL.md": testutil.SkillMD("root", "Changed", "")})).To(Succeed())
+			rd, err := app.OpenBundleDir(root)
+			Expect(err).NotTo(HaveOccurred())
+			_, problems, err := a.CheckBundleDir(ctx, rd, true)
+			Expect(err).NotTo(HaveOccurred())
+			Expect(problemsOf(problems)).To(Equal([]string{"warning: root: . has changes that are not committed"}))
 		})
 
 		It("links to its origin", func() {
