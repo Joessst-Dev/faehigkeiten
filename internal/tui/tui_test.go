@@ -426,7 +426,7 @@ var _ = Describe("TUI", func() {
 		ctx := context.Background()
 		in, err := a.Installer(d.m.env.target)
 		Expect(err).NotTo(HaveOccurred())
-		co, sk, err := a.FindSkill(ctx, origin, "", "alpha")
+		co, sk, err := a.FindSkill(ctx, origin, "", "alpha", false)
 		Expect(err).NotTo(HaveOccurred())
 		req, err := a.Prepare(ctx, in, co, sk, app.Selector{Version: "1.0.0"}, true)
 		Expect(err).NotTo(HaveOccurred())
@@ -446,6 +446,33 @@ var _ = Describe("TUI", func() {
 		Expect(v).To(ContainSubstring("alpha is pinned at 1.0.0 in this target"))
 		Expect(v).To(ContainSubstring("Versioned skill"))
 		Expect(v).NotTo(ContainSubstring("Second version"))
+
+		// Installing into another target, which has no pin, gives the newest
+		// version unpinned, as enter on the skills screen does.
+		d.keys("i")
+		Expect(d.view()).To(ContainSubstring("Where should skills be installed?"))
+		d.keys("down", "enter")  // Global
+		d.keys("enter")          // agents (default claude-code)
+		d.keys("enter", "enter") // tracking + confirm
+		Expect(d.view()).To(ContainSubstring("✓ alpha"))
+		lf, err := lock.Load(filepath.Join(a.ConfigDir, lock.GlobalFileName))
+		Expect(err).NotTo(HaveOccurred())
+		e, ok := lf.Get("alpha")
+		Expect(ok).To(BeTrue())
+		Expect(e.Version).To(Equal("2.0.0"))
+		Expect(e.Pinned).To(BeFalse())
+		latest, _, err := a.FindSkill(ctx, origin, "", "alpha", false)
+		Expect(err).NotTo(HaveOccurred())
+		Expect(e.Commit).To(Equal(latest.Commit))
+	})
+
+	It("warns when the lockfile of the target cannot be read", func() {
+		addRepo()
+		Expect(os.WriteFile(filepath.Join(project, lock.FileName), []byte("skills: [unclosed\n"), 0o644)).To(Succeed())
+		d.keys("p")
+		v := d.flatView()
+		Expect(v).To(ContainSubstring("the lockfile of this target could not be read"))
+		Expect(v).To(ContainSubstring("Versioned skill"))
 	})
 
 	It("marks files with unprintable names", func() {

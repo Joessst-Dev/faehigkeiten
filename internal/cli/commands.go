@@ -514,16 +514,14 @@ installed copy of a skill is shown.`,
 			}
 			var p app.Preview
 			if len(args) == 2 {
-				// The target decides whether a pin is kept, as when installing.
+				// The target decides whether a pin is kept, and the source and
+				// its history are fetched first, as when installing.
 				in, err := scope.installer(a)
 				if err != nil {
-					if scope.global || scope.project != "" {
-						return err
-					}
-					in = nil // outside of a project: nothing is pinned
+					return err
 				}
 				name, version := app.SplitVersion(args[1])
-				if p, err = a.PreviewSkill(cmd.Context(), in, args[0], ref, name, app.Selector{Version: version}); err != nil {
+				if p, err = a.PreviewSkill(cmd.Context(), in, args[0], ref, name, app.Selector{Version: version}, true); err != nil {
 					return err
 				}
 			} else {

@@ -44,7 +44,7 @@ var _ = Describe("Preview", func() {
 	})
 
 	It("lists and reads the files of a skill in a source", func() {
-		p, err := a.PreviewSkill(context.Background(), nil, repo, "", "pdf", app.Selector{})
+		p, err := a.PreviewSkill(context.Background(), nil, repo, "", "pdf", app.Selector{}, false)
 		Expect(err).NotTo(HaveOccurred())
 		Expect(p.Skill.Name).To(Equal("pdf"))
 		Expect(p.Files).To(HaveLen(2))
@@ -59,13 +59,13 @@ var _ = Describe("Preview", func() {
 	})
 
 	It("finds skills by their directory name", func() {
-		p, err := a.PreviewSkill(context.Background(), nil, repo, "", "pdf-tools", app.Selector{})
+		p, err := a.PreviewSkill(context.Background(), nil, repo, "", "pdf-tools", app.Selector{}, false)
 		Expect(err).NotTo(HaveOccurred())
 		Expect(p.Skill.Name).To(Equal("pdf"))
 	})
 
 	It("refuses files outside of the skill", func() {
-		p, err := a.PreviewSkill(context.Background(), nil, repo, "", "pdf", app.Selector{})
+		p, err := a.PreviewSkill(context.Background(), nil, repo, "", "pdf", app.Selector{}, false)
 		Expect(err).NotTo(HaveOccurred())
 		_, err = p.Read("../../secret.txt")
 		Expect(err).To(MatchError(ContainSubstring("invalid file")))
@@ -76,7 +76,7 @@ var _ = Describe("Preview", func() {
 			Skip("symlinks need privileges on Windows")
 		}
 		Expect(os.Symlink(repo, filepath.Join(repo, "skills", "pdf-tools", "up"))).To(Succeed())
-		p, err := a.PreviewSkill(context.Background(), nil, repo, "", "pdf", app.Selector{})
+		p, err := a.PreviewSkill(context.Background(), nil, repo, "", "pdf", app.Selector{}, false)
 		Expect(err).NotTo(HaveOccurred())
 		_, err = p.Read("up/secret.txt")
 		Expect(err).To(MatchError(ContainSubstring("outside")))
@@ -100,7 +100,7 @@ var _ = Describe("Preview", func() {
 		in, err := a.Installer(t)
 		Expect(err).NotTo(HaveOccurred())
 
-		co, s, err := a.FindSkill(ctx, origin, "", "pdf")
+		co, s, err := a.FindSkill(ctx, origin, "", "pdf", false)
 		Expect(err).NotTo(HaveOccurred())
 		req, err := a.Prepare(ctx, in, co, s, app.Selector{Version: "1.0.0"}, true)
 		Expect(err).NotTo(HaveOccurred())
@@ -109,23 +109,26 @@ var _ = Describe("Preview", func() {
 		_, err = in.Install(req)
 		Expect(err).NotTo(HaveOccurred())
 
-		p, err := a.PreviewSkill(ctx, in, origin, "", "pdf", app.Selector{})
+		p, err := a.PreviewSkill(ctx, in, origin, "", "pdf", app.Selector{}, false)
 		Expect(err).NotTo(HaveOccurred())
 		Expect(p.Skill.Version).To(Equal("1.0.0"))
 		Expect(p.Files).To(HaveLen(1))
 		Expect(p.KeptPin).To(BeTrue())
 		Expect(p.Note()).To(ContainSubstring("pinned at 1.0.0 in this target"))
+		Expect(p.SourceSkill.Version).To(Equal("2.0.0"), "installing starts from the source checkout")
+		Expect(p.Source.Commit).To(Equal(co.Commit))
+		Expect(p.Checkout.Commit).NotTo(Equal(co.Commit))
 
-		p, err = a.PreviewSkill(ctx, nil, origin, "", "pdf", app.Selector{})
+		p, err = a.PreviewSkill(ctx, nil, origin, "", "pdf", app.Selector{}, false)
 		Expect(err).NotTo(HaveOccurred())
 		Expect(p.Skill.Version).To(Equal("2.0.0"), "no target, no pin")
 		Expect(p.Note()).To(BeEmpty())
 
-		p, err = a.PreviewSkill(ctx, in, origin, "", "pdf", app.Selector{Version: app.Latest})
+		p, err = a.PreviewSkill(ctx, in, origin, "", "pdf", app.Selector{Version: app.Latest}, false)
 		Expect(err).NotTo(HaveOccurred())
 		Expect(p.Skill.Version).To(Equal("2.0.0"), "latest removes the pin")
 
-		p, err = a.PreviewSkill(ctx, nil, origin, "", "pdf", app.Selector{Version: "1.0.0"})
+		p, err = a.PreviewSkill(ctx, nil, origin, "", "pdf", app.Selector{Version: "1.0.0"}, false)
 		Expect(err).NotTo(HaveOccurred())
 		Expect(p.Skill.Description).To(Equal("First"))
 		Expect(p.KeptPin).To(BeFalse())
@@ -151,7 +154,7 @@ var _ = Describe("Preview", func() {
 		Expect(p.Files).To(HaveLen(2))
 		Expect(p.Origin).To(Equal(found[0].Dirs[0]))
 
-		co, s, err := a.FindSkill(context.Background(), repo, "", "other")
+		co, s, err := a.FindSkill(context.Background(), repo, "", "other", false)
 		Expect(err).NotTo(HaveOccurred())
 		claude, ok := a.Agents.Get("claude-code")
 		Expect(ok).To(BeTrue())

@@ -69,7 +69,7 @@ func FoundLicenseText(f install.Found) (string, error) {
 // SkillLicenseText returns the license text of the skill named name (its
 // name, path or directory name) in the branch or tag ref of src.
 func (a *App) SkillLicenseText(ctx context.Context, src, ref, name string) (string, error) {
-	co, s, err := a.FindSkill(ctx, src, ref, name)
+	co, s, err := a.FindSkill(ctx, src, ref, name, false)
 	if err != nil {
 		return "", err
 	}

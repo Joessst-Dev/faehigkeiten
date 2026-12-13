@@ -38,6 +38,9 @@ shows the selected one on the right (on narrow terminals one at a time).
 | <kbd>i</kbd> | install the skill (opens the install wizard; not for installed skills or bundles) |
 
 From a version in the version list, <kbd>i</kbd> installs that version, as <kbd>enter</kbd> does there.
+Elsewhere <kbd>i</kbd> installs as <kbd>enter</kbd> on the skills of a repository does: the target you
+pick in the wizard decides whether a pin is kept, even when the preview showed a pinned version of
+another target.
 A skill of a bundle is shown at the version the bundle installs.
 
 ## On the command line
@@ -51,6 +54,11 @@ fgk preview anthropics/skills pdf@latest                   # the newest version,
 fgk preview pdf                                            # the installed copy
 ```
 
-With a source, the [scope flags](../reference/cli#scope-flags) choose the target whose pin is kept.
+With a source, the [scope flags](../reference/cli#scope-flags) choose the target whose pin is kept, and
+the source is fetched first, as `fgk install` does. The terminal UI shows the checkout of the repository
+screen it was opened from; <kbd>r</kbd> there fetches it again.
+
+If the lockfile of the target cannot be read, `fgk preview` fails as `fgk install` would, and the terminal
+UI shows a warning that pins are not taken into account.
 
 See [`fgk preview`](../reference/cli#preview) for all flags.

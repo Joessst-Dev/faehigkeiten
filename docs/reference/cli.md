@@ -151,7 +151,8 @@ fgk preview [source] <skill[@version]> [--all | --file <path>] [--ref <ref>]
 
 [Preview](../guide/preview) a skill before installing it: print its name, description, version, license
 and origin, the files installing it copies with their sizes, and the text of its `SKILL.md`. Control
-characters and escape sequences are replaced; binary files are not printed.
+characters and escape sequences are replaced; binary files are not printed. Like `install`, it fetches the
+source and its history first, so it shows what installing it now copies.
 
 | Flag | Meaning |
 |------|---------|

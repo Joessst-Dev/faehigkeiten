@@ -269,6 +269,34 @@ var _ = Describe("CLI", func() {
 			Expect(errOut).To(ContainSubstring("none of the others can be"))
 		})
 
+		It("fetches the source first, as install does", func() {
+			url := testutil.FileURL(origin) // cloned into the cache, unlike a local path
+			code, out, errOut := run("preview", url, "alpha", "--all")
+			Expect(code).To(Equal(0), errOut)
+			Expect(out).To(ContainSubstring("Run the helper."))
+			Expect(testutil.Commit(repo, origin, map[string]string{
+				"skills/alpha/SKILL.md": testutil.SkillMD("alpha", "Versioned", "3.0.0") + "Run the new helper.\n",
+			}, "v3")).To(Succeed())
+
+			code, out, errOut = run("preview", url, "alpha")
+			Expect(code).To(Equal(0), errOut)
+			Expect(out).To(ContainSubstring("version:     3.0.0"))
+			Expect(out).To(ContainSubstring("Run the new helper."))
+
+			code, out, errOut = run("preview", url, "alpha@2.0.0")
+			Expect(code).To(Equal(0), errOut)
+			Expect(out).To(ContainSubstring("Run the helper."))
+		})
+
+		It("fails like install when the lockfile of the target cannot be read", func() {
+			Expect(os.WriteFile(filepath.Join(project, lock.FileName), []byte("skills: [unclosed\n"), 0o644)).To(Succeed())
+			code, _, installErr := run("install", origin, "alpha", "-p", project, "-a", "claude-code")
+			Expect(code).To(Equal(1))
+			code, _, errOut := run("preview", origin, "alpha", "-p", project)
+			Expect(code).To(Equal(1))
+			Expect(errOut).To(Equal(installErr))
+		})
+
 		It("previews older versions", func() {
 			code, out, errOut := run("preview", origin, "alpha@1.0.0")
 			Expect(code).To(Equal(0), errOut)

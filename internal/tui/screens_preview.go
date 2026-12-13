@@ -20,8 +20,9 @@ import (
 // ---- preview of a skill and its files ----
 
 type previewLoadedMsg struct {
-	p   app.Preview
-	err error
+	p    app.Preview
+	warn string
+	err  error
 }
 
 // fileText is a file read for the preview, or why it could not be read.
@@ -35,13 +36,15 @@ type fileText struct {
 const splitWidth = 70
 
 type previewScreen struct {
-	env     *env
-	name    string
-	load    func() (app.Preview, error)
+	env  *env
+	name string
+	// load returns the preview and a warning about it, if any.
+	load    func() (app.Preview, string, error)
 	install func(app.Preview) *wizardScreen // nil: the preview cannot install
 	loading bool
 	spin    spinner.Model
 	p       app.Preview
+	warn    string
 	files   *pickList
 	view    viewport.Model
 	reading bool // the text pane has the focus
@@ -51,33 +54,46 @@ type previewScreen struct {
 	err     error
 }
 
-func newPreviewScreen(e *env, name string, load func() (app.Preview, error), install func(app.Preview) *wizardScreen) *previewScreen {
+func newPreviewScreen(e *env, name string, load func() (app.Preview, string, error), install func(app.Preview) *wizardScreen) *previewScreen {
 	l := newPickList(nil, false)
 	l.emptyMsg = "no files"
 	return &previewScreen{env: e, name: name, load: load, install: install, spin: newSpinner(), files: l, view: viewport.New(0, 0), texts: map[string]fileText{}}
 }
 
-// installLatest installs the previewed skill like the skills screen does.
+// noWarn adapts loaders of previews that come without a warning.
+func noWarn(load func() (app.Preview, error)) func() (app.Preview, string, error) {
+	return func() (app.Preview, string, error) {
+		p, err := load()
+		return p, "", err
+	}
+}
+
+// installLatest installs the previewed skill like the skills screen does:
+// from the checkout the preview was asked for, not a pinned commit it shows,
+// so that the wizard decides about the pin for the target finally chosen.
 func installLatest(e *env) func(app.Preview) *wizardScreen {
-	return func(p app.Preview) *wizardScreen { return newWizard(e, p.Checkout, []skill.Skill{p.Skill}) }
+	return func(p app.Preview) *wizardScreen { return newWizard(e, p.Source, []skill.Skill{p.SourceSkill}) }
 }
 
 // previewOfSkill previews a skill of the checkout co as installing it with
 // sel into the current target gives it, e.g. at a version it is pinned at.
 func previewOfSkill(e *env, co *source.Checkout, s skill.Skill, sel app.Selector, install func(app.Preview) *wizardScreen) *previewScreen {
-	return newPreviewScreen(e, s.Name, func() (app.Preview, error) {
-		return e.app.PreviewInstall(e.ctx, targetInstaller(e), co, s, sel)
+	return newPreviewScreen(e, s.Name, func() (app.Preview, string, error) {
+		in, warn := targetInstaller(e)
+		p, err := e.app.PreviewInstall(e.ctx, in, co, s, sel, false)
+		return p, warn, err
 	}, install)
 }
 
-// targetInstaller is the installer of the current target, or nil when its
-// lockfile cannot be read; previews then show skills unpinned.
-func targetInstaller(e *env) *install.Installer {
+// targetInstaller is the installer of the current target. When its lockfile
+// cannot be read it returns nil, so that pins are not taken into account, and
+// a warning saying so.
+func targetInstaller(e *env) (*install.Installer, string) {
 	in, err := e.app.Installer(e.target)
 	if err != nil {
-		return nil
+		return nil, "the lockfile of this target could not be read, so a pin it may hold is not taken into account: " + skill.Clean(err.Error())
 	}
-	return in
+	return in, ""
 }
 
 // previewOfInstalled previews a lockfile entry or unmanaged skill.
@@ -91,7 +107,7 @@ func previewOfInstalled(e *env, in *install.Installer, v any) *previewScreen {
 	default:
 		return nil
 	}
-	return newPreviewScreen(e, name, func() (app.Preview, error) { return app.PreviewInstalled(in, v) }, nil)
+	return newPreviewScreen(e, name, noWarn(func() (app.Preview, error) { return app.PreviewInstalled(in, v) }), nil)
 }
 
 // previewOfHit previews a search result, fetching its repository.
@@ -105,8 +121,10 @@ func previewOfHit(e *env, v any) *previewScreen {
 	default:
 		return nil
 	}
-	return newPreviewScreen(e, name, func() (app.Preview, error) {
-		return e.app.PreviewSkill(e.ctx, targetInstaller(e), src, ref, sel, app.Selector{})
+	return newPreviewScreen(e, name, func() (app.Preview, string, error) {
+		in, warn := targetInstaller(e)
+		p, err := e.app.PreviewSkill(e.ctx, in, src, ref, sel, app.Selector{}, false)
+		return p, warn, err
 	}, installLatest(e))
 }
 
@@ -130,8 +148,8 @@ func (s *previewScreen) Init() tea.Cmd {
 	s.loading = true
 	load := s.load
 	return tea.Batch(s.spin.Tick, async(s, func() tea.Msg {
-		p, err := load()
-		return previewLoadedMsg{p, err}
+		p, warn, err := load()
+		return previewLoadedMsg{p, warn, err}
 	}))
 }
 
@@ -140,7 +158,7 @@ func (s *previewScreen) Update(msg tea.Msg) tea.Cmd {
 	case spinner.TickMsg:
 		return tick(&s.spin, s.loading, msg)
 	case previewLoadedMsg:
-		s.loading, s.p, s.err = false, msg.p, msg.err
+		s.loading, s.p, s.warn, s.err = false, msg.p, msg.warn, msg.err
 		items := make([]pickItem, 0, len(msg.p.Files))
 		for _, f := range msg.p.Files {
 			it := pickItem{Title: f.Display(), Desc: app.FormatSize(f.Size), Value: f}
@@ -204,7 +222,7 @@ func (s *previewScreen) readingKey(k tea.KeyMsg) tea.Cmd {
 }
 
 func (s *previewScreen) installCmd() tea.Cmd {
-	if s.install == nil || s.p.Checkout == nil {
+	if s.install == nil || s.p.Source == nil {
 		return nil
 	}
 	return replace(s.install(s.p))
@@ -260,6 +278,9 @@ func (s *previewScreen) header() string {
 	lines = append(lines, subtleStyle.MaxWidth(w).Render(s.p.Summary()+" • "+s.p.Origin))
 	if note := s.p.Note(); note != "" {
 		lines = append(lines, warnStyle.Width(w).Render("Note: "+note))
+	}
+	if s.warn != "" {
+		lines = append(lines, warnStyle.Width(w).Render("Warning: "+s.warn))
 	}
 	if n := unprintable(s.p.Files); n > 0 {
 		lines = append(lines, warnStyle.Width(w).Render(fmt.Sprintf(

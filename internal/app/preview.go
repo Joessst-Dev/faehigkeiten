@@ -21,6 +21,12 @@ type Preview struct {
 	Files []skill.File
 	// Checkout is the checkout the skill is in; nil for an installed copy.
 	Checkout *source.Checkout
+	// Source and SourceSkill are the checkout and skill the preview was
+	// asked for, which installing starts from: unlike Checkout and Skill not
+	// moved to a pinned commit, so the pin decision can be made again for
+	// another target. Source is nil for an installed copy.
+	Source      *source.Checkout
+	SourceSkill skill.Skill
 	// Origin says where the files come from: a source and its commit, or the
 	// installed directory.
 	Origin string
@@ -51,7 +57,7 @@ func NewPreview(co *source.Checkout, s skill.Skill) (Preview, error) {
 	if err != nil {
 		return Preview{}, err
 	}
-	return Preview{Skill: s, Files: files, Checkout: co, Origin: Origin(co, s.Dir)}, nil
+	return Preview{Skill: s, Files: files, Checkout: co, Source: co, SourceSkill: s, Origin: Origin(co, s.Dir)}, nil
 }
 
 // Origin describes where the files of a skill in the checkout co come from,
@@ -99,9 +105,10 @@ func (p Preview) Read(rel string) (skill.Text, error) {
 }
 
 // FindSkill loads the skill named name (its name, path or directory name) in
-// the branch or tag ref of src.
-func (a *App) FindSkill(ctx context.Context, src, ref, name string) (*source.Checkout, skill.Skill, error) {
-	co, skills, err := a.Load(ctx, src, ref, false)
+// the branch or tag ref of src. Refresh fetches the source first instead of
+// using its cached checkout.
+func (a *App) FindSkill(ctx context.Context, src, ref, name string, refresh bool) (*source.Checkout, skill.Skill, error) {
+	co, skills, err := a.Load(ctx, src, ref, refresh)
 	if err != nil {
 		return nil, skill.Skill{}, err
 	}
@@ -120,13 +127,14 @@ func (a *App) FindSkill(ctx context.Context, src, ref, name string) (*source.Che
 // PreviewInstall previews s, a skill of the checkout co, as installing it
 // with sel into the target of in gives it: when that pins the skill, at the
 // pinned version, also when sel keeps an existing pin of the target. Without
-// an installer (in nil) no pin is kept.
-func (a *App) PreviewInstall(ctx context.Context, in *install.Installer, co *source.Checkout, s skill.Skill, sel Selector) (Preview, error) {
+// an installer (in nil) no pin is kept. Refresh updates the cached history
+// before looking up a pinned version, as installing does.
+func (a *App) PreviewInstall(ctx context.Context, in *install.Installer, co *source.Checkout, s skill.Skill, sel Selector, refresh bool) (Preview, error) {
 	pin := PinFor(in, co, s, sel)
 	if !pin.Pinned {
 		return NewPreview(co, s)
 	}
-	pco, ps, err := a.loadPin(ctx, co, s, pin, false)
+	pco, ps, err := a.loadPin(ctx, co, s, pin, refresh)
 	if err != nil {
 		return Preview{}, err
 	}
@@ -134,19 +142,21 @@ func (a *App) PreviewInstall(ctx context.Context, in *install.Installer, co *sou
 	if err != nil {
 		return Preview{}, err
 	}
+	p.Source, p.SourceSkill = co, s
 	p.Pin, p.KeptPin = pin, sel.Version == ""
 	return p, nil
 }
 
 // PreviewSkill previews the skill named name (its name, path or directory
 // name) in the branch or tag ref of src as installing it with sel into the
-// target of in gives it (see PreviewInstall).
-func (a *App) PreviewSkill(ctx context.Context, in *install.Installer, src, ref, name string, sel Selector) (Preview, error) {
-	co, s, err := a.FindSkill(ctx, src, ref, name)
+// target of in gives it (see PreviewInstall). Refresh fetches the source and
+// its history first, as installing from the command line does.
+func (a *App) PreviewSkill(ctx context.Context, in *install.Installer, src, ref, name string, sel Selector, refresh bool) (Preview, error) {
+	co, s, err := a.FindSkill(ctx, src, ref, name, refresh)
 	if err != nil {
 		return Preview{}, err
 	}
-	return a.PreviewInstall(ctx, in, co, s, sel)
+	return a.PreviewInstall(ctx, in, co, s, sel, refresh)
 }
 
 // PreviewInstalled previews the installed copy of a lockfile entry or an

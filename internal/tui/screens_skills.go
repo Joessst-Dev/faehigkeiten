@@ -373,13 +373,13 @@ func (s *versionsScreen) preview(v source.Version) *previewScreen {
 	}
 	// As enter does, the newest commit, which the checkout may be older than.
 	path := s.skill.Path
-	return newPreviewScreen(e, s.skill.Name, func() (app.Preview, error) {
+	return newPreviewScreen(e, s.skill.Name, noWarn(func() (app.Preview, error) {
 		vco, sk, err := e.app.LoadCommit(e.ctx, co.URL, co.Ref, path, v.Commit)
 		if err != nil {
 			return app.Preview{}, err
 		}
 		return app.NewPreview(vco, sk)
-	}, func(p app.Preview) *wizardScreen { return s.latestWizard(p.Checkout, p.Skill) })
+	}), func(p app.Preview) *wizardScreen { return s.latestWizard(p.Checkout, p.Skill) })
 }
 
 // latestWizard installs the latest version like the skills screen does, but
