@@ -11,6 +11,7 @@ fgk init --skills-lock                                     # …and a skills-loc
 fgk install                                                # restore skills missing on disk (fresh clone)
 fgk install --frozen                                       # …only if they match the lockfile (CI)
 fgk install anthropics/skills --list                       # show skills in a repository
+fgk preview anthropics/skills pdf --all                    # read a skill and all its files first
 fgk install anthropics/skills pdf docx                     # install into the current project
 fgk install obra/superpowers --all -g -a claude-code,codex # install globally for two agents
 fgk install ./my-skills my-skill --track hash              # hash-track an unversioned skill
@@ -141,6 +142,29 @@ fgk license [source] <skill> [--ref <ref>]
 
 Print the [license](../guide/licenses) of an installed skill, or with a source, of a skill in that
 source. Takes the [scope flags](#scope-flags) and `--ref` (branch or tag of the source).
+
+## preview
+
+```sh
+fgk preview [source] <skill[@version]> [--all | --file <path>] [--ref <ref>]
+```
+
+[Preview](../guide/preview) a skill before installing it: print its name, description, version, license
+and origin, the files installing it copies with their sizes, and the text of its `SKILL.md`. Control
+characters and escape sequences are replaced; binary files are not printed. Like `install`, it fetches the
+source and its history first, so it shows what installing it now copies.
+
+| Flag | Meaning |
+|------|---------|
+| `--all` | print the text of every file, each under a `==> path <==` header |
+| `--file <path>` | print only this file (a path from the file list); fails for binary files |
+| `--ref <ref>` | branch or tag of the source |
+
+`skill@version` previews an older version from the history of the skill, `skill@latest` the newest one.
+Without a version, a skill the target has pinned is shown at its pinned version, as installing it keeps
+the pin, with a note on stderr. Without a source, the installed copy of a skill is shown. Both take the
+[scope flags](#scope-flags). File names with control characters are printed quoted and marked
+*unprintable name*.
 
 ## check
 

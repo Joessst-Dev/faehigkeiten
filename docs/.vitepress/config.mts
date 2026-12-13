@@ -47,7 +47,10 @@ export default defineConfig({
       },
       {
         text: 'More',
-        items: [{ text: 'Licenses', link: '/guide/licenses' }],
+        items: [
+          { text: 'Previewing skills', link: '/guide/preview' },
+          { text: 'Licenses', link: '/guide/licenses' },
+        ],
       },
       {
         text: 'Reference',

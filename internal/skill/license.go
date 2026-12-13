@@ -1,8 +1,6 @@
 package skill
 
 import (
-	"bufio"
-	"bytes"
 	"fmt"
 	"io"
 	"os"
@@ -97,7 +95,7 @@ func (lf licenseFinder) find(dir string) foundLicense {
 func identifyFile(file string) foundLicense {
 	f := foundLicense{file: file}
 	if file != "" {
-		if data, err := readLimited(file); err == nil {
+		if data, err := readLimited(file, maxLicenseSize); err == nil {
 			f.id = Identify(string(data))
 		}
 	}
@@ -204,25 +202,29 @@ func findLicenseFile(dir string) string {
 // ReadLicenseText reads a license file and makes it safe to print: control
 // characters other than newlines are replaced, as by Clean.
 func ReadLicenseText(file string) (string, error) {
-	data, err := readLimited(file)
+	data, err := readLimited(file, maxLicenseSize)
 	if err != nil {
 		return "", err
 	}
+	return cleanText(data), nil
+}
+
+// cleanText makes text read from an untrusted file safe to print, line by
+// line: carriage returns are dropped, tabs expanded and other control
+// characters replaced as by Clean.
+func cleanText(data []byte) string {
 	var b strings.Builder
-	sc := bufio.NewScanner(bytes.NewReader(data))
-	sc.Buffer(make([]byte, 0, 64*1024), maxLicenseSize+1)
-	for sc.Scan() {
-		line := strings.ReplaceAll(strings.TrimRight(sc.Text(), "\r"), "\t", "    ")
+	for line := range strings.SplitSeq(string(data), "\n") {
+		line = strings.ReplaceAll(strings.TrimRight(line, "\r"), "\t", "    ")
 		b.WriteString(strings.TrimRight(Clean(line), " "))
 		b.WriteByte('\n')
 	}
-	if err := sc.Err(); err != nil {
-		return "", err
-	}
-	return strings.TrimRight(b.String(), "\n") + "\n", nil
+	return strings.TrimRight(b.String(), "\n") + "\n"
 }
 
-func readLimited(file string) ([]byte, error) {
+// readLimited reads at most limit bytes of file, refusing anything but a
+// regular file.
+func readLimited(file string, limit int64) ([]byte, error) {
 	fi, err := os.Lstat(file)
 	if err != nil {
 		return nil, err
@@ -235,7 +237,7 @@ func readLimited(file string) ([]byte, error) {
 		return nil, err
 	}
 	defer f.Close()
-	return io.ReadAll(io.LimitReader(f, maxLicenseSize))
+	return io.ReadAll(io.LimitReader(f, limit))
 }
 
 // knownIDs are the SPDX identifiers Identify can recognise, keyed by their

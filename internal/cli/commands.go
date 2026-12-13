@@ -484,6 +484,169 @@ SKILL.md.`,
 	return cmd
 }
 
+func newPreviewCommand() *cobra.Command {
+	var (
+		scope scopeFlags
+		ref   string
+		file  string
+		all   bool
+	)
+	cmd := &cobra.Command{
+		Use:   "preview [source] <skill[@version]>",
+		Short: "Show a skill and its files before installing it",
+		Long: `Print a skill's details, the files installing it copies and its SKILL.md.
+With --all every file is printed, with --file only the one given. Control
+characters and terminal escape sequences are replaced, file names with them
+are shown quoted, and binary files are not printed.
+
+With a source, the skill is shown as installing it into the target gives it:
+when the target has it pinned, at the pinned version. Without a source the
+installed copy of a skill is shown.`,
+		Example: `  faehigkeiten preview anthropics/skills pdf
+  faehigkeiten preview anthropics/skills pdf --all
+  faehigkeiten preview anthropics/skills pdf --file scripts/fill_form.py
+  faehigkeiten preview pdf`,
+		Args: cobra.RangeArgs(1, 2),
+		RunE: func(cmd *cobra.Command, args []string) error {
+			a, err := app.New()
+			if err != nil {
+				return err
+			}
+			var p app.Preview
+			if len(args) == 2 {
+				// The target decides whether a pin is kept, and the source and
+				// its history are fetched first, as when installing.
+				in, err := scope.installer(a)
+				if err != nil {
+					return err
+				}
+				name, version := app.SplitVersion(args[1])
+				if p, err = a.PreviewSkill(cmd.Context(), in, args[0], ref, name, app.Selector{Version: version}, true); err != nil {
+					return err
+				}
+			} else {
+				if ref != "" {
+					return errors.New("--ref needs a source")
+				}
+				in, err := scope.installer(a)
+				if err != nil {
+					return err
+				}
+				name := args[0]
+				var v any
+				if e, ok := in.Lock.Get(name); ok {
+					v = e
+				} else {
+					found := in.Unmanaged()
+					i := slices.IndexFunc(found, func(f install.Found) bool { return f.Name == name })
+					if i < 0 {
+						return errNotInstalled(name)
+					}
+					v = found[i]
+				}
+				if p, err = app.PreviewInstalled(in, v); err != nil {
+					return fmt.Errorf("%s: %w", name, err)
+				}
+			}
+			if note := p.Note(); note != "" {
+				fmt.Fprintln(cmd.ErrOrStderr(), "note: "+note)
+			}
+			if file != "" {
+				return printPreviewFile(cmd, p, file)
+			}
+			return printPreview(cmd.OutOrStdout(), p, all)
+		},
+	}
+	scope.register(cmd)
+	cmd.Flags().StringVar(&ref, "ref", "", "branch or tag of the source")
+	cmd.Flags().StringVar(&file, "file", "", "print only this file of the skill (a path from the file list)")
+	cmd.Flags().BoolVar(&all, "all", false, "print every file of the skill")
+	cmd.MarkFlagsMutuallyExclusive("file", "all")
+	return cmd
+}
+
+// printPreview prints the details and files of p, then its SKILL.md, or with
+// all every file.
+func printPreview(w io.Writer, p app.Preview, all bool) error {
+	s := p.Skill
+	version, license := s.Version, s.License.Label()
+	if version == "" {
+		version = "-"
+	}
+	if license == "" {
+		license = "-"
+	}
+	fmt.Fprintf(w, "name:        %s\n", s.Name)
+	if s.Description != "" {
+		fmt.Fprintf(w, "description: %s\n", s.Description)
+	}
+	fmt.Fprintf(w, "version:     %s\nlicense:     %s\nfrom:        %s\n\n", version, license, p.Origin)
+	fmt.Fprintf(w, "%s:\n", p.Summary())
+	width, unprintable := 0, 0
+	for _, f := range p.Files {
+		width = max(width, len(app.FormatSize(f.Size)))
+	}
+	for _, f := range p.Files {
+		mark := ""
+		if f.Unprintable() {
+			mark, unprintable = "  (unprintable name)", unprintable+1
+		}
+		fmt.Fprintf(w, "  %*s  %s%s\n", width, app.FormatSize(f.Size), f.Display(), mark)
+	}
+	if unprintable > 0 {
+		fmt.Fprintf(w, "warning: %d file(s) with control characters in the name, shown quoted; they are installed too\n", unprintable)
+	}
+	for _, f := range p.Files {
+		if !all && f.Path != skill.FileName {
+			continue
+		}
+		fmt.Fprintf(w, "\n==> %s <==\n", f.Display())
+		t, err := p.Read(f.Path)
+		switch {
+		case err != nil:
+			fmt.Fprintf(w, "(cannot be read: %v)\n", err)
+		case t.Binary:
+			fmt.Fprintf(w, "(binary, %s, not shown)\n", app.FormatSize(t.Size))
+		default:
+			fmt.Fprint(w, t.Text)
+			if t.Truncated {
+				fmt.Fprintf(w, "(truncated: only the first %s of %s are shown)\n", app.FormatSize(skill.MaxPreviewSize), app.FormatSize(t.Size))
+			}
+		}
+	}
+	return nil
+}
+
+// printPreviewFile prints the text of one file of p.
+func printPreviewFile(cmd *cobra.Command, p app.Preview, file string) error {
+	// Unprintable names can be given as the file list shows them, quoted.
+	file = strings.TrimPrefix(filepath.ToSlash(file), "./")
+	i := slices.IndexFunc(p.Files, func(f skill.File) bool { return f.Path == file || f.Display() == file })
+	if i < 0 {
+		return fmt.Errorf("%s has no file %s; it has: %s", p.Skill.Name, skill.File{Path: file}.Display(), strings.Join(previewPaths(p), ", "))
+	}
+	file = p.Files[i].Path
+	t, err := p.Read(file)
+	switch {
+	case err != nil:
+		return err
+	case t.Binary:
+		return fmt.Errorf("%s is a binary file (%s)", p.Files[i].Display(), app.FormatSize(t.Size))
+	case t.Truncated:
+		fmt.Fprintf(cmd.ErrOrStderr(), "note: only the first %s of %s are shown\n", app.FormatSize(skill.MaxPreviewSize), app.FormatSize(t.Size))
+	}
+	_, err = fmt.Fprint(cmd.OutOrStdout(), t.Text)
+	return err
+}
+
+func previewPaths(p app.Preview) []string {
+	out := make([]string, len(p.Files))
+	for i, f := range p.Files {
+		out[i] = f.Display()
+	}
+	return out
+}
+
 func newCheckCommand() *cobra.Command {
 	var (
 		scope    scopeFlags

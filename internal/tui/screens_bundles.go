@@ -731,9 +731,9 @@ func (s *bundleScreen) Help() string {
 		return ""
 	}
 	if s.bundle.Linked() {
-		return "enter install • l license • / filter • r refresh"
+		return "enter install • p preview • l license • / filter • r refresh"
 	}
-	return "enter install • d remove from bundle • l license • / filter • r refresh"
+	return "enter install • p preview • d remove from bundle • l license • / filter • r refresh"
 }
 
 func (s *bundleScreen) Init() tea.Cmd { return s.load(false) }
@@ -856,6 +856,11 @@ func (s *bundleScreen) Update(msg tea.Msg) tea.Cmd {
 		case "l":
 			if it.Err == nil {
 				return push(licenseOfSkill(s.env, it.Checkout, it.Skill))
+			}
+		case "p":
+			if it.Err == nil {
+				// At the version the bundle installs, or a pin it keeps.
+				return push(previewOfSkill(s.env, it.Checkout, it.Skill, it.Selector(), nil))
 			}
 		}
 	}
