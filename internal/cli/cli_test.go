@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/go-git/go-git/v5"
+	gitconfig "github.com/go-git/go-git/v5/config"
 	. "github.com/onsi/ginkgo/v2"
 	. "github.com/onsi/gomega"
 
@@ -1199,6 +1200,142 @@ var _ = Describe("CLI", func() {
 			code, _, errOut = run("bundle", "import", file)
 			Expect(code).To(Equal(1))
 			Expect(errOut).To(ContainSubstring("no name"))
+		})
+
+		Describe("writing bundle repositories", func() {
+			var dir string
+
+			readFile := func() string {
+				GinkgoHelper()
+				data, err := os.ReadFile(filepath.Join(dir, ".bundle.yaml"))
+				Expect(err).NotTo(HaveOccurred())
+				return string(data)
+			}
+			repoCmd := func(args ...string) (int, string, string) {
+				return run(append([]string{"bundle", "repo", "-C", dir}, args...)...)
+			}
+
+			BeforeEach(func() {
+				dir = filepath.Join(filepath.Dir(origin), "team-bundle")
+			})
+
+			It("sets up a bundle directory and changes its bundles and skills", func() {
+				code, out, errOut := run("bundle", "repo", "init", dir, "-d", "Team skills")
+				Expect(code).To(Equal(0), errOut)
+				Expect(out).To(HavePrefix("created .bundle.yaml with bundle team-bundle in " + dir + "\nnext:\n"))
+				Expect(filepath.Join(dir, "skills")).To(BeADirectory())
+				code, _, errOut = repoCmd("init")
+				Expect(code).To(Equal(1))
+				Expect(errOut).To(ContainSubstring("already has a bundle file"))
+
+				code, out, errOut = repoCmd("skill", "ours", "-d", "Our conventions")
+				Expect(code).To(Equal(0), errOut)
+				Expect(out).To(Equal("created skills/ours/SKILL.md\nadded ours (latest)\n"))
+				code, out, errOut = repoCmd("add", origin, "alpha@1.0.0", "skills/beta")
+				Expect(code).To(Equal(0), errOut)
+				Expect(out).To(Equal("added alpha (pinned at 1.0.0)\nadded beta (latest)\n"))
+				code, out, errOut = repoCmd("add", origin, "alpha@1.0.0")
+				Expect(code).To(Equal(0), errOut)
+				Expect(out).To(Equal("alpha is already in team-bundle\n"))
+				code, _, errOut = repoCmd("add", origin, "alpha@9.0.0")
+				Expect(code).To(Equal(1))
+				Expect(errOut).To(ContainSubstring("version 9.0.0 of alpha not found"))
+
+				code, out, errOut = repoCmd("create", "web", "-d", "Frontend")
+				Expect(code).To(Equal(0), errOut)
+				Expect(out).To(Equal(".bundle.yaml now lists several bundles: those linked to it without naming one must name team-bundle, as <repository>#team-bundle\ncreated bundle web\n"))
+				code, _, errOut = repoCmd("add", "--local")
+				Expect(code).To(Equal(1))
+				Expect(errOut).To(ContainSubstring("defines several bundles (team-bundle, web): name one with --bundle"))
+				code, out, errOut = repoCmd("add", "-b", "web", "--local")
+				Expect(code).To(Equal(0), errOut)
+				Expect(out).To(Equal("added ours (latest)\n"))
+				code, _, errOut = repoCmd("add", "-b", "web", "--local")
+				Expect(code).To(Equal(1))
+				Expect(errOut).To(ContainSubstring("web lists every skill of the repository already"))
+
+				code, out, errOut = repoCmd("remove", "-b", "team-bundle", "beta")
+				Expect(code).To(Equal(0), errOut)
+				Expect(out).To(Equal("removed beta\n"))
+				Expect(readFile()).To(Equal("# Bundle file of a faehigkeiten bundle repository, see\n" +
+					"# https://joessst-dev.github.io/faehigkeiten/guide/bundle-repositories\n\n" +
+					"bundles:\n" +
+					"  - name: team-bundle\n    description: Team skills\n    skills:\n" +
+					"      - name: ours\n        path: skills/ours\n" +
+					"      - name: alpha\n        url: ../origin\n        path: skills/alpha\n        version: 1.0.0\n" +
+					"  - name: web\n    description: Frontend\n    skills:\n" +
+					"      - name: ours\n        path: skills/ours\n"))
+
+				code, out, errOut = repoCmd("show")
+				Expect(code).To(Equal(0), errOut)
+				Expect(out).To(HavePrefix("bundle team-bundle: Team skills\n"))
+				Expect(out).To(MatchRegexp(`ours\s+latest\s+\(this repository\)\s+-\s+skills/ours`))
+				Expect(out).To(MatchRegexp(`alpha\s+pinned at 1.0.0\s+\.\./origin\s+-\s+skills/alpha`))
+				Expect(out).To(ContainSubstring("\n\nbundle web: Frontend\n"))
+
+				succeed("bundle", "repo", "-C", dir, "rename", "team-bundle", "team")
+				succeed("bundle", "repo", "-C", dir, "describe", "web", "")
+				succeed("bundle", "repo", "-C", dir, "delete", "web")
+				code, out, errOut = repoCmd("check")
+				Expect(code).To(Equal(0), errOut)
+				Expect(out).To(Equal("checked 1 bundle(s) with 2 skill(s): ok\n"))
+
+				// Others install it from the directory.
+				code, _, errOut = run("bundle", "install", dir+"#team", "-p", project, "-a", "claude-code")
+				Expect(code).To(Equal(0), errOut)
+				lf, err := lock.Load(filepath.Join(project, lock.FileName))
+				Expect(err).NotTo(HaveOccurred())
+				Expect(lf.Skills).To(HaveLen(2))
+			})
+
+			It("reports problems with check and exits with status 1 on errors", func() {
+				succeed("bundle", "repo", "init", dir, "--name", "team")
+				Expect(os.WriteFile(filepath.Join(dir, ".bundle.yaml"), []byte("name: team\nskills:\n  - {name: gone, path: skills/gone}\n"), 0o644)).To(Succeed())
+				Expect(testutil.WriteFiles(dir, map[string]string{"skills/extra/SKILL.md": testutil.SkillMD("extra", "E", "")})).To(Succeed())
+				code, out, _ := repoCmd("check", "--offline")
+				Expect(code).To(Equal(1))
+				Expect(out).To(Equal("error: bundle team: gone: skill gone not found in team-bundle\n" +
+					"warning: extra: skills/extra is in no bundle\n" +
+					"checked 1 bundle(s) with 1 skill(s) offline: 1 error(s), 1 warning(s)\n"))
+			})
+
+			It("only writes remote sources into git repositories, and publishes saved bundles", func() {
+				r, err := testutil.InitRepo(dir, map[string]string{"README.md": "team\n"})
+				Expect(err).NotTo(HaveOccurred())
+				succeed("bundle", "repo", "init", dir, "--name", "go")
+				code, _, errOut := repoCmd("add", origin, "alpha")
+				Expect(code).To(Equal(1))
+				Expect(errOut).To(ContainSubstring("is on this machine, and team-bundle is a git repository that others clone"))
+
+				succeed("bundle", "create", "starter", "-d", "Starter")
+				code, _, errOut = repoCmd("publish", "starter", "--link")
+				Expect(code).To(Equal(1))
+				Expect(errOut).To(ContainSubstring("has no origin remote"))
+				_, err = r.CreateRemote(&gitconfig.RemoteConfig{Name: "origin", URLs: []string{"https://github.com/team/bundles"}})
+				Expect(err).NotTo(HaveOccurred())
+				code, out, errOut := repoCmd("publish", "starter", "--link")
+				Expect(code).To(Equal(0), errOut)
+				Expect(out).To(Equal(".bundle.yaml now lists several bundles: those linked to it without naming one must name go, as <repository>#go\n" +
+					"published bundle starter to .bundle.yaml (0 skills)\n" +
+					"bundle starter now comes from team/bundles#starter: commit and push .bundle.yaml before installing it\n"))
+				Expect(bundle("starter")).To(Equal(config.Bundle{Name: "starter", Source: "https://github.com/team/bundles", RepoBundle: "starter"}))
+				code, _, errOut = repoCmd("publish", "starter")
+				Expect(code).To(Equal(1))
+				Expect(errOut).To(ContainSubstring("comes from team/bundles#starter already"))
+			})
+
+			It("publishes a saved bundle into a new directory", func() {
+				succeed("bundle", "add", "go-starter", origin, "alpha@1.0.0")
+				code, out, errOut := repoCmd("publish", "go-starter")
+				Expect(code).To(Equal(0), errOut)
+				Expect(out).To(Equal("published bundle go-starter to .bundle.yaml (1 skills)\n"))
+				Expect(readFile()).To(HaveSuffix("name: go-starter\nskills:\n  - name: alpha\n    url: ../origin\n    path: skills/alpha\n    version: 1.0.0\n"))
+				code, _, errOut = repoCmd("publish", "go-starter")
+				Expect(code).To(Equal(1))
+				Expect(errOut).To(ContainSubstring("pass --force"))
+				code, _, errOut = repoCmd("publish", "go-starter", "-f")
+				Expect(code).To(Equal(0), errOut)
+			})
 		})
 		Describe("bundle repositories", func() {
 			var bundleDir, bundleURL string

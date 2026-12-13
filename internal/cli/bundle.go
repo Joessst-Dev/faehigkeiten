@@ -14,7 +14,6 @@ import (
 	"github.com/Joessst-Dev/faehigkeiten/internal/app"
 	"github.com/Joessst-Dev/faehigkeiten/internal/config"
 	"github.com/Joessst-Dev/faehigkeiten/internal/install"
-	"github.com/Joessst-Dev/faehigkeiten/internal/skill"
 	"github.com/Joessst-Dev/faehigkeiten/internal/source"
 )
 
@@ -33,7 +32,7 @@ A bundle repository shares a bundle: a git repository or directory with a
 skills, which may include skills of the repository itself. "bundle import"
 links it: its skills are read from the bundle file whenever the bundle is
 shown or installed. "bundle install" and "bundle show" also take a bundle
-repository directly.
+repository directly, and "bundle repo" sets one up and changes it.
 
 Skills of a bundle are installed at the newest version of their branch or
 tag, unless they were added with @version: then they are installed pinned.
@@ -45,7 +44,8 @@ Skills installed from a bundle record its name in the lockfile.`,
   faehigkeiten bundle export go-starter -o go-starter.yaml
   faehigkeiten bundle import go-starter.yaml --name go-team
   faehigkeiten bundle import my-org/go-bundle
-  faehigkeiten bundle install my-org/go-bundle -p ~/code/new-service`,
+  faehigkeiten bundle install my-org/go-bundle -p ~/code/new-service
+  faehigkeiten bundle repo init team-bundle`,
 	}
 	cmd.AddCommand(
 		newBundleCreateCommand(),
@@ -59,6 +59,7 @@ Skills installed from a bundle record its name in the lockfile.`,
 		newBundleInstallCommand(),
 		newBundleExportCommand(),
 		newBundleImportCommand(),
+		newBundleRepoCommand(),
 	)
 	return cmd
 }
@@ -215,45 +216,15 @@ changes its version or branch.`,
 // (skill[@version]) as bundle skills. Versions are checked against the
 // history of each skill.
 func sourceBundleSkills(cmd *cobra.Command, a *app.App, src, ref string, selectors []string) ([]config.BundleSkill, error) {
-	// Refreshed like install does, so skills added upstream are found.
-	co, all, err := a.Load(cmd.Context(), src, ref, true)
+	co, selected, versions, err := a.SelectVersions(cmd.Context(), src, ref, selectors)
 	if err != nil {
 		return nil, err
 	}
-	names, pins, _ := parseSelectors(selectors)
-	selected, err := app.Select(all, names)
-	if err != nil {
-		return nil, err
-	}
-	refreshed := false
 	out := make([]config.BundleSkill, len(selected))
 	for i, s := range selected {
-		v := pins[i]
-		if v != "" && v != app.Latest {
-			if err := checkVersion(cmd, a, co, s, v, !refreshed); err != nil {
-				return nil, err
-			}
-			refreshed = true
-		}
-		out[i] = app.NewBundleSkill(co, ref, s, v)
+		out[i] = app.NewBundleSkill(co, ref, s, versions[i])
 	}
 	return out, nil
-}
-
-// checkVersion checks that version is in the history of s in co.
-func checkVersion(cmd *cobra.Command, a *app.App, co *source.Checkout, s skill.Skill, version string, refresh bool) error {
-	vs, err := a.Versions(cmd.Context(), co.URL, co.Ref, s.Path, refresh)
-	if err != nil {
-		return err
-	}
-	known := make([]string, len(vs))
-	for i, v := range vs {
-		if v.Version == version {
-			return nil
-		}
-		known[i] = v.Version
-	}
-	return fmt.Errorf("version %s of %s not found (available: %s)", version, s.Name, strings.Join(known, ", "))
 }
 
 // installedBundleSkills returns the skills installed in the target of scope

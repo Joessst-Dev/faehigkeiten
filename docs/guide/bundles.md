@@ -51,4 +51,5 @@ fgk bundle import go-starter.yaml --name team-go  # …and import it elsewhere
 ```
 
 To share a bundle with a team and keep it up to date for everyone, put it in a
-[bundle repository](./bundle-repositories) instead.
+[bundle repository](./bundle-repositories) instead: `fgk bundle repo publish <bundle> -C <dir>` writes
+it into one (see [Publishing a saved bundle](./bundle-repositories#publishing-a-saved-bundle)).

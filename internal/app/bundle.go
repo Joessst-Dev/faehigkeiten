@@ -178,15 +178,38 @@ func (r *BundleRepo) Resolve(b config.Bundle) (config.Bundle, error) {
 // url become skills of co at ref; other urls are normalized, and in a local
 // bundle directory paths starting with ./ or ../ are relative to it.
 func ReadBundleFile(co *source.Checkout, ref string) (config.BundleFile, error) {
-	repo := source.DisplayName(co.URL)
-	var found []string
-	for _, n := range config.BundleFileNames {
-		// Like SKILL.md files, a bundle file must not be a symlink, which
-		// could point anywhere on disk.
-		if fi, err := os.Lstat(filepath.Join(co.Dir, n)); err == nil && fi.Mode().IsRegular() {
-			found = append(found, n)
-		}
+	return readBundleFile(co, ref, rulesOf(co.URL))
+}
+
+// sourceRules are the sources the bundle file of a bundle repository may
+// name, which depend on where it is read from.
+type sourceRules int
+
+const (
+	// rulesRemote applies to bundle repositories fetched from elsewhere: only
+	// owner/repo and git URLs.
+	rulesRemote sourceRules = iota
+	// rulesFileURL applies to a repository given as a file:// URL: also
+	// absolute paths and file:// URLs.
+	rulesFileURL
+	// rulesDir applies to a bundle directory: also paths relative to it.
+	rulesDir
+)
+
+// rulesOf returns the rules for the bundle file of the bundle repository src.
+func rulesOf(src string) sourceRules {
+	switch {
+	case source.IsLocal(src):
+		return rulesDir
+	case source.IsFileURL(src):
+		return rulesFileURL
 	}
+	return rulesRemote
+}
+
+func readBundleFile(co *source.Checkout, ref string, rules sourceRules) (config.BundleFile, error) {
+	repo := source.DisplayName(co.URL)
+	found := config.BundleFilesIn(co.Dir)
 	switch len(found) {
 	case 0:
 		return config.BundleFile{}, fmt.Errorf("%s is not a bundle repository: it has no %s", repo, strings.Join(config.BundleFileNames, ", "))
@@ -209,7 +232,7 @@ func ReadBundleFile(co *source.Checkout, ref string) (config.BundleFile, error) 
 				s.URL, s.Ref = co.URL, ref
 				continue
 			}
-			if s.URL, err = bundleSkillSource(co, s.URL); err != nil {
+			if s.URL, err = bundleSkillSource(co, s.URL, rules); err != nil {
 				return config.BundleFile{}, fmt.Errorf("%s of %s: skill %s: %w", found[0], repo, s.Name, err)
 			}
 		}
@@ -217,17 +240,17 @@ func ReadBundleFile(co *source.Checkout, ref string) (config.BundleFile, error) 
 	return f, nil
 }
 
-// bundleSkillSource normalizes the url of a skill in the bundle file of co.
-// The working directory never matters. A bundle fetched from elsewhere can
-// only name git URLs and owner/repo: it must not point at directories of the
-// machine it is installed on. Bundles on this machine (a directory, or a
-// repository given as a file:// URL) can also name local sources; in a bundle
-// directory, relative paths are relative to it.
-func bundleSkillSource(co *source.Checkout, url string) (string, error) {
+// bundleSkillSource normalizes the url of a skill in the bundle file of co,
+// read with rules. The working directory never matters. A bundle fetched from
+// elsewhere can only name git URLs and owner/repo: it must not point at
+// directories of the machine it is installed on. Bundles on this machine (a
+// directory, or a repository given as a file:// URL) can also name local
+// sources; in a bundle directory, relative paths are relative to it.
+func bundleSkillSource(co *source.Checkout, url string, rules sourceRules) (string, error) {
 	rel := filepath.FromSlash(url)
 	explicit := rel == "." || rel == ".." || strings.HasPrefix(rel, "."+string(filepath.Separator)) || strings.HasPrefix(rel, ".."+string(filepath.Separator))
 	switch {
-	case source.IsLocal(co.URL):
+	case rules == rulesDir:
 		if filepath.IsAbs(rel) || source.IsFileURL(url) {
 			return source.Normalize(url)
 		}
@@ -240,7 +263,7 @@ func bundleSkillSource(co *source.Checkout, url string) (string, error) {
 		}
 	case explicit:
 		return "", fmt.Errorf("the relative source %s only works in a bundle directory, not in a git repository", url)
-	case source.IsFileURL(co.URL):
+	case rules == rulesFileURL:
 		if filepath.IsAbs(rel) || source.IsFileURL(url) {
 			return source.Normalize(url)
 		}
