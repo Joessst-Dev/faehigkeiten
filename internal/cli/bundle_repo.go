@@ -785,10 +785,11 @@ func runBundleRepoCheck(cmd *cobra.Command, dir string, offline bool) error {
 	if err != nil {
 		return err
 	}
-	file, problems, err := application.CheckBundleDir(cmd.Context(), bundleDir, offline)
+	check, err := application.CheckBundleDir(cmd.Context(), bundleDir, offline)
 	if err != nil {
 		return err
 	}
+	file, problems := check.File, check.Problems
 	out := cmd.OutOrStdout()
 	errorCount, warningCount := 0, 0
 	for _, problem := range problems {

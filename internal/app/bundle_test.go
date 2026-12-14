@@ -70,54 +70,54 @@ var _ = Describe("Bundles", func() {
 
 		It("finds the skills of every source by their path", func() {
 			// when
-			got, items, err := application.LoadBundle(context.Background(), bundle, false)
+			loaded, err := application.LoadBundle(context.Background(), bundle, false)
 
 			// then
 			Expect(err).NotTo(HaveOccurred())
-			Expect(got).To(Equal(bundle))
-			Expect(items).To(HaveLen(5))
-			Expect(items[0].Err).NotTo(HaveOccurred())
-			Expect(items[0].Skill.Name).To(Equal("alpha"))
-			Expect(items[0].Selector()).To(Equal(app.Selector{Version: "1.0.0"}))
-			Expect(items[1].Skill.Name).To(Equal("gamma"))
+			Expect(loaded.Bundle).To(Equal(bundle))
+			Expect(loaded.Items).To(HaveLen(5))
+			Expect(loaded.Items[0].Err).NotTo(HaveOccurred())
+			Expect(loaded.Items[0].Skill.Name).To(Equal("alpha"))
+			Expect(loaded.Items[0].Selector()).To(Equal(app.Selector{Version: "1.0.0"}))
+			Expect(loaded.Items[1].Skill.Name).To(Equal("gamma"))
 		})
 
 		It("finds a moved skill by its name", func() {
 			// when
-			_, items, err := application.LoadBundle(context.Background(), bundle, false)
+			loaded, err := application.LoadBundle(context.Background(), bundle, false)
 
 			// then
 			Expect(err).NotTo(HaveOccurred())
-			Expect(items[2].Err).NotTo(HaveOccurred())
-			Expect(items[2].Skill.Path).To(Equal("moved/beta"), "a moved skill is found by its name")
+			Expect(loaded.Items[2].Err).NotTo(HaveOccurred())
+			Expect(loaded.Items[2].Skill.Path).To(Equal("moved/beta"), "a moved skill is found by its name")
 		})
 
 		It("fetches each source once", func() {
 			// when
-			_, items, err := application.LoadBundle(context.Background(), bundle, false)
+			loaded, err := application.LoadBundle(context.Background(), bundle, false)
 
 			// then
 			Expect(err).NotTo(HaveOccurred())
-			Expect(items[2].Checkout).To(BeIdenticalTo(items[0].Checkout), "a source is fetched once")
+			Expect(loaded.Items[2].Checkout).To(BeIdenticalTo(loaded.Items[0].Checkout), "a source is fetched once")
 		})
 
 		It("reports skills missing from their source", func() {
 			// when
-			_, items, err := application.LoadBundle(context.Background(), bundle, false)
+			loaded, err := application.LoadBundle(context.Background(), bundle, false)
 
 			// then
 			Expect(err).NotTo(HaveOccurred())
-			Expect(items[3].Err).To(MatchError(ContainSubstring("skill missing not found")))
+			Expect(loaded.Items[3].Err).To(MatchError(ContainSubstring("skill missing not found")))
 		})
 
 		It("reports sources that cannot be fetched", func() {
 			// when
-			_, items, err := application.LoadBundle(context.Background(), bundle, false)
+			loaded, err := application.LoadBundle(context.Background(), bundle, false)
 
 			// then
 			Expect(err).NotTo(HaveOccurred())
-			Expect(items[4].Err).To(HaveOccurred())
-			Expect(items[4].Checkout).To(BeNil())
+			Expect(loaded.Items[4].Err).To(HaveOccurred())
+			Expect(loaded.Items[4].Checkout).To(BeNil())
 		})
 	})
 
@@ -137,19 +137,25 @@ var _ = Describe("Bundles", func() {
 			Expect(err).NotTo(HaveOccurred())
 		})
 
+		// linkedBundle is a linked bundle and the skills its bundle file lists.
+		type linkedBundle struct {
+			bundle config.Bundle
+			skills []config.BundleSkill
+		}
+
 		// link reads the bundle repository sourceURL and links its bundle pick
 		// (or its only one) under name, returning the skills the file lists.
-		link := func(sourceURL, pick, name string) (config.Bundle, []config.BundleSkill, error) {
+		link := func(sourceURL, pick, name string) (linkedBundle, error) {
 			bundleRepo, err := application.ReadBundleRepo(context.Background(), sourceURL, "", true)
 			if err != nil {
-				return config.Bundle{}, nil, err
+				return linkedBundle{}, err
 			}
 			fileBundle, err := bundleRepo.Bundle(pick)
 			if err != nil {
-				return config.Bundle{}, nil, err
+				return linkedBundle{}, err
 			}
 			linked, err := bundleRepo.Link(fileBundle, name)
-			return linked, fileBundle.Skills, err
+			return linkedBundle{bundle: linked, skills: fileBundle.Skills}, err
 		}
 
 		Describe("a linked bundle", func() {
@@ -161,12 +167,12 @@ var _ = Describe("Bundles", func() {
 
 			It("is named after the repository and lists the skills of its bundle file", func() {
 				// when
-				linked, skills, err := link(repoURL, "", "")
+				linked, err := link(repoURL, "", "")
 
 				// then
 				Expect(err).NotTo(HaveOccurred())
-				Expect(linked).To(Equal(config.Bundle{Name: "my-bundle", Source: repoURL}), "named after the repository")
-				Expect(skills).To(Equal([]config.BundleSkill{
+				Expect(linked.bundle).To(Equal(config.Bundle{Name: "my-bundle", Source: repoURL}), "named after the repository")
+				Expect(linked.skills).To(Equal([]config.BundleSkill{
 					{Name: "ours", URL: repoURL, Path: "skills/ours"},
 					{Name: "gamma", URL: testutil.FileURL(other), Path: "gamma"},
 				}))
@@ -174,68 +180,68 @@ var _ = Describe("Bundles", func() {
 
 			It("loads the skills of its bundle file", func() {
 				// given
-				linked, skills, err := link(repoURL, "", "")
+				linked, err := link(repoURL, "", "")
 				Expect(err).NotTo(HaveOccurred())
 
 				// when
-				got, items, err := application.LoadBundle(context.Background(), linked, false)
+				loaded, err := application.LoadBundle(context.Background(), linked.bundle, false)
 
 				// then
 				Expect(err).NotTo(HaveOccurred())
-				Expect(got.Description).To(Equal("Team skills"))
-				Expect(got.Skills).To(Equal(skills))
-				Expect(items).To(HaveLen(2))
-				Expect(items[0].Err).NotTo(HaveOccurred())
-				Expect(items[0].Skill.Name).To(Equal("ours"))
-				Expect(items[0].Checkout.URL).To(Equal(repoURL))
-				Expect(items[1].Skill.Name).To(Equal("gamma"))
+				Expect(loaded.Bundle.Description).To(Equal("Team skills"))
+				Expect(loaded.Bundle.Skills).To(Equal(linked.skills))
+				Expect(loaded.Items).To(HaveLen(2))
+				Expect(loaded.Items[0].Err).NotTo(HaveOccurred())
+				Expect(loaded.Items[0].Skill.Name).To(Equal("ours"))
+				Expect(loaded.Items[0].Checkout.URL).To(Equal(repoURL))
+				Expect(loaded.Items[1].Skill.Name).To(Equal("gamma"))
 			})
 
 			It("reads changes of the bundle file on refresh", func() {
 				// given
-				linked, _, err := link(repoURL, "", "")
+				linked, err := link(repoURL, "", "")
 				Expect(err).NotTo(HaveOccurred())
-				_, _, err = application.LoadBundle(context.Background(), linked, false)
+				_, err = application.LoadBundle(context.Background(), linked.bundle, false)
 				Expect(err).NotTo(HaveOccurred())
 				Expect(testutil.Commit(repo, bundleDir, map[string]string{
 					".bundle.yaml": "name: team\nskills:\n  - {name: ours, path: skills/ours, version: 1.0.0}\n",
 				}, "pin")).To(Succeed())
-				linked.Description = "Mine"
+				linked.bundle.Description = "Mine"
 
 				// when
-				got, items, err := application.LoadBundle(context.Background(), linked, true)
+				loaded, err := application.LoadBundle(context.Background(), linked.bundle, true)
 
 				// then
 				Expect(err).NotTo(HaveOccurred())
-				Expect(got.Name).To(Equal("my-bundle"), "the local name is kept")
-				Expect(got.Description).To(Equal("Mine"), "a local description wins")
-				Expect(items).To(HaveLen(1))
-				Expect(items[0].Selector()).To(Equal(app.Selector{Version: "1.0.0"}))
+				Expect(loaded.Bundle.Name).To(Equal("my-bundle"), "the local name is kept")
+				Expect(loaded.Bundle.Description).To(Equal("Mine"), "a local description wins")
+				Expect(loaded.Items).To(HaveLen(1))
+				Expect(loaded.Items[0].Selector()).To(Equal(app.Selector{Version: "1.0.0"}))
 			})
 
 			It("takes the name of the bundle file", func() {
 				// given
-				_, _, err := link(repoURL, "", "")
+				_, err := link(repoURL, "", "")
 				Expect(err).NotTo(HaveOccurred())
 				Expect(testutil.Commit(repo, bundleDir, map[string]string{
 					".bundle.yaml": "name: team\nskills:\n  - {name: ours, path: skills/ours, version: 1.0.0}\n",
 				}, "pin")).To(Succeed())
 
 				// when
-				linked, _, err := link(repoURL, "", "")
+				linked, err := link(repoURL, "", "")
 
 				// then
 				Expect(err).NotTo(HaveOccurred())
-				Expect(linked.Name).To(Equal("team"), "the name of the bundle file")
+				Expect(linked.bundle.Name).To(Equal("team"), "the name of the bundle file")
 			})
 
 			It("takes the name it is given", func() {
 				// when
-				linked, _, err := link(repoURL, "", "other")
+				linked, err := link(repoURL, "", "other")
 
 				// then
 				Expect(err).NotTo(HaveOccurred())
-				Expect(linked.Name).To(Equal("other"))
+				Expect(linked.bundle.Name).To(Equal("other"))
 			})
 		})
 
@@ -246,11 +252,11 @@ var _ = Describe("Bundles", func() {
 			})).To(Succeed())
 
 			// when
-			_, skills, err := link(bundleDir, "", "")
+			linked, err := link(bundleDir, "", "")
 
 			// then
 			Expect(err).NotTo(HaveOccurred())
-			Expect(skills[0].URL).To(Equal(other))
+			Expect(linked.skills[0].URL).To(Equal(other))
 		})
 
 		It("refuses relative sources in git repositories", func() {
@@ -261,7 +267,7 @@ var _ = Describe("Bundles", func() {
 			Expect(testutil.Commit(repo, bundleDir, map[string]string{}, "relative")).To(Succeed())
 
 			// when
-			_, _, err := link(testutil.FileURL(bundleDir), "", "")
+			_, err := link(testutil.FileURL(bundleDir), "", "")
 
 			// then
 			Expect(err).To(MatchError(ContainSubstring("only works in a bundle directory")))
@@ -275,11 +281,11 @@ var _ = Describe("Bundles", func() {
 			})).To(Succeed())
 
 			// when
-			_, skills, err := link(bundleDir, "", "")
+			linked, err := link(bundleDir, "", "")
 
 			// then
 			Expect(err).NotTo(HaveOccurred())
-			Expect(skills[0].URL).To(Equal(upper))
+			Expect(linked.skills[0].URL).To(Equal(upper))
 		})
 
 		It("never resolves skill sources against the working directory", func() {
@@ -292,12 +298,12 @@ var _ = Describe("Bundles", func() {
 			Expect(os.MkdirAll(filepath.Join(filepath.Dir(one), "x", "other"), 0o755)).To(Succeed())
 
 			// when
-			_, skills, err := link(bundleDir, "", "")
+			linked, err := link(bundleDir, "", "")
 
 			// then
 			Expect(err).NotTo(HaveOccurred())
-			Expect(skills[0].URL).To(Equal(filepath.Join(bundleDir, "tools")), "relative to the bundle directory")
-			Expect(skills[1].URL).To(Equal("https://github.com/x/other"), "not the directory x/other of the working directory")
+			Expect(linked.skills[0].URL).To(Equal(filepath.Join(bundleDir, "tools")), "relative to the bundle directory")
+			Expect(linked.skills[1].URL).To(Equal("https://github.com/x/other"), "not the directory x/other of the working directory")
 		})
 
 		DescribeTable("refuses local sources in bundles fetched from elsewhere",
@@ -419,7 +425,7 @@ var _ = Describe("Bundles", func() {
 				Expect(testutil.WriteFiles(bundleDir, files)).To(Succeed())
 
 				// when
-				_, _, err := link(bundleDir, "", "")
+				_, err := link(bundleDir, "", "")
 
 				// then
 				Expect(err).To(MatchError(ContainSubstring(message)))
@@ -434,7 +440,7 @@ var _ = Describe("Bundles", func() {
 				Expect(testutil.WriteFiles(bundleDir, files)).To(Succeed())
 
 				// when
-				_, _, err := application.LoadBundle(context.Background(), config.Bundle{Name: "b", Source: bundleDir}, false)
+				_, err := application.LoadBundle(context.Background(), config.Bundle{Name: "b", Source: bundleDir}, false)
 
 				// then
 				Expect(err).To(MatchError(ContainSubstring(message)))
@@ -522,14 +528,14 @@ var _ = Describe("Bundles", func() {
 				linked := config.Bundle{Name: "frontend", Source: repoURL, RepoBundle: "web"}
 
 				// when
-				got, items, err := application.LoadBundle(context.Background(), linked, false)
+				loaded, err := application.LoadBundle(context.Background(), linked, false)
 
 				// then
 				Expect(err).NotTo(HaveOccurred())
-				Expect(got.Name).To(Equal("frontend"))
-				Expect(items).To(HaveLen(2))
-				Expect(items[0].Selector()).To(Equal(app.Selector{Version: "1.0.0"}))
-				Expect(items[1].Skill.Name).To(Equal("gamma"))
+				Expect(loaded.Bundle.Name).To(Equal("frontend"))
+				Expect(loaded.Items).To(HaveLen(2))
+				Expect(loaded.Items[0].Selector()).To(Equal(app.Selector{Version: "1.0.0"}))
+				Expect(loaded.Items[1].Skill.Name).To(Equal("gamma"))
 			})
 
 			It("resolves the bundle named of a repository given directly", func() {

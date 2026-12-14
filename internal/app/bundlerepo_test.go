@@ -163,11 +163,11 @@ var _ = Describe("Bundle directories", func() {
 			Expect(err).NotTo(HaveOccurred())
 
 			// when
-			_, problems, err := application.CheckBundleDir(ctx, bundleDir, false)
+			check, err := application.CheckBundleDir(ctx, bundleDir, false)
 
 			// then
 			Expect(err).NotTo(HaveOccurred())
-			Expect(problemsOf(problems)).To(Equal([]string{"warning: our-conventions: skills/our-conventions is in no bundle"}))
+			Expect(problemsOf(check.Problems)).To(Equal([]string{"warning: our-conventions: skills/our-conventions is in no bundle"}))
 		})
 
 		Context("with skills that cannot be installed", func() {
@@ -184,11 +184,11 @@ var _ = Describe("Bundle directories", func() {
 
 			It("reports skills not found and versions not in their history", func() {
 				// when
-				_, problems, err := application.CheckBundleDir(ctx, bundleDir, false)
+				check, err := application.CheckBundleDir(ctx, bundleDir, false)
 
 				// then
 				Expect(err).NotTo(HaveOccurred())
-				Expect(problemsOf(problems)).To(ConsistOf(
+				Expect(problemsOf(check.Problems)).To(ConsistOf(
 					"error: bundle team: alpha: version 9.9.9 of alpha not found (available: 1.0.0)",
 					"error: bundle team: gone: skill gone not found in one",
 				))
@@ -196,11 +196,11 @@ var _ = Describe("Bundle directories", func() {
 
 			It("checks only the skills of the directory offline", func() {
 				// when
-				_, problems, err := application.CheckBundleDir(ctx, bundleDir, true)
+				check, err := application.CheckBundleDir(ctx, bundleDir, true)
 
 				// then
 				Expect(err).NotTo(HaveOccurred())
-				Expect(problems).To(BeEmpty(), "offline, only the skills of the directory are checked")
+				Expect(check.Problems).To(BeEmpty(), "offline, only the skills of the directory are checked")
 			})
 		})
 
@@ -349,11 +349,11 @@ var _ = Describe("Bundle directories", func() {
 			Expect(err).NotTo(HaveOccurred())
 
 			// when
-			_, problems, err := application.CheckBundleDir(ctx, rootDir, true)
+			check, err := application.CheckBundleDir(ctx, rootDir, true)
 
 			// then
 			Expect(err).NotTo(HaveOccurred())
-			Expect(problemsOf(problems)).To(Equal([]string{"warning: root: . has changes that are not committed"}))
+			Expect(problemsOf(check.Problems)).To(Equal([]string{"warning: root: . has changes that are not committed"}))
 		})
 
 		It("links to its origin", func() {
@@ -367,11 +367,11 @@ var _ = Describe("Bundle directories", func() {
 
 		It("finds no problems in a committed bundle file", func() {
 			// when
-			_, problems, err := application.CheckBundleDir(ctx, bundleDir, true)
+			check, err := application.CheckBundleDir(ctx, bundleDir, true)
 
 			// then
 			Expect(err).NotTo(HaveOccurred())
-			Expect(problems).To(BeEmpty())
+			Expect(check.Problems).To(BeEmpty())
 		})
 
 		It("checks versions in its history and warns about changes not committed", func() {
@@ -381,11 +381,11 @@ var _ = Describe("Bundle directories", func() {
 			Expect(testutil.WriteFiles(dir, map[string]string{"skills/ours/notes.md": "x"})).To(Succeed())
 
 			// when
-			_, problems, err := application.CheckBundleDir(ctx, bundleDir, true)
+			check, err := application.CheckBundleDir(ctx, bundleDir, true)
 
 			// then
 			Expect(err).NotTo(HaveOccurred())
-			Expect(problemsOf(problems)).To(ConsistOf(
+			Expect(problemsOf(check.Problems)).To(ConsistOf(
 				"error: bundle go: ours: version 0.2.0 of ours not found (available: 0.1.0)",
 				"warning: .bundle.yaml has changes that are not committed",
 				"warning: ours: skills/ours has changes that are not committed",

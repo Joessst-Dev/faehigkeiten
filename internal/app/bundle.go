@@ -46,18 +46,28 @@ func (it BundleItem) Selector() Selector { return Selector{Version: it.Entry.Ver
 // with the skills it installs, and the items include its inherited skills and,
 // after the others, those it excludes. The error reports a bundle repository,
 // bundle file or parent that could not be read.
-func (a *App) LoadBundle(ctx context.Context, bundle config.Bundle, refresh bool) (config.Bundle, []BundleItem, error) {
+func (a *App) LoadBundle(ctx context.Context, bundle config.Bundle, refresh bool) (LoadedBundle, error) {
 	return a.loadBundle(a.newExpander(ctx, refresh, false), bundle)
 }
 
+// LoadedBundle is a bundle, resolved and expanded, with its skills as found
+// in their sources.
+type LoadedBundle struct {
+	// Bundle is the bundle with the skills it installs. When loading fails,
+	// it is the bundle as far as it was resolved.
+	Bundle config.Bundle
+	// Items are its skills, inherited and own ones, then the excluded ones.
+	Items []BundleItem
+}
+
 // loadBundle is LoadBundle with bundleExpander, whose sources it shares.
-func (a *App) loadBundle(bundleExpander *expander, bundle config.Bundle) (config.Bundle, []BundleItem, error) {
+func (a *App) loadBundle(bundleExpander *expander, bundle config.Bundle) (LoadedBundle, error) {
 	expanded, err := bundleExpander.root(bundle)
 	if err != nil {
 		if expanded != nil {
 			bundle = expanded.Bundle
 		}
-		return bundle, nil, err
+		return LoadedBundle{Bundle: bundle}, err
 	}
 	entries := make([]ExpandedSkill, 0, len(expanded.Bundle.Skills)+len(expanded.Excluded))
 	for i, bundleSkill := range expanded.Bundle.Skills {
@@ -70,15 +80,15 @@ func (a *App) loadBundle(bundleExpander *expander, bundle config.Bundle) (config
 		items[i].Entry, items[i].From, items[i].Excluded = bundleSkill, entry.From, i >= len(expanded.Bundle.Skills)
 		// The skills of a bundle repository itself come from its checkout,
 		// which the expander loaded with the same source and ref.
-		checkout, skills, err := bundleExpander.sources.load(bundleExpander.ctx, bundleSkill.URL, bundleSkill.Ref)
+		loaded, err := bundleExpander.sources.load(bundleExpander.ctx, bundleSkill.URL, bundleSkill.Ref)
 		if err != nil {
 			items[i].Err = err
 			continue
 		}
-		items[i].Checkout = checkout
-		items[i].Skill, items[i].Err = findBundleSkill(skills, bundleSkill)
+		items[i].Checkout = loaded.Checkout
+		items[i].Skill, items[i].Err = findBundleSkill(loaded.Skills, bundleSkill)
 	}
-	return expanded.Bundle, items, nil
+	return LoadedBundle{Bundle: expanded.Bundle, Items: items}, nil
 }
 
 // ResolveBundle returns bundle expanded (see ExpandBundle): a linked bundle with the
@@ -109,11 +119,11 @@ type BundleRepo struct {
 // ref ("" for the default branch), updating a cached clone when refresh is set,
 // and reads its bundle file.
 func (a *App) ReadBundleRepo(ctx context.Context, sourceURL, ref string, refresh bool) (*BundleRepo, error) {
-	checkout, _, err := a.Load(ctx, sourceURL, ref, refresh)
+	loaded, err := a.Load(ctx, sourceURL, ref, refresh)
 	if err != nil {
 		return nil, err
 	}
-	return newBundleRepo(sourceURL, ref, checkout)
+	return newBundleRepo(sourceURL, ref, loaded.Checkout)
 }
 
 // newBundleRepo reads the bundle file of checkout, the checkout of sourceURL

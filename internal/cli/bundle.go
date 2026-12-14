@@ -295,13 +295,13 @@ func runBundleAdd(cmd *cobra.Command, args []string, options *bundleAddOptions) 
 // selectors (skill[@version]) as bundle skills. Versions are checked against
 // the history of each skill.
 func sourceBundleSkills(cmd *cobra.Command, application *app.App, sourceArg, ref string, selectors []string) ([]config.BundleSkill, error) {
-	checkout, selected, versions, err := application.SelectVersions(cmd.Context(), sourceArg, ref, selectors)
+	selected, err := application.SelectVersions(cmd.Context(), sourceArg, ref, selectors)
 	if err != nil {
 		return nil, err
 	}
-	bundleSkills := make([]config.BundleSkill, len(selected))
-	for i, selectedSkill := range selected {
-		bundleSkills[i] = app.NewBundleSkill(checkout, ref, selectedSkill, versions[i])
+	bundleSkills := make([]config.BundleSkill, len(selected.Skills))
+	for i, selectedSkill := range selected.Skills {
+		bundleSkills[i] = app.NewBundleSkill(selected.Checkout, ref, selectedSkill, selected.Versions[i])
 	}
 	return bundleSkills, nil
 }
@@ -709,7 +709,8 @@ func runBundleInstall(cmd *cobra.Command, arg string, options *bundleInstallOpti
 // bundleInstallItems loads the skills of chosen that it does not exclude, and
 // fails when there are none.
 func bundleInstallItems(cmd *cobra.Command, application *app.App, chosen config.Bundle) (config.Bundle, []app.BundleItem, error) {
-	loaded, items, err := application.LoadBundle(cmd.Context(), chosen, true)
+	loadedBundle, err := application.LoadBundle(cmd.Context(), chosen, true)
+	loaded, items := loadedBundle.Bundle, loadedBundle.Items
 	if err != nil {
 		return loaded, nil, err
 	}

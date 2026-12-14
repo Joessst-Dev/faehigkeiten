@@ -51,7 +51,8 @@ func licenseOfInstalled(screenEnv *env, installer *install.Installer, installed 
 	switch installed := installed.(type) {
 	case lock.Entry:
 		return newLicenseScreen(screenEnv, installed.Name, func() (string, string, error) {
-			return screenEnv.app.EntryLicenseText(screenEnv.ctx, installer, installed)
+			license, err := screenEnv.app.EntryLicenseText(screenEnv.ctx, installer, installed)
+			return license.Text, license.Note, err
 		})
 	case install.Found:
 		return newLicenseScreen(screenEnv, installed.Name, noNote(func() (string, error) { return app.FoundLicenseText(installed) }))

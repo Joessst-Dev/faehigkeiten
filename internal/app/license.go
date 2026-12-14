@@ -69,28 +69,36 @@ func FoundLicenseText(found install.Found) (string, error) {
 // SkillLicenseText returns the license text of the skill named name (its
 // name, path or directory name) in the branch or tag ref of sourceURL.
 func (a *App) SkillLicenseText(ctx context.Context, sourceURL, ref, name string) (string, error) {
-	checkout, found, err := a.FindSkill(ctx, sourceURL, ref, name, false)
+	found, err := a.FindSkill(ctx, sourceURL, ref, name, false)
 	if err != nil {
 		return "", err
 	}
-	text, err := LicenseText(checkout.Dir, found.License)
+	text, err := LicenseText(found.Checkout.Dir, found.Skill.License)
 	if err != nil {
-		return "", fmt.Errorf("%s: %w", found.Name, err)
+		return "", fmt.Errorf("%s: %w", found.Skill.Name, err)
 	}
 	return text, nil
 }
 
+// EntryLicense is the license text of an installed skill.
+type EntryLicense struct {
+	Text string
+	// Note is set when the text comes from another version than the
+	// installed one, and says why.
+	Note string
+}
+
 // EntryLicenseText returns the license text of an installed skill. License
 // files inside the skill are read from the installed copy; others, such as a
-// repository's root license, from the source at the installed commit. note
+// repository's root license, from the source at the installed commit. Note
 // is set when the text comes from another version than the installed one.
-func (a *App) EntryLicenseText(ctx context.Context, installer *install.Installer, entry lock.Entry) (text, note string, err error) {
+func (a *App) EntryLicenseText(ctx context.Context, installer *install.Installer, entry lock.Entry) (EntryLicense, error) {
 	if entry.NoLicense {
-		return "", "", ErrNoLicense
+		return EntryLicense{}, ErrNoLicense
 	}
 	dir, err := installer.InstalledDir(entry)
 	if err != nil {
-		return "", "", err
+		return EntryLicense{}, err
 	}
 	license := install.License(entry)
 	switch {
@@ -98,7 +106,7 @@ func (a *App) EntryLicenseText(ctx context.Context, installer *install.Installer
 		return a.unrecordedLicenseText(ctx, installer, entry, dir)
 	case license.File == "":
 		text, err := LicenseText(dir, license)
-		return text, "", err
+		return EntryLicense{Text: text}, err
 	case inSkill(entry.Path, license.File):
 		relativePath, _ := strings.CutPrefix(license.File, path.Clean(entry.Path)+"/")
 		text, err := LicenseText(dir, skill.License{File: relativePath})
@@ -107,10 +115,10 @@ func (a *App) EntryLicenseText(ctx context.Context, installer *install.Installer
 			// different content.
 			return a.sourceLicenseFile(ctx, entry, license.File)
 		}
-		return text, "", err
+		return EntryLicense{Text: text}, err
 	case entry.Source == "":
 		text, err := LicenseText(dir, skill.License{ID: license.ID})
-		return text, "", err
+		return EntryLicense{Text: text}, err
 	}
 	return a.sourceLicenseFile(ctx, entry, license.File)
 }
@@ -118,17 +126,17 @@ func (a *App) EntryLicenseText(ctx context.Context, installer *install.Installer
 // unrecordedLicenseText returns the license text of entry, installed in dir,
 // whose license was recorded by an older version: it looks at the installed
 // copy, then at the source it came from.
-func (a *App) unrecordedLicenseText(ctx context.Context, installer *install.Installer, entry lock.Entry, dir string) (text, note string, err error) {
+func (a *App) unrecordedLicenseText(ctx context.Context, installer *install.Installer, entry lock.Entry, dir string) (EntryLicense, error) {
 	installed, err := installer.InstalledSkill(entry)
 	if err != nil {
-		return "", "", err
+		return EntryLicense{}, err
 	}
 	if installed.License.Label() != "" || entry.Source == "" {
 		text, err := LicenseText(dir, installed.License)
-		return text, "", err
+		return EntryLicense{Text: text}, err
 	}
-	text, err = a.resolveSourceLicense(ctx, entry)
-	return text, "", err
+	text, err := a.resolveSourceLicense(ctx, entry)
+	return EntryLicense{Text: text}, err
 }
 
 func inSkill(skillPath, file string) bool {
@@ -141,29 +149,31 @@ func inSkill(skillPath, file string) bool {
 // commit. When the commit cannot be fetched, e.g. because the history was
 // rewritten or is not cached offline, it reads the file from the latest
 // checkout and says so in note: the source may have been relicensed since.
-func (a *App) sourceLicenseFile(ctx context.Context, entry lock.Entry, file string) (text, note string, err error) {
+func (a *App) sourceLicenseFile(ctx context.Context, entry lock.Entry, file string) (EntryLicense, error) {
 	license := skill.License{File: file}
 	latest, latestErr := a.Sources.Fetch(ctx, entry.Source, entry.Ref, false)
 	if latestErr == nil && (entry.Commit == "" || latest.Commit == entry.Commit) {
 		text, err := LicenseText(latest.Dir, license)
-		return text, "", err
+		return EntryLicense{Text: text}, err
 	}
 	if entry.Commit == "" {
-		return "", "", latestErr
+		return EntryLicense{}, latestErr
 	}
 	checkout, commitErr := a.Sources.FetchCommit(ctx, entry.Source, entry.Ref, entry.Commit, entry.Path)
 	if commitErr == nil {
 		text, err := LicenseText(checkout.Dir, license)
-		return text, "", err
+		return EntryLicense{Text: text}, err
 	}
 	if latestErr != nil {
-		return "", "", errors.Join(commitErr, latestErr)
+		return EntryLicense{}, errors.Join(commitErr, latestErr)
 	}
-	if text, err = LicenseText(latest.Dir, license); err != nil {
-		return "", "", errors.Join(commitErr, err)
+	text, err := LicenseText(latest.Dir, license)
+	if err != nil {
+		return EntryLicense{}, errors.Join(commitErr, err)
 	}
-	return text, fmt.Sprintf("the installed commit %s is unavailable (%v); this is the license file of the latest version, which may differ",
-		source.ShortCommit(entry.Commit), commitErr), nil
+	note := fmt.Sprintf("the installed commit %s is unavailable (%v); this is the license file of the latest version, which may differ",
+		source.ShortCommit(entry.Commit), commitErr)
+	return EntryLicense{Text: text, Note: note}, nil
 }
 
 // resolveSourceLicense resolves the license of entry, recorded without one,
@@ -172,19 +182,19 @@ func (a *App) sourceLicenseFile(ctx context.Context, entry lock.Entry, file stri
 // one; only skills installed without a known commit use the latest checkout.
 func (a *App) resolveSourceLicense(ctx context.Context, entry lock.Entry) (string, error) {
 	if entry.Commit != "" {
-		checkout, loadedSkill, err := a.LoadCommit(ctx, entry.Source, entry.Ref, entry.Path, entry.Commit)
+		found, err := a.LoadCommit(ctx, entry.Source, entry.Ref, entry.Path, entry.Commit)
 		if err != nil {
 			return "", err
 		}
-		return LicenseText(checkout.Dir, loadedSkill.License)
+		return LicenseText(found.Checkout.Dir, found.Skill.License)
 	}
-	checkout, skills, err := a.Load(ctx, entry.Source, entry.Ref, false)
+	loaded, err := a.Load(ctx, entry.Source, entry.Ref, false)
 	if err != nil {
 		return "", err
 	}
-	index := slices.IndexFunc(skills, func(candidate skill.Skill) bool { return candidate.Path == entry.Path })
+	index := slices.IndexFunc(loaded.Skills, func(candidate skill.Skill) bool { return candidate.Path == entry.Path })
 	if index < 0 {
 		return "", fmt.Errorf("skill %s no longer found at %s", entry.Name, entry.Path)
 	}
-	return LicenseText(checkout.Dir, skills[index].License)
+	return LicenseText(loaded.Checkout.Dir, loaded.Skills[index].License)
 }

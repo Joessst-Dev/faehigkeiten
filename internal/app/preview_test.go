@@ -138,10 +138,10 @@ var _ = Describe("Preview", func() {
 			installer, err = application.Installer(target)
 			Expect(err).NotTo(HaveOccurred())
 
-			var pdf skill.Skill
-			sourceCheckout, pdf, err = application.FindSkill(ctx, origin, "", "pdf", false)
+			pdf, err := application.FindSkill(ctx, origin, "", "pdf", false)
 			Expect(err).NotTo(HaveOccurred())
-			request, err := application.Prepare(ctx, installer, sourceCheckout, pdf, app.Selector{Version: "1.0.0"}, true)
+			sourceCheckout = pdf.Checkout
+			request, err := application.Prepare(ctx, installer, sourceCheckout, pdf.Skill, app.Selector{Version: "1.0.0"}, true)
 			Expect(err).NotTo(HaveOccurred())
 			claude, _ := application.Agents.Get("claude-code")
 			request.Agents, request.Tracking = []agent.Agent{claude}, lock.TrackVersion
@@ -227,11 +227,11 @@ var _ = Describe("Preview", func() {
 
 		It("previews installed skills", func() {
 			// given
-			checkout, other, err := application.FindSkill(context.Background(), repo, "", "other", false)
+			other, err := application.FindSkill(context.Background(), repo, "", "other", false)
 			Expect(err).NotTo(HaveOccurred())
 			claude, ok := application.Agents.Get("claude-code")
 			Expect(ok).To(BeTrue())
-			entry, err := installer.Install(install.Request{Checkout: checkout, Skill: other, Agents: []agent.Agent{claude}, Tracking: lock.TrackHash})
+			entry, err := installer.Install(install.Request{Checkout: other.Checkout, Skill: other.Skill, Agents: []agent.Agent{claude}, Tracking: lock.TrackHash})
 			Expect(err).NotTo(HaveOccurred())
 
 			// when

@@ -9,7 +9,6 @@ import (
 	"sync/atomic"
 
 	"github.com/Joessst-Dev/faehigkeiten/internal/config"
-	"github.com/Joessst-Dev/faehigkeiten/internal/skill"
 	"github.com/Joessst-Dev/faehigkeiten/internal/source"
 )
 
@@ -56,7 +55,7 @@ func (a *App) ExpandBundle(ctx context.Context, bundle config.Bundle, refresh bo
 type sourceCache struct {
 	app     *App
 	refresh bool
-	loads   memo[loaded]
+	loads   memo[LoadedSource]
 	// fetched counts the sources fetched, for tests.
 	fetched atomic.Int32
 }
@@ -67,13 +66,11 @@ func (a *App) newSourceCache(refresh bool) *sourceCache {
 
 // load fetches sourceURL at the branch or tag ref and discovers its skills,
 // like App.Load, once per source and ref.
-func (c *sourceCache) load(ctx context.Context, sourceURL, ref string) (*source.Checkout, []skill.Skill, error) {
-	cached, err := c.loads.get(ctx, sourceKeyOf(sourceURL)+"\x00"+ref, func() (loaded, error) {
+func (c *sourceCache) load(ctx context.Context, sourceURL, ref string) (LoadedSource, error) {
+	return c.loads.get(ctx, sourceKeyOf(sourceURL)+"\x00"+ref, func() (LoadedSource, error) {
 		c.fetched.Add(1)
-		checkout, skills, err := c.app.Load(ctx, sourceURL, ref, c.refresh)
-		return loaded{checkout, skills}, err
+		return c.app.Load(ctx, sourceURL, ref, c.refresh)
 	})
-	return cached.checkout, cached.skills, err
 }
 
 // sourceKeyOf is the normalized source sourceURL as sourceCache keys it: remote
@@ -108,7 +105,7 @@ func (c *sourceCache) prefetch(ctx context.Context, refs []sourceRef) {
 		semaphore <- struct{}{}
 		workers.Go(func() {
 			defer func() { <-semaphore }()
-			_, _, _ = c.load(ctx, fetch.url, fetch.ref)
+			_, _ = c.load(ctx, fetch.url, fetch.ref)
 		})
 	}
 	workers.Wait()
@@ -146,11 +143,11 @@ func (x *expander) repo(sourceURL, ref string) (*BundleRepo, error) {
 	if bundleRepo, ok := x.repos[repoKey(sourceURL, ref)]; ok {
 		return bundleRepo, nil
 	}
-	checkout, _, err := x.sources.load(x.ctx, sourceURL, ref)
+	loaded, err := x.sources.load(x.ctx, sourceURL, ref)
 	if err != nil {
 		return nil, err
 	}
-	bundleRepo, err := newBundleRepo(sourceURL, ref, checkout)
+	bundleRepo, err := newBundleRepo(sourceURL, ref, loaded.Checkout)
 	if err != nil {
 		return nil, err
 	}
@@ -179,18 +176,18 @@ func (x *expander) root(bundle config.Bundle) (*Expanded, error) {
 // run expands current, the bundle being expanded.
 func (x *expander) run(current node) (*Expanded, error) {
 	expanded := &Expanded{Bundle: current.bundle}
-	skills, excluded, unmatched, err := x.expand(current)
+	result, err := x.expand(current)
 	if err != nil {
 		return expanded, err
 	}
-	expanded.From = make([]string, len(skills))
-	if len(skills) > 0 {
-		expanded.Bundle.Skills = make([]config.BundleSkill, len(skills))
+	expanded.From = make([]string, len(result.skills))
+	if len(result.skills) > 0 {
+		expanded.Bundle.Skills = make([]config.BundleSkill, len(result.skills))
 	} // else nil or empty, as it was
-	for i, expandedSkill := range skills {
+	for i, expandedSkill := range result.skills {
 		expanded.Bundle.Skills[i], expanded.From[i] = expandedSkill.Skill, expandedSkill.From
 	}
-	expanded.Excluded, expanded.Unmatched = excluded, unmatched
+	expanded.Excluded, expanded.Unmatched = result.excluded, result.unmatched
 	return expanded, nil
 }
 
@@ -202,32 +199,42 @@ func (n node) identity() string {
 	return repoKey(n.repo.Checkout.URL, n.repo.Ref) + "\x00" + strings.ToLower(n.bundle.Name)
 }
 
+// expansion is the outcome of expanding a bundle or of applying its
+// exclusions.
+type expansion struct {
+	// skills are the skills kept: when expanding, its own and inherited ones.
+	skills []ExpandedSkill
+	// excluded are the inherited skills its exclusions drop.
+	excluded []ExpandedSkill
+	// unmatched are the exclusions that drop nothing.
+	unmatched []config.BundleExclude
+}
+
 // expand returns the skills of current with those it inherits, the inherited
 // skills its exclusions drop and the exclusions that drop nothing.
-func (x *expander) expand(current node) (skills, excluded []ExpandedSkill, unmatched []config.BundleExclude, err error) {
+func (x *expander) expand(current node) (expansion, error) {
 	identity := current.identity()
 	if index := slices.Index(x.stack, identity); index >= 0 {
-		return nil, nil, nil, config.CycleError(append(slices.Clone(x.labels[index:]), current.label))
+		return expansion{}, config.CycleError(append(slices.Clone(x.labels[index:]), current.label))
 	}
 	if len(x.stack) >= maxExtendsDepth {
-		return nil, nil, nil, fmt.Errorf("bundles extend each other more than %d levels deep: %s", maxExtendsDepth, strings.Join(append(x.labels, current.label), " → "))
+		return expansion{}, fmt.Errorf("bundles extend each other more than %d levels deep: %s", maxExtendsDepth, strings.Join(append(x.labels, current.label), " → "))
 	}
 	x.stack, x.labels = append(x.stack, identity), append(x.labels, current.label)
 	defer func() { x.stack, x.labels = x.stack[:len(x.stack)-1], x.labels[:len(x.labels)-1] }()
 
 	inherited, err := x.inherit(current)
 	if err != nil {
-		return nil, nil, nil, err
+		return expansion{}, err
 	}
-	inherited, excluded, unmatched = excludeInherited(inherited, current.bundle.Exclude)
+	result := excludeInherited(inherited, current.bundle.Exclude)
 	for _, own := range current.bundle.Skills {
-		inherited = slices.DeleteFunc(inherited, func(candidate ExpandedSkill) bool { return candidate.Skill.Is(own.URL, own.Path) })
+		result.skills = slices.DeleteFunc(result.skills, func(candidate ExpandedSkill) bool { return candidate.Skill.Is(own.URL, own.Path) })
 	}
-	skills = inherited
 	for _, own := range current.bundle.Skills {
-		skills = append(skills, ExpandedSkill{Skill: own})
+		result.skills = append(result.skills, ExpandedSkill{Skill: own})
 	}
-	return skills, excluded, unmatched, nil
+	return result, nil
 }
 
 // inherit returns the skills current inherits from its parents, merged in
@@ -243,11 +250,11 @@ func (x *expander) inherit(current node) ([]ExpandedSkill, error) {
 		if err != nil {
 			return nil, fmt.Errorf("%s extends %s: %w", current.label, ref, err)
 		}
-		parentSkills, _, _, err := x.expand(parent)
+		parentExpansion, err := x.expand(parent)
 		if err != nil {
 			return nil, err
 		}
-		inherited = mergeInherited(inherited, parentSkills, parent.label)
+		inherited = mergeInherited(inherited, parentExpansion.skills, parent.label)
 	}
 	return inherited, nil
 }
@@ -273,7 +280,9 @@ func mergeInherited(inherited, parentSkills []ExpandedSkill, parentLabel string)
 
 // excludeInherited drops the skills of inherited that excludes match, and
 // returns the rest, the dropped skills and the exclusions that drop nothing.
-func excludeInherited(inherited []ExpandedSkill, excludes []config.BundleExclude) (kept, excluded []ExpandedSkill, unmatched []config.BundleExclude) {
+func excludeInherited(inherited []ExpandedSkill, excludes []config.BundleExclude) expansion {
+	var excluded []ExpandedSkill
+	var unmatched []config.BundleExclude
 	for _, exclude := range excludes {
 		matched := false
 		inherited = slices.DeleteFunc(inherited, func(candidate ExpandedSkill) bool {
@@ -288,7 +297,7 @@ func excludeInherited(inherited []ExpandedSkill, excludes []config.BundleExclude
 			unmatched = append(unmatched, exclude)
 		}
 	}
-	return inherited, excluded, unmatched
+	return expansion{skills: inherited, excluded: excluded, unmatched: unmatched}
 }
 
 // parent returns the bundle ref names as a parent of child.

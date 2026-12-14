@@ -40,11 +40,6 @@ type indexed struct {
 	order map[string]int // registry position by URL
 }
 
-type loaded struct {
-	checkout *source.Checkout
-	skills   []skill.Skill
-}
-
 // NewResolver returns a Resolver for one adopt run.
 func (a *App) NewResolver() *Resolver {
 	return &Resolver{app: a, sources: a.newSourceCache(false)}
@@ -106,8 +101,8 @@ func isContextErr(err error) bool {
 	return errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded)
 }
 
-func (r *Resolver) index(ctx context.Context) (*registry.Index, map[string]int, error) {
-	cached, err := r.searchIndex.get(ctx, "", func() (indexed, error) {
+func (r *Resolver) index(ctx context.Context) (indexed, error) {
+	return r.searchIndex.get(ctx, "", func() (indexed, error) {
 		skillIndex, err := r.app.Index(ctx, false, nil)
 		if err != nil {
 			return indexed{}, err
@@ -120,12 +115,11 @@ func (r *Resolver) index(ctx context.Context) (*registry.Index, map[string]int, 
 		}
 		return indexed{skillIndex.Retain(repos), order}, nil
 	})
-	return cached.index, cached.order, err
 }
 
 // Load fetches a source and discovers its skills, like App.Load, once per
 // source and ref.
-func (r *Resolver) Load(ctx context.Context, sourceURL, ref string) (*source.Checkout, []skill.Skill, error) {
+func (r *Resolver) Load(ctx context.Context, sourceURL, ref string) (LoadedSource, error) {
 	return r.sources.load(ctx, sourceURL, ref)
 }
 
@@ -152,10 +146,11 @@ func (r *Resolver) Candidates(ctx context.Context, found install.Found) ([]Candi
 	if err := found.CheckDirs(); err != nil {
 		return nil, err
 	}
-	skillIndex, order, err := r.index(ctx)
+	searchIndex, err := r.index(ctx)
 	if err != nil {
 		return nil, err
 	}
+	skillIndex, order := searchIndex.index, searchIndex.order
 	localHash, err := r.hash(found.Dirs[0])
 	if err != nil {
 		return nil, err
@@ -181,10 +176,11 @@ func (r *Resolver) Candidates(ctx context.Context, found install.Found) ([]Candi
 // skill, gives a candidate that is not identical.
 func (r *Resolver) candidate(ctx context.Context, entry registry.Entry, localHash string) Candidate {
 	candidate := Candidate{Entry: entry}
-	_, skills, err := r.Load(ctx, entry.Repo.URL, entry.Repo.Ref)
+	loaded, err := r.Load(ctx, entry.Repo.URL, entry.Repo.Ref)
 	if err != nil {
 		return candidate
 	}
+	skills := loaded.Skills
 	index := slices.IndexFunc(skills, func(upstream skill.Skill) bool { return upstream.Path == entry.Path })
 	if index < 0 {
 		return candidate
@@ -215,10 +211,11 @@ func (r *Resolver) ResolveAdopt(ctx context.Context, found install.Found, option
 			ref = candidates[0].Entry.Repo.Ref
 		}
 	}
-	checkout, upstream, err := r.Upstream(ctx, sourceURL, ref, skillPath, found.Name)
+	located, err := r.Upstream(ctx, sourceURL, ref, skillPath, found.Name)
 	if err != nil {
 		return install.AdoptRequest{}, err
 	}
+	checkout, upstream := located.Checkout, &located.Skill
 	if options.IdenticalOnly {
 		if err := r.checkIdenticalCopies(found, checkout, upstream, candidates); err != nil {
 			return install.AdoptRequest{}, err
@@ -282,11 +279,12 @@ func (r *Resolver) checkIdenticalCopies(found install.Found, checkout *source.Ch
 
 // Upstream fetches sourceURL and returns the skill at skillPath, or the skill
 // named name when skillPath is empty.
-func (r *Resolver) Upstream(ctx context.Context, sourceURL, ref, skillPath, name string) (*source.Checkout, *skill.Skill, error) {
-	checkout, skills, err := r.Load(ctx, sourceURL, ref)
+func (r *Resolver) Upstream(ctx context.Context, sourceURL, ref, skillPath, name string) (FoundSkill, error) {
+	loaded, err := r.Load(ctx, sourceURL, ref)
 	if err != nil {
-		return nil, nil, err
+		return FoundSkill{}, err
 	}
+	checkout, skills := loaded.Checkout, loaded.Skills
 	matches := func(candidate skill.Skill) bool {
 		return install.DirName(candidate.Name) == name || path.Base(candidate.Path) == name
 	}
@@ -298,11 +296,11 @@ func (r *Resolver) Upstream(ctx context.Context, sourceURL, ref, skillPath, name
 	}
 	index := slices.IndexFunc(skills, matches)
 	if index < 0 {
-		return nil, nil, fmt.Errorf("skill %q not found in %s", wanted, source.DisplayName(checkout.URL))
+		return FoundSkill{}, fmt.Errorf("skill %q not found in %s", wanted, source.DisplayName(checkout.URL))
 	}
-	// A copy, so that callers cannot change the skills of the shared checkout.
-	upstream := skills[index]
-	return checkout, &upstream, nil
+	// Skill is a copy, so that callers cannot change the skills of the
+	// shared checkout.
+	return FoundSkill{Checkout: checkout, Skill: skills[index]}, nil
 }
 
 // Resolution is the outcome of resolving one skill.

@@ -941,8 +941,8 @@ func (s *bundleScreen) load(refresh bool) tea.Cmd {
 	s.bundle, s.loading, s.err = bundle, true, nil
 	screenEnv := s.env
 	return tea.Batch(s.spin.Tick, async(s, func() tea.Msg {
-		loaded, items, err := screenEnv.app.LoadBundle(screenEnv.ctx, bundle, refresh)
-		return bundleLoadedMsg{bundle: loaded, items: items, err: err}
+		loaded, err := screenEnv.app.LoadBundle(screenEnv.ctx, bundle, refresh)
+		return bundleLoadedMsg{bundle: loaded.Bundle, items: loaded.Items, err: err}
 	}))
 }
 

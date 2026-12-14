@@ -122,10 +122,11 @@ func runInstall(cmd *cobra.Command, args []string, flags *installFlags) error {
 	if err != nil {
 		return err
 	}
-	checkout, skills, err := application.Load(cmd.Context(), args[0], flags.ref, true)
+	loaded, err := application.Load(cmd.Context(), args[0], flags.ref, true)
 	if err != nil {
 		return err
 	}
+	checkout, skills := loaded.Checkout, loaded.Skills
 	if flags.listOnly {
 		if flags.favouritesOnly {
 			skills = slices.DeleteFunc(skills, func(listed skill.Skill) bool {
@@ -531,11 +532,11 @@ func licenseText(cmd *cobra.Command, application *app.App, args []string, scope 
 	}
 	name := args[0]
 	if entry, ok := installer.Lock.Get(name); ok {
-		text, note, err := application.EntryLicenseText(cmd.Context(), installer, entry)
-		if note != "" {
-			fmt.Fprintln(cmd.ErrOrStderr(), "note: "+note)
+		license, err := application.EntryLicenseText(cmd.Context(), installer, entry)
+		if license.Note != "" {
+			fmt.Fprintln(cmd.ErrOrStderr(), "note: "+license.Note)
 		}
-		return text, wrapSkillError(name, err)
+		return license.Text, wrapSkillError(name, err)
 	}
 	unmanaged, ok := unmanagedNamed(installer, name)
 	if !ok {
@@ -1403,11 +1404,12 @@ func newFavouriteAddCommand() *cobra.Command {
 			if err != nil {
 				return err
 			}
-			checkout, skills, err := application.Load(cmd.Context(), args[0], ref, false)
+			loaded, err := application.Load(cmd.Context(), args[0], ref, false)
 			if err != nil {
 				return err
 			}
-			selected, err := app.Select(skills, args[1:])
+			checkout := loaded.Checkout
+			selected, err := app.Select(loaded.Skills, args[1:])
 			if err != nil {
 				return err
 			}
