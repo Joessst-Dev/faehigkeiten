@@ -60,12 +60,12 @@ func (f Favourite) Is(url, path string) bool {
 }
 
 // SortFavourites sorts favourites by name, then by source and path.
-func SortFavourites(favs []Favourite) {
-	slices.SortFunc(favs, func(a, b Favourite) int {
+func SortFavourites(favourites []Favourite) {
+	slices.SortFunc(favourites, func(first, second Favourite) int {
 		return cmp.Or(
-			strings.Compare(strings.ToLower(a.Name), strings.ToLower(b.Name)),
-			strings.Compare(strings.ToLower(a.URL), strings.ToLower(b.URL)),
-			strings.Compare(a.Path, b.Path),
+			strings.Compare(strings.ToLower(first.Name), strings.ToLower(second.Name)),
+			strings.Compare(strings.ToLower(first.URL), strings.ToLower(second.URL)),
+			strings.Compare(first.Path, second.Path),
 		)
 	})
 }
@@ -105,13 +105,13 @@ func (c *Config) MarshalYAML() (any, error) {
 }
 
 // UnmarshalYAML implements yaml.Unmarshaler.
-func (c *Config) UnmarshalYAML(n *yaml.Node) error {
-	var f fileConfig
-	if err := n.Decode(&f); err != nil {
+func (c *Config) UnmarshalYAML(node *yaml.Node) error {
+	var stored fileConfig
+	if err := node.Decode(&stored); err != nil {
 		return err
 	}
 	c.mu.Lock()
-	c.repos, c.defaultAgents, c.agents, c.favourites, c.bundles = f.Repos, f.DefaultAgents, f.Agents, f.Favourites, f.Bundles
+	c.repos, c.defaultAgents, c.agents, c.favourites, c.bundles = stored.Repos, stored.DefaultAgents, stored.Agents, stored.Favourites, stored.Bundles
 	c.mu.Unlock()
 	return nil
 }
@@ -129,8 +129,8 @@ func CacheDir() (string, error) {
 // stateDir returns the directory set in the environment variable env, or the
 // application's directory below the one base returns.
 func stateDir(env string, base func() (string, error)) (string, error) {
-	if d := os.Getenv(env); d != "" {
-		return d, nil
+	if dir := os.Getenv(env); dir != "" {
+		return dir, nil
 	}
 	dir, err := base()
 	if err != nil {
@@ -150,58 +150,58 @@ func Path() (string, error) {
 
 // Load reads the config file; a missing file yields an empty config.
 func Load() (*Config, error) {
-	p, err := Path()
+	path, err := Path()
 	if err != nil {
 		return nil, err
 	}
-	return loadFile(p)
+	return loadFile(path)
 }
 
-// loadFile reads the config from p; a missing file yields an empty config.
-func loadFile(p string) (*Config, error) {
-	cfg := &Config{}
-	data, err := os.ReadFile(p)
+// loadFile reads the config from path; a missing file yields an empty config.
+func loadFile(path string) (*Config, error) {
+	config := &Config{}
+	data, err := os.ReadFile(path)
 	if errors.Is(err, fs.ErrNotExist) {
-		return cfg, nil
+		return config, nil
 	}
 	if err != nil {
 		return nil, err
 	}
-	if err := yaml.Unmarshal(data, cfg); err != nil {
+	if err := yaml.Unmarshal(data, config); err != nil {
 		return nil, err
 	}
-	return cfg, nil
+	return config, nil
 }
 
 // Save writes the config file.
 func (c *Config) Save() error {
-	p, err := Path()
+	path, err := Path()
 	if err != nil {
 		return err
 	}
-	return c.saveFile(p)
+	return c.saveFile(path)
 }
 
-// saveFile writes the config to p.
-func (c *Config) saveFile(p string) error {
+// saveFile writes the config to path.
+func (c *Config) saveFile(path string) error {
 	data, err := marshal(c)
 	if err != nil {
 		return err
 	}
-	if err := os.MkdirAll(filepath.Dir(p), 0o755); err != nil {
+	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
 		return err
 	}
-	return os.WriteFile(p, data, 0o644)
+	return os.WriteFile(path, data, 0o644)
 }
 
-// AddRepo adds r unless a repo with the same URL exists. It reports whether r was added.
-func (c *Config) AddRepo(r Repo) bool {
+// AddRepo adds repo unless a repo with the same URL exists. It reports whether repo was added.
+func (c *Config) AddRepo(repo Repo) bool {
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	if slices.ContainsFunc(c.repos, func(x Repo) bool { return x.URL == r.URL }) {
+	if slices.ContainsFunc(c.repos, func(existing Repo) bool { return existing.URL == repo.URL }) {
 		return false
 	}
-	c.repos = append(c.repos, r)
+	c.repos = append(c.repos, repo)
 	return true
 }
 
@@ -209,9 +209,9 @@ func (c *Config) AddRepo(r Repo) bool {
 func (c *Config) RemoveRepo(url string) bool {
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	n := len(c.repos)
-	c.repos = slices.DeleteFunc(c.repos, func(x Repo) bool { return x.URL == url })
-	return len(c.repos) != n
+	countBefore := len(c.repos)
+	c.repos = slices.DeleteFunc(c.repos, func(existing Repo) bool { return existing.URL == url })
+	return len(c.repos) != countBefore
 }
 
 // RepoList returns a copy of the user's repositories. It may be called while
@@ -228,20 +228,20 @@ var (
 	ErrRepoExists   = errors.New("repository is already configured")
 )
 
-// UpdateRepo replaces the repo with URL oldURL by r. It fails with
+// UpdateRepo replaces the repo with URL oldURL by repo. It fails with
 // ErrRepoNotFound when no such repo exists and with ErrRepoExists when
-// another repo already uses r's URL.
-func (c *Config) UpdateRepo(oldURL string, r Repo) error {
+// another repo already uses repo's URL.
+func (c *Config) UpdateRepo(oldURL string, repo Repo) error {
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	i := slices.IndexFunc(c.repos, func(x Repo) bool { return x.URL == oldURL })
-	if i < 0 {
+	index := slices.IndexFunc(c.repos, func(existing Repo) bool { return existing.URL == oldURL })
+	if index < 0 {
 		return ErrRepoNotFound
 	}
-	if r.URL != oldURL && slices.ContainsFunc(c.repos, func(x Repo) bool { return x.URL == r.URL }) {
+	if repo.URL != oldURL && slices.ContainsFunc(c.repos, func(existing Repo) bool { return existing.URL == repo.URL }) {
 		return ErrRepoExists
 	}
-	c.repos[i] = r
+	c.repos[index] = repo
 	return nil
 }
 
@@ -272,23 +272,23 @@ func (c *Config) AgentOverrides() map[string]AgentOverride {
 }
 
 // SetAgent stores the override for the agent with the given ID.
-func (c *Config) SetAgent(id string, o AgentOverride) {
+func (c *Config) SetAgent(agentID string, override AgentOverride) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	if c.agents == nil {
 		c.agents = map[string]AgentOverride{}
 	}
-	c.agents[id] = o
+	c.agents[agentID] = override
 }
 
-// RemoveAgent removes the override for id and reports whether it existed.
-func (c *Config) RemoveAgent(id string) bool {
+// RemoveAgent removes the override for agentID and reports whether it existed.
+func (c *Config) RemoveAgent(agentID string) bool {
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	if _, ok := c.agents[id]; !ok {
+	if _, ok := c.agents[agentID]; !ok {
 		return false
 	}
-	delete(c.agents, id)
+	delete(c.agents, agentID)
 	if len(c.agents) == 0 {
 		c.agents = nil
 	}
@@ -306,18 +306,18 @@ func (c *Config) FavouriteList() []Favourite {
 func (c *Config) IsFavourite(url, path string) bool {
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	return slices.ContainsFunc(c.favourites, func(x Favourite) bool { return x.Is(url, path) })
+	return slices.ContainsFunc(c.favourites, func(favourite Favourite) bool { return favourite.Is(url, path) })
 }
 
-// AddFavourite adds f unless a favourite with the same URL and path exists.
-// It reports whether f was added.
-func (c *Config) AddFavourite(f Favourite) bool {
+// AddFavourite adds favourite unless a favourite with the same URL and path
+// exists. It reports whether favourite was added.
+func (c *Config) AddFavourite(favourite Favourite) bool {
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	if slices.ContainsFunc(c.favourites, func(x Favourite) bool { return x.Is(f.URL, f.Path) }) {
+	if slices.ContainsFunc(c.favourites, func(existing Favourite) bool { return existing.Is(favourite.URL, favourite.Path) }) {
 		return false
 	}
-	c.favourites = append(c.favourites, f)
+	c.favourites = append(c.favourites, favourite)
 	return true
 }
 
@@ -326,32 +326,32 @@ func (c *Config) AddFavourite(f Favourite) bool {
 func (c *Config) RemoveFavourite(url, path string) bool {
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	n := len(c.favourites)
-	c.favourites = slices.DeleteFunc(c.favourites, func(x Favourite) bool { return x.Is(url, path) })
+	countBefore := len(c.favourites)
+	c.favourites = slices.DeleteFunc(c.favourites, func(favourite Favourite) bool { return favourite.Is(url, path) })
 	if len(c.favourites) == 0 {
 		c.favourites = nil
 	}
-	return len(c.favourites) != n
+	return len(c.favourites) != countBefore
 }
 
-// Replace sets all settings of c to those of o, for example after o was
-// loaded from the file and changed.
-func (c *Config) Replace(o *Config) {
-	repos, defaults, agents, favs, bundles := o.RepoList(), o.DefaultAgentList(), o.AgentOverrides(), o.FavouriteList(), o.BundleList()
+// Replace sets all settings of c to those of other, for example after other
+// was loaded from the file and changed.
+func (c *Config) Replace(other *Config) {
+	repos, defaults, agents, favourites, bundles := other.RepoList(), other.DefaultAgentList(), other.AgentOverrides(), other.FavouriteList(), other.BundleList()
 	c.mu.Lock()
-	c.repos, c.defaultAgents, c.agents, c.favourites, c.bundles = repos, defaults, agents, favs, bundles
+	c.repos, c.defaultAgents, c.agents, c.favourites, c.bundles = repos, defaults, agents, favourites, bundles
 	c.mu.Unlock()
 }
 
-func marshal(v any) ([]byte, error) {
-	var buf bytes.Buffer
-	enc := yaml.NewEncoder(&buf)
-	enc.SetIndent(2)
-	if err := enc.Encode(v); err != nil {
+func marshal(value any) ([]byte, error) {
+	var buffer bytes.Buffer
+	encoder := yaml.NewEncoder(&buffer)
+	encoder.SetIndent(2)
+	if err := encoder.Encode(value); err != nil {
 		return nil, err
 	}
-	if err := enc.Close(); err != nil {
+	if err := encoder.Close(); err != nil {
 		return nil, err
 	}
-	return buf.Bytes(), nil
+	return buffer.Bytes(), nil
 }

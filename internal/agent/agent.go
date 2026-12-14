@@ -81,45 +81,49 @@ type Registry struct {
 	agents []Agent
 }
 
-// NewRegistry merges the builtin agents with overrides from cfg.
+// NewRegistry merges the builtin agents with overrides from appConfig.
 // Unknown override IDs add new agents.
-func NewRegistry(cfg *config.Config) *Registry {
-	return &Registry{agents: build(cfg)}
+func NewRegistry(appConfig *config.Config) *Registry {
+	return &Registry{agents: build(appConfig)}
 }
 
-// Reload rebuilds the registry from cfg's current overrides.
-func (r *Registry) Reload(cfg *config.Config) {
-	agents := build(cfg)
+// Reload rebuilds the registry from appConfig's current overrides.
+func (r *Registry) Reload(appConfig *config.Config) {
+	agents := build(appConfig)
 	r.mu.Lock()
 	r.agents = agents
 	r.mu.Unlock()
 }
 
-func build(cfg *config.Config) []Agent {
+func build(appConfig *config.Config) []Agent {
 	agents := Builtin()
-	if cfg == nil {
+	if appConfig == nil {
 		return agents
 	}
-	overrides := cfg.AgentOverrides()
-	for _, id := range slices.Sorted(maps.Keys(overrides)) {
-		o := overrides[id]
-		idx := slices.IndexFunc(agents, func(a Agent) bool { return a.ID == id })
-		if idx < 0 {
-			agents = append(agents, Agent{ID: id, Name: id})
-			idx = len(agents) - 1
+	overrides := appConfig.AgentOverrides()
+	for _, agentID := range slices.Sorted(maps.Keys(overrides)) {
+		override := overrides[agentID]
+		index := slices.IndexFunc(agents, func(candidate Agent) bool { return candidate.ID == agentID })
+		if index < 0 {
+			agents = append(agents, Agent{ID: agentID, Name: agentID})
+			index = len(agents) - 1
 		}
-		a := &agents[idx]
-		if o.Name != "" {
-			a.Name = o.Name
-		}
-		if o.ProjectDir != "" {
-			a.ProjectDir = o.ProjectDir
-		}
-		if o.GlobalDir != "" {
-			a.GlobalDir = o.GlobalDir
-		}
+		applyOverride(&agents[index], override)
 	}
 	return agents
+}
+
+// applyOverride replaces the fields of target that override sets.
+func applyOverride(target *Agent, override config.AgentOverride) {
+	if override.Name != "" {
+		target.Name = override.Name
+	}
+	if override.ProjectDir != "" {
+		target.ProjectDir = override.ProjectDir
+	}
+	if override.GlobalDir != "" {
+		target.GlobalDir = override.GlobalDir
+	}
 }
 
 // All returns every known agent.
@@ -130,48 +134,48 @@ func (r *Registry) All() []Agent {
 }
 
 // Get returns the agent with the given ID.
-func (r *Registry) Get(id string) (Agent, bool) {
+func (r *Registry) Get(agentID string) (Agent, bool) {
 	r.mu.RLock()
 	defer r.mu.RUnlock()
-	for _, a := range r.agents {
-		if a.ID == id {
-			return a, true
+	for _, candidate := range r.agents {
+		if candidate.ID == agentID {
+			return candidate, true
 		}
 	}
 	return Agent{}, false
 }
 
-// Lookup resolves ids to agents, failing on the first unknown ID.
-func (r *Registry) Lookup(ids []string) ([]Agent, error) {
-	out := make([]Agent, 0, len(ids))
-	for _, id := range ids {
-		a, ok := r.Get(id)
+// Lookup resolves agentIDs to agents, failing on the first unknown ID.
+func (r *Registry) Lookup(agentIDs []string) ([]Agent, error) {
+	found := make([]Agent, 0, len(agentIDs))
+	for _, agentID := range agentIDs {
+		known, ok := r.Get(agentID)
 		if !ok {
-			return nil, fmt.Errorf("unknown agent %q", id)
+			return nil, fmt.Errorf("unknown agent %q", agentID)
 		}
-		out = append(out, a)
+		found = append(found, known)
 	}
-	return out, nil
+	return found, nil
 }
 
 // Detect returns the IDs of agents whose skills directory (or its parent
 // configuration directory) already exists for the scope. It is used to
 // preselect agents in the UI.
 func (r *Registry) Detect(scope Scope, projectRoot, home string) []string {
-	var ids []string
-	for _, a := range r.All() {
-		dir, err := a.Dir(scope, projectRoot, home)
+	var detected []string
+	for _, candidate := range r.All() {
+		dir, err := candidate.Dir(scope, projectRoot, home)
 		if err != nil {
 			continue
 		}
 		if exists(dir) || exists(filepath.Dir(dir)) {
-			ids = append(ids, a.ID)
+			detected = append(detected, candidate.ID)
 		}
 	}
-	return ids
+	return detected
 }
 
-func exists(p string) bool {
-	_, err := os.Stat(p)
+func exists(path string) bool {
+	_, err := os.Stat(path)
 	return err == nil
 }

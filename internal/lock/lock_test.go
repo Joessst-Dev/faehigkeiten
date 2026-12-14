@@ -15,34 +15,60 @@ import (
 )
 
 var _ = Describe("Lockfile", func() {
-	var p string
+	var lockPath string
 
 	BeforeEach(func() {
-		p = filepath.Join(GinkgoT().TempDir(), lock.FileName)
+		lockPath = filepath.Join(GinkgoT().TempDir(), lock.FileName)
 	})
 
-	It("resolves the path per scope", func() {
-		Expect(lock.PathFor(agent.ScopeProject, "/repo", "/cfg")).To(Equal(filepath.Join("/repo", lock.FileName)))
-		Expect(lock.PathFor(agent.ScopeGlobal, "", "/cfg")).To(Equal(filepath.Join("/cfg", lock.GlobalFileName)))
+	It("resolves the path for project scope", func() {
+		// when
+		resolved, err := lock.PathFor(agent.ScopeProject, "/repo", "/cfg")
+
+		// then
+		Expect(err).NotTo(HaveOccurred())
+		Expect(resolved).To(Equal(filepath.Join("/repo", lock.FileName)))
+	})
+
+	It("resolves the path for global scope", func() {
+		// when
+		resolved, err := lock.PathFor(agent.ScopeGlobal, "", "/cfg")
+
+		// then
+		Expect(err).NotTo(HaveOccurred())
+		Expect(resolved).To(Equal(filepath.Join("/cfg", lock.GlobalFileName)))
+	})
+
+	It("requires a project root for project scope", func() {
+		// when
 		_, err := lock.PathFor(agent.ScopeProject, "", "/cfg")
+
+		// then
 		Expect(err).To(HaveOccurred())
 	})
 
 	It("loads an empty lockfile when none exists", func() {
-		f, err := lock.Load(p)
+		// when
+		lockfile, err := lock.Load(lockPath)
+
+		// then
 		Expect(err).NotTo(HaveOccurred())
-		Expect(f.Skills).To(BeEmpty())
-		Expect(f.Path()).To(Equal(p))
+		Expect(lockfile.Skills).To(BeEmpty())
+		Expect(lockfile.Path()).To(Equal(lockPath))
 	})
 
 	It("round-trips entries sorted by name", func() {
-		f, _ := lock.Load(p)
+		// given
+		lockfile, _ := lock.Load(lockPath)
 		now := time.Date(2026, 10, 8, 12, 0, 0, 0, time.UTC)
-		f.Upsert(lock.Entry{Name: "zeta", Source: "s", Path: "zeta", Agents: []string{"codex"}, Tracking: lock.TrackHash, Hash: "sha256:abc", InstalledAt: now})
-		f.Upsert(lock.Entry{Name: "alpha", Source: "s", Path: "alpha", Agents: []string{"claude-code"}, Tracking: lock.TrackVersion, Version: "1.0.0", InstalledAt: now})
-		Expect(f.Save()).To(Succeed())
+		lockfile.Upsert(lock.Entry{Name: "zeta", Source: "s", Path: "zeta", Agents: []string{"codex"}, Tracking: lock.TrackHash, Hash: "sha256:abc", InstalledAt: now})
+		lockfile.Upsert(lock.Entry{Name: "alpha", Source: "s", Path: "alpha", Agents: []string{"claude-code"}, Tracking: lock.TrackVersion, Version: "1.0.0", InstalledAt: now})
+		Expect(lockfile.Save()).To(Succeed())
 
-		loaded, err := lock.Load(p)
+		// when
+		loaded, err := lock.Load(lockPath)
+
+		// then
 		Expect(err).NotTo(HaveOccurred())
 		Expect(loaded.Skills).To(HaveLen(2))
 		Expect(loaded.Skills[0].Name).To(Equal("alpha"))
@@ -51,126 +77,247 @@ var _ = Describe("Lockfile", func() {
 	})
 
 	It("replaces entries with the same name", func() {
-		f, _ := lock.Load(p)
-		f.Upsert(lock.Entry{Name: "a", Version: "1"})
-		f.Upsert(lock.Entry{Name: "a", Version: "2"})
-		Expect(f.Skills).To(HaveLen(1))
-		e, ok := f.Get("a")
+		// given
+		lockfile, _ := lock.Load(lockPath)
+		lockfile.Upsert(lock.Entry{Name: "a", Version: "1"})
+
+		// when
+		lockfile.Upsert(lock.Entry{Name: "a", Version: "2"})
+
+		// then
+		Expect(lockfile.Skills).To(HaveLen(1))
+		entry, ok := lockfile.Get("a")
 		Expect(ok).To(BeTrue())
-		Expect(e.Version).To(Equal("2"))
+		Expect(entry.Version).To(Equal("2"))
 	})
 
 	It("keeps the file once the last entry is removed", func() {
-		f, _ := lock.Load(p)
-		f.Upsert(lock.Entry{Name: "a"})
-		Expect(f.Save()).To(Succeed())
-		Expect(f.Remove("a")).To(BeTrue())
-		Expect(f.Save()).To(Succeed())
-		loaded, err := lock.Load(p)
+		// given
+		lockfile, _ := lock.Load(lockPath)
+		lockfile.Upsert(lock.Entry{Name: "a"})
+		Expect(lockfile.Save()).To(Succeed())
+		Expect(lockfile.Remove("a")).To(BeTrue())
+
+		// when
+		err := lockfile.Save()
+
+		// then
+		Expect(err).NotTo(HaveOccurred())
+		loaded, err := lock.Load(lockPath)
 		Expect(err).NotTo(HaveOccurred())
 		Expect(loaded.Exists()).To(BeTrue())
 		Expect(loaded.Skills).To(BeEmpty())
 	})
 
-	It("writes the lockfile and keeps the changes for the next run when the save hook fails", func() {
-		f, _ := lock.Load(p)
-		f.Upsert(lock.Entry{Name: "a"})
-		Expect(f.Save()).To(Succeed())
+	Context("when the save hook fails", func() {
+		var (
+			lockfile    *lock.File
+			hookFailure error
+			hookCalls   [][]string
+		)
 
-		var got [][]string
-		fail := errors.New("shared lockfile is busy")
-		f.OnSave = func(_ *lock.File, changed []string) error {
-			got = append(got, changed)
-			return fail
-		}
-		f.Upsert(lock.Entry{Name: "b"})
-		Expect(f.Remove("a")).To(BeTrue())
-		err := f.Save()
-		Expect(err).To(MatchError(fail))
-		Expect(err).To(MatchError(lock.ErrNotShared))
-		Expect(f.Changed()).To(Equal([]string{"a", "b"}))
+		BeforeEach(func() {
+			lockfile, _ = lock.Load(lockPath)
+			lockfile.Upsert(lock.Entry{Name: "a"})
+			Expect(lockfile.Save()).To(Succeed())
 
-		// A later run loads the names that were not shared.
-		loaded, err := lock.Load(p)
-		Expect(err).NotTo(HaveOccurred())
-		Expect(loaded.Skills).To(HaveLen(1))
-		Expect(loaded.Skills[0].Name).To(Equal("b"))
-		Expect(loaded.Unshared).To(Equal([]string{"a", "b"}))
-		Expect(loaded.Changed()).To(Equal([]string{"a", "b"}))
+			hookCalls = nil
+			hookFailure = errors.New("shared lockfile is busy")
+			lockfile.OnSave = func(_ *lock.File, changed []string) error {
+				hookCalls = append(hookCalls, changed)
+				return hookFailure
+			}
+			lockfile.Upsert(lock.Entry{Name: "b"})
+			Expect(lockfile.Remove("a")).To(BeTrue())
+		})
 
-		loaded.OnSave = func(_ *lock.File, changed []string) error {
-			got = append(got, changed)
-			return nil
-		}
-		Expect(loaded.Save()).To(Succeed())
-		Expect(got).To(Equal([][]string{{"a", "b"}, {"a", "b"}}))
-		Expect(loaded.Changed()).To(BeEmpty())
-		Expect(os.ReadFile(p)).NotTo(ContainSubstring("unshared"))
+		It("writes the lockfile and keeps the changes", func() {
+			// when
+			err := lockfile.Save()
+
+			// then
+			Expect(err).To(MatchError(hookFailure))
+			Expect(err).To(MatchError(lock.ErrNotShared))
+			Expect(lockfile.Changed()).To(Equal([]string{"a", "b"}))
+		})
+
+		It("lets a later run load the names that were not shared", func() {
+			// given
+			Expect(lockfile.Save()).To(MatchError(lock.ErrNotShared))
+
+			// when
+			loaded, err := lock.Load(lockPath)
+
+			// then
+			Expect(err).NotTo(HaveOccurred())
+			Expect(loaded.Skills).To(HaveLen(1))
+			Expect(loaded.Skills[0].Name).To(Equal("b"))
+			Expect(loaded.Unshared).To(Equal([]string{"a", "b"}))
+			Expect(loaded.Changed()).To(Equal([]string{"a", "b"}))
+		})
+
+		It("shares the kept changes in a later run", func() {
+			// given
+			Expect(lockfile.Save()).To(MatchError(lock.ErrNotShared))
+			loaded, err := lock.Load(lockPath)
+			Expect(err).NotTo(HaveOccurred())
+			loaded.OnSave = func(_ *lock.File, changed []string) error {
+				hookCalls = append(hookCalls, changed)
+				return nil
+			}
+
+			// when
+			err = loaded.Save()
+
+			// then
+			Expect(err).NotTo(HaveOccurred())
+			Expect(hookCalls).To(Equal([][]string{{"a", "b"}, {"a", "b"}}))
+			Expect(loaded.Changed()).To(BeEmpty())
+			Expect(os.ReadFile(lockPath)).NotTo(ContainSubstring("unshared"))
+		})
 	})
 
 	It("writes a new lockfile that holds only unshared removals", func() {
-		f, _ := lock.Load(p)
-		f.Upsert(lock.Entry{Name: "a"})
-		Expect(f.Remove("a")).To(BeTrue())
-		f.OnSave = func(*lock.File, []string) error { return errors.New("busy") }
-		Expect(f.Save()).To(MatchError(lock.ErrNotShared))
-		loaded, err := lock.Load(p)
+		// given
+		lockfile, _ := lock.Load(lockPath)
+		lockfile.Upsert(lock.Entry{Name: "a"})
+		Expect(lockfile.Remove("a")).To(BeTrue())
+		lockfile.OnSave = func(*lock.File, []string) error { return errors.New("busy") }
+
+		// when
+		err := lockfile.Save()
+
+		// then
+		Expect(err).To(MatchError(lock.ErrNotShared))
+		loaded, err := lock.Load(lockPath)
 		Expect(err).NotTo(HaveOccurred())
 		Expect(loaded.Skills).To(BeEmpty())
 		Expect(loaded.Changed()).To(Equal([]string{"a"}))
 	})
 
 	It("rejects invalid unshared names", func() {
-		Expect(os.WriteFile(p, []byte("version: 1\nskills: []\nunshared: [../x]\n"), 0o644)).To(Succeed())
-		_, err := lock.Load(p)
+		// given
+		Expect(os.WriteFile(lockPath, []byte("version: 1\nskills: []\nunshared: [../x]\n"), 0o644)).To(Succeed())
+
+		// when
+		_, err := lock.Load(lockPath)
+
+		// then
 		Expect(err).To(MatchError(ContainSubstring("invalid skill name")))
 	})
 
+	It("loads a missing lockfile as not existing", func() {
+		// when
+		lockfile, _ := lock.Load(lockPath)
+
+		// then
+		Expect(lockfile.Exists()).To(BeFalse())
+	})
+
 	It("does not create a file for an empty lockfile", func() {
-		f, _ := lock.Load(p)
-		Expect(f.Exists()).To(BeFalse())
-		Expect(f.Save()).To(Succeed())
-		_, err := os.Stat(p)
+		// given
+		lockfile, _ := lock.Load(lockPath)
+
+		// when
+		err := lockfile.Save()
+
+		// then
+		Expect(err).NotTo(HaveOccurred())
+		_, err = os.Stat(lockPath)
 		Expect(os.IsNotExist(err)).To(BeTrue())
 	})
 
-	It("initializes an empty lockfile once", func() {
-		f, _ := lock.Load(p)
-		Expect(f.Init()).To(Succeed())
-		data, err := os.ReadFile(p)
+	It("initializes an empty lockfile", func() {
+		// given
+		lockfile, _ := lock.Load(lockPath)
+
+		// when
+		err := lockfile.Init()
+
+		// then
+		Expect(err).NotTo(HaveOccurred())
+		data, err := os.ReadFile(lockPath)
 		Expect(err).NotTo(HaveOccurred())
 		Expect(string(data)).To(ContainSubstring("skills: []"))
+	})
 
-		loaded, err := lock.Load(p)
+	It("loads an initialized lockfile as existing and empty", func() {
+		// given
+		lockfile, _ := lock.Load(lockPath)
+		Expect(lockfile.Init()).To(Succeed())
+
+		// when
+		loaded, err := lock.Load(lockPath)
+
+		// then
 		Expect(err).NotTo(HaveOccurred())
 		Expect(loaded.Exists()).To(BeTrue())
 		Expect(loaded.Skills).To(BeEmpty())
-		Expect(loaded.Init()).To(MatchError(fs.ErrExist))
-		Expect(f.Init()).To(MatchError(fs.ErrExist))
+	})
+
+	It("refuses to initialize a loaded lockfile that exists", func() {
+		// given
+		lockfile, _ := lock.Load(lockPath)
+		Expect(lockfile.Init()).To(Succeed())
+		loaded, err := lock.Load(lockPath)
+		Expect(err).NotTo(HaveOccurred())
+
+		// when
+		err = loaded.Init()
+
+		// then
+		Expect(err).To(MatchError(fs.ErrExist))
+	})
+
+	It("initializes a lockfile only once", func() {
+		// given
+		lockfile, _ := lock.Load(lockPath)
+		Expect(lockfile.Init()).To(Succeed())
+
+		// when
+		err := lockfile.Init()
+
+		// then
+		Expect(err).To(MatchError(fs.ErrExist))
 	})
 
 	It("does not overwrite a lockfile created after loading when initializing", func() {
-		stale, _ := lock.Load(p)
-		f, _ := lock.Load(p)
-		f.Upsert(lock.Entry{Name: "a"})
-		Expect(f.Save()).To(Succeed())
+		// given
+		stale, _ := lock.Load(lockPath)
+		lockfile, _ := lock.Load(lockPath)
+		lockfile.Upsert(lock.Entry{Name: "a"})
+		Expect(lockfile.Save()).To(Succeed())
 
-		Expect(stale.Init()).To(MatchError(fs.ErrExist))
-		loaded, err := lock.Load(p)
+		// when
+		err := stale.Init()
+
+		// then
+		Expect(err).To(MatchError(fs.ErrExist))
+		loaded, err := lock.Load(lockPath)
 		Expect(err).NotTo(HaveOccurred())
 		Expect(loaded.Skills).To(HaveLen(1))
 	})
 
 	It("refuses lockfiles from newer releases", func() {
-		Expect(os.WriteFile(p, []byte("version: 99\nskills: []\n"), 0o644)).To(Succeed())
-		_, err := lock.Load(p)
+		// given
+		Expect(os.WriteFile(lockPath, []byte("version: 99\nskills: []\n"), 0o644)).To(Succeed())
+
+		// when
+		_, err := lock.Load(lockPath)
+
+		// then
 		Expect(err).To(MatchError(ContainSubstring("upgrade")))
 	})
 
 	DescribeTable("rejects entries that escape the skill directories",
 		func(name, path string) {
-			Expect(os.WriteFile(p, []byte("version: 1\nskills:\n  - name: "+name+"\n    path: "+path+"\n"), 0o644)).To(Succeed())
-			_, err := lock.Load(p)
+			// given
+			Expect(os.WriteFile(lockPath, []byte("version: 1\nskills:\n  - name: "+name+"\n    path: "+path+"\n"), 0o644)).To(Succeed())
+
+			// when
+			_, err := lock.Load(lockPath)
+
+			// then
 			Expect(err).To(MatchError(ContainSubstring("invalid")))
 		},
 		Entry("parent name", "'../../victim'", "skills/x"),
@@ -187,30 +334,49 @@ var _ = Describe("Lockfile", func() {
 	)
 
 	It("rejects control characters in other fields", func() {
-		Expect(os.WriteFile(p, []byte("version: 1\nskills:\n  - name: x\n    source: \"https://e.com/\\e]8;;x\"\n"), 0o644)).To(Succeed())
-		_, err := lock.Load(p)
+		// given
+		Expect(os.WriteFile(lockPath, []byte("version: 1\nskills:\n  - name: x\n    source: \"https://e.com/\\e]8;;x\"\n"), 0o644)).To(Succeed())
+
+		// when
+		_, err := lock.Load(lockPath)
+
+		// then
 		Expect(err).To(MatchError(ContainSubstring("invalid value")))
 	})
 
 	It("accepts root-level skills", func() {
-		Expect(os.WriteFile(p, []byte("version: 1\nskills:\n  - name: solo\n    path: .\n"), 0o644)).To(Succeed())
-		_, err := lock.Load(p)
+		// given
+		Expect(os.WriteFile(lockPath, []byte("version: 1\nskills:\n  - name: solo\n    path: .\n"), 0o644)).To(Succeed())
+
+		// when
+		_, err := lock.Load(lockPath)
+
+		// then
 		Expect(err).NotTo(HaveOccurred())
 	})
 
-	DescribeTable("ParseTracking",
-		func(in string, want lock.Tracking, ok bool) {
-			got, err := lock.ParseTracking(in)
-			if !ok {
-				Expect(err).To(HaveOccurred())
-				return
-			}
+	DescribeTable("ParseTracking accepts the tracking modes",
+		func(input string, want lock.Tracking) {
+			// when
+			tracking, err := lock.ParseTracking(input)
+
+			// then
 			Expect(err).NotTo(HaveOccurred())
-			Expect(got).To(Equal(want))
+			Expect(tracking).To(Equal(want))
 		},
-		Entry("version", "version", lock.TrackVersion, true),
-		Entry("hash uppercase", "HASH", lock.TrackHash, true),
-		Entry("none", "none", lock.TrackNone, true),
-		Entry("invalid", "sometimes", lock.Tracking(""), false),
+		Entry("version", "version", lock.TrackVersion),
+		Entry("hash uppercase", "HASH", lock.TrackHash),
+		Entry("none", "none", lock.TrackNone),
+	)
+
+	DescribeTable("ParseTracking rejects unknown modes",
+		func(input string) {
+			// when
+			_, err := lock.ParseTracking(input)
+
+			// then
+			Expect(err).To(HaveOccurred())
+		},
+		Entry("invalid", "sometimes"),
 	)
 })

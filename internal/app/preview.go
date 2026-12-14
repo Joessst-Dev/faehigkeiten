@@ -50,39 +50,39 @@ func (p Preview) Note() string {
 	return fmt.Sprintf("installing %s pins it at %s", p.Skill.Name, p.Pin.Version)
 }
 
-// NewPreview lists the files of s, a skill of the checkout co (nil for an
+// NewPreview lists the files of previewed, a skill of checkout (nil for an
 // installed copy).
-func NewPreview(co *source.Checkout, s skill.Skill) (Preview, error) {
-	files, err := skill.Files(s.Dir)
+func NewPreview(checkout *source.Checkout, previewed skill.Skill) (Preview, error) {
+	files, err := skill.Files(previewed.Dir)
 	if err != nil {
 		return Preview{}, err
 	}
-	return Preview{Skill: s, Files: files, Checkout: co, Source: co, SourceSkill: s, Origin: Origin(co, s.Dir)}, nil
+	return Preview{Skill: previewed, Files: files, Checkout: checkout, Source: checkout, SourceSkill: previewed, Origin: Origin(checkout, previewed.Dir)}, nil
 }
 
-// Origin describes where the files of a skill in the checkout co come from,
-// or the directory dir of an installed copy when co is nil.
-func Origin(co *source.Checkout, dir string) string {
+// Origin describes where the files of a skill in checkout come from, or the
+// directory dir of an installed copy when checkout is nil.
+func Origin(checkout *source.Checkout, dir string) string {
 	switch {
-	case co == nil:
+	case checkout == nil:
 		return dir
-	case co.Commit == "":
-		return co.URL
+	case checkout.Commit == "":
+		return checkout.URL
 	}
-	ref := co.Ref
+	ref := checkout.Ref
 	if ref == "" {
 		ref = "HEAD"
 	}
-	return co.URL + " @ " + ref + " " + source.ShortCommit(co.Commit)
+	return checkout.URL + " @ " + ref + " " + source.ShortCommit(checkout.Commit)
 }
 
 // Size is the total size of the files.
 func (p Preview) Size() int64 {
-	var n int64
-	for _, f := range p.Files {
-		n += f.Size
+	var total int64
+	for _, file := range p.Files {
+		total += file.Size
 	}
-	return n
+	return total
 }
 
 // Summary counts the files and their size, e.g. "3 files, 2.1 KiB".
@@ -94,10 +94,10 @@ func (p Preview) Summary() string {
 	return fmt.Sprintf("%d %s, %s", len(p.Files), files, FormatSize(p.Size()))
 }
 
-// Read returns the text of the file at the slash-separated path rel of the
-// skill, refusing paths that leave the skill directory.
-func (p Preview) Read(rel string) (skill.Text, error) {
-	file, err := within(p.Skill.Dir, rel, "file")
+// Read returns the text of the file at the slash-separated path relativePath of
+// the skill, refusing paths that leave the skill directory.
+func (p Preview) Read(relativePath string) (skill.Text, error) {
+	file, err := within(p.Skill.Dir, relativePath, "file")
 	if err != nil {
 		return skill.Text{}, err
 	}
@@ -105,93 +105,94 @@ func (p Preview) Read(rel string) (skill.Text, error) {
 }
 
 // FindSkill loads the skill named name (its name, path or directory name) in
-// the branch or tag ref of src. Refresh fetches the source first instead of
-// using its cached checkout.
-func (a *App) FindSkill(ctx context.Context, src, ref, name string, refresh bool) (*source.Checkout, skill.Skill, error) {
-	co, skills, err := a.Load(ctx, src, ref, refresh)
+// the branch or tag ref of sourceURL. Refresh fetches the source first instead
+// of using its cached checkout.
+func (a *App) FindSkill(ctx context.Context, sourceURL, ref, name string, refresh bool) (*source.Checkout, skill.Skill, error) {
+	checkout, skills, err := a.Load(ctx, sourceURL, ref, refresh)
 	if err != nil {
 		return nil, skill.Skill{}, err
 	}
 	selected, err := Select(skills, []string{name})
 	if err == nil {
-		return co, selected[0], nil
+		return checkout, selected[0], nil
 	}
 	// Directories such as skills.sh lists them are named by the directory.
-	i := slices.IndexFunc(skills, func(s skill.Skill) bool { return strings.EqualFold(path.Base(s.Path), name) })
-	if i < 0 {
+	index := slices.IndexFunc(skills, func(candidate skill.Skill) bool { return strings.EqualFold(path.Base(candidate.Path), name) })
+	if index < 0 {
 		return nil, skill.Skill{}, err
 	}
-	return co, skills[i], nil
+	return checkout, skills[index], nil
 }
 
-// PreviewInstall previews s, a skill of the checkout co, as installing it
-// with sel into the target of in gives it: when that pins the skill, at the
-// pinned version, also when sel keeps an existing pin of the target. Without
-// an installer (in nil) no pin is kept. Refresh updates the cached history
-// before looking up a pinned version, as installing does.
-func (a *App) PreviewInstall(ctx context.Context, in *install.Installer, co *source.Checkout, s skill.Skill, sel Selector, refresh bool) (Preview, error) {
-	pin := PinFor(in, co, s, sel)
+// PreviewInstall previews candidate, a skill of checkout, as installing it
+// with selector into the target of installer gives it: when that pins the
+// skill, at the pinned version, also when selector keeps an existing pin of
+// the target. Without an installer (installer nil) no pin is kept. Refresh
+// updates the cached history before looking up a pinned version, as
+// installing does.
+func (a *App) PreviewInstall(ctx context.Context, installer *install.Installer, checkout *source.Checkout, candidate skill.Skill, selector Selector, refresh bool) (Preview, error) {
+	pin := PinFor(installer, checkout, candidate, selector)
 	if !pin.Pinned {
-		return NewPreview(co, s)
+		return NewPreview(checkout, candidate)
 	}
-	pco, ps, err := a.loadPin(ctx, co, s, pin, refresh)
+	pinnedCheckout, pinnedSkill, err := a.loadPin(ctx, checkout, candidate, pin, refresh)
 	if err != nil {
 		return Preview{}, err
 	}
-	p, err := NewPreview(pco, ps)
+	preview, err := NewPreview(pinnedCheckout, pinnedSkill)
 	if err != nil {
 		return Preview{}, err
 	}
-	p.Source, p.SourceSkill = co, s
-	p.Pin, p.KeptPin = pin, sel.Version == ""
-	return p, nil
+	preview.Source, preview.SourceSkill = checkout, candidate
+	preview.Pin, preview.KeptPin = pin, selector.Version == ""
+	return preview, nil
 }
 
-// PreviewSkill previews the skill named name (its name, path or directory
-// name) in the branch or tag ref of src as installing it with sel into the
-// target of in gives it (see PreviewInstall). Refresh fetches the source and
-// its history first, as installing from the command line does.
-func (a *App) PreviewSkill(ctx context.Context, in *install.Installer, src, ref, name string, sel Selector, refresh bool) (Preview, error) {
-	co, s, err := a.FindSkill(ctx, src, ref, name, refresh)
+// PreviewSkill previews the skill named name (its name, path or directory name)
+// in the branch or tag ref of sourceURL as installing it with selector into the
+// target of installer gives it (see PreviewInstall). Refresh fetches the source
+// and its history first, as installing from the command line does.
+func (a *App) PreviewSkill(ctx context.Context, installer *install.Installer, sourceURL, ref, name string, selector Selector, refresh bool) (Preview, error) {
+	checkout, found, err := a.FindSkill(ctx, sourceURL, ref, name, refresh)
 	if err != nil {
 		return Preview{}, err
 	}
-	return a.PreviewInstall(ctx, in, co, s, sel, refresh)
+	return a.PreviewInstall(ctx, installer, checkout, found, selector, refresh)
 }
 
 // PreviewInstalled previews the installed copy of a lockfile entry or an
 // unmanaged skill.
-func PreviewInstalled(in *install.Installer, v any) (Preview, error) {
+func PreviewInstalled(installer *install.Installer, installed any) (Preview, error) {
 	var dir string
-	switch v := v.(type) {
+	switch installed := installed.(type) {
 	case lock.Entry:
-		d, err := in.InstalledDir(v)
+		entryDir, err := installer.InstalledDir(installed)
 		if err != nil {
 			return Preview{}, err
 		}
-		dir = d
+		dir = entryDir
 	case install.Found:
-		if err := v.CheckDirs(); err != nil {
+		if err := installed.CheckDirs(); err != nil {
 			return Preview{}, err
 		}
-		dir = v.Dirs[0]
+		dir = installed.Dirs[0]
 	default:
-		return Preview{}, fmt.Errorf("cannot preview %T", v)
+		return Preview{}, fmt.Errorf("cannot preview %T", installed)
 	}
-	s, err := skill.LoadDir(dir, dir)
+	installedSkill, err := skill.LoadDir(dir, dir)
 	if err != nil {
 		return Preview{}, err
 	}
-	return NewPreview(nil, s)
+	return NewPreview(nil, installedSkill)
 }
 
 // FormatSize formats a file size in bytes for display.
-func FormatSize(n int64) string {
+func FormatSize(size int64) string {
 	switch {
-	case n < 1<<10:
-		return fmt.Sprintf("%d B", n)
-	case n < 1<<20:
-		return fmt.Sprintf("%.1f KiB", float64(n)/(1<<10))
+	case size < 1<<10:
+		return fmt.Sprintf("%d B", size)
+	case size < 1<<20:
+		return fmt.Sprintf("%.1f KiB", float64(size)/(1<<10))
 	}
-	return fmt.Sprintf("%.1f MiB", float64(n)/(1<<20))
+	return fmt.Sprintf("%.1f MiB", float64(size)/(1<<20))
 }

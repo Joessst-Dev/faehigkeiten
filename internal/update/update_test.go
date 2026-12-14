@@ -23,7 +23,11 @@ import (
 var _ = Describe("Newer", func() {
 	DescribeTable("compares versions",
 		func(latest, current string, want bool) {
-			Expect(update.Newer(latest, current)).To(Equal(want))
+			// when
+			newer := update.Newer(latest, current)
+
+			// then
+			Expect(newer).To(Equal(want))
 		},
 		Entry("semver bump", "1.2.0", "1.1.9", true),
 		Entry("semver equal", "v1.0.0", "1.0.0", false),
@@ -34,55 +38,97 @@ var _ = Describe("Newer", func() {
 	)
 })
 
-var _ = DescribeTable("Status",
-	func(st update.Status, updatable bool, notes []string) {
-		Expect(st.Updatable()).To(Equal(updatable))
-		Expect(st.Notes()).To(Equal(notes))
+var _ = DescribeTable("Status.Updatable",
+	func(status update.Status, want bool) {
+		// when
+		updatable := status.Updatable()
+
+		// then
+		Expect(updatable).To(Equal(want))
 	},
-	Entry("up to date", update.Status{}, false, []string{"up to date"}),
-	Entry("update", update.Status{Available: true}, true, []string{"update available"}),
-	Entry("modified update", update.Status{Available: true, Modified: true}, true, []string{"update available", "locally modified"}),
-	Entry("pinned", update.Status{Entry: lock.Entry{Pinned: true}}, false, []string{"pinned"}),
-	Entry("pinned with newer version", update.Status{Entry: lock.Entry{Pinned: true}, Available: true, Modified: true}, false,
+	Entry("up to date", update.Status{}, false),
+	Entry("update", update.Status{Available: true}, true),
+	Entry("modified update", update.Status{Available: true, Modified: true}, true),
+	Entry("pinned", update.Status{Entry: lock.Entry{Pinned: true}}, false),
+	Entry("pinned with newer version", update.Status{Entry: lock.Entry{Pinned: true}, Available: true, Modified: true}, false),
+	Entry("failed", update.Status{Available: true, Err: errors.New("x")}, false),
+)
+
+var _ = DescribeTable("Status.Notes",
+	func(status update.Status, want []string) {
+		// when
+		notes := status.Notes()
+
+		// then
+		Expect(notes).To(Equal(want))
+	},
+	Entry("up to date", update.Status{}, []string{"up to date"}),
+	Entry("update", update.Status{Available: true}, []string{"update available"}),
+	Entry("modified update", update.Status{Available: true, Modified: true}, []string{"update available", "locally modified"}),
+	Entry("pinned", update.Status{Entry: lock.Entry{Pinned: true}}, []string{"pinned"}),
+	Entry("pinned with newer version", update.Status{Entry: lock.Entry{Pinned: true}, Available: true, Modified: true},
 		[]string{"pinned", "newer version available", "locally modified"}),
-	Entry("failed", update.Status{Available: true, Err: errors.New("x")}, false, []string{"update available"}),
+	Entry("failed", update.Status{Available: true, Err: errors.New("x")}, []string{"update available"}),
 )
 
 var _ = Describe("Check and Apply", func() {
 	var (
 		origin, project string
 		repo            *git.Repository
-		mgr             *source.Manager
-		lf              *lock.File
-		in              *install.Installer
+		manager         *source.Manager
+		lockfile        *lock.File
+		installer       *install.Installer
 		ctx             context.Context
-		url             string
+		originURL       string
 	)
 
-	installSkill := func(name string, tracking lock.Tracking) {
-		co, err := mgr.Fetch(ctx, url, "", false)
+	upstreamSkill := func(name string) (skill.Skill, *source.Checkout) {
+		checkout, err := manager.Fetch(ctx, originURL, "", false)
 		Expect(err).NotTo(HaveOccurred())
-		skills, err := skill.Discover(co.Dir)
+		skills, err := skill.Discover(checkout.Dir)
 		Expect(err).NotTo(HaveOccurred())
-		for _, s := range skills {
-			if s.Name == name {
-				claude, _ := in.Registry.Get("claude-code")
-				_, err := in.Install(install.Request{Skill: s, Checkout: co, Agents: []agent.Agent{claude}, Tracking: tracking})
-				Expect(err).NotTo(HaveOccurred())
-				return
+		for _, candidate := range skills {
+			if candidate.Name == name {
+				return candidate, checkout
 			}
 		}
 		Fail("missing skill " + name)
+		return skill.Skill{}, nil
 	}
 
-	statusFor := func(sts []update.Status, name string) update.Status {
-		for _, s := range sts {
-			if s.Entry.Name == name {
-				return s
+	installSkill := func(name string, tracking lock.Tracking) {
+		upstream, checkout := upstreamSkill(name)
+		claude, _ := installer.Registry.Get("claude-code")
+		_, err := installer.Install(install.Request{Skill: upstream, Checkout: checkout, Agents: []agent.Agent{claude}, Tracking: tracking})
+		Expect(err).NotTo(HaveOccurred())
+	}
+
+	statusFor := func(statuses []update.Status, name string) update.Status {
+		for _, status := range statuses {
+			if status.Entry.Name == name {
+				return status
 			}
 		}
 		Fail("no status for " + name)
 		return update.Status{}
+	}
+
+	checkSkill := func(name string) update.Status {
+		return statusFor(update.Check(ctx, manager, installer), name)
+	}
+
+	editEntry := func(name string, change func(entry *lock.Entry)) {
+		entry, _ := lockfile.Get(name)
+		change(&entry)
+		lockfile.Upsert(entry)
+	}
+
+	pin := func(entry *lock.Entry) { entry.Pinned = true }
+
+	bump := func() {
+		Expect(testutil.Commit(repo, origin, map[string]string{
+			"skills/ver/SKILL.md": testutil.SkillMD("ver", "versioned", "1.1.0"),
+		}, "bump")).To(Succeed())
 	}
 
 	BeforeEach(func() {
@@ -95,66 +141,124 @@ var _ = Describe("Check and Apply", func() {
 			"skills/loose/SKILL.md": testutil.SkillMD("loose", "untracked", ""),
 		})
 		Expect(err).NotTo(HaveOccurred())
-		url = testutil.FileURL(origin)
-		mgr = source.NewManager(GinkgoT().TempDir())
-		lf, err = lock.Load(filepath.Join(project, lock.FileName))
+		originURL = testutil.FileURL(origin)
+		manager = source.NewManager(GinkgoT().TempDir())
+		lockfile, err = lock.Load(filepath.Join(project, lock.FileName))
 		Expect(err).NotTo(HaveOccurred())
-		in = &install.Installer{Target: install.Target{Scope: agent.ScopeProject, ProjectRoot: project}, Lock: lf, Registry: agent.NewRegistry(nil)}
+		installer = &install.Installer{Target: install.Target{Scope: agent.ScopeProject, ProjectRoot: project}, Lock: lockfile, Registry: agent.NewRegistry(nil)}
 
 		installSkill("ver", lock.TrackVersion)
 		installSkill("hash", lock.TrackHash)
 		installSkill("loose", lock.TrackNone)
 	})
 
-	It("reports nothing when upstream is unchanged and skips untracked skills", func() {
-		sts := update.Check(ctx, mgr, in)
-		Expect(sts).To(HaveLen(2))
-		for _, s := range sts {
-			Expect(s.Err).NotTo(HaveOccurred())
-			Expect(s.Available).To(BeFalse())
+	It("skips untracked skills", func() {
+		// when
+		statuses := update.Check(ctx, manager, installer)
+
+		// then
+		Expect(statuses).To(HaveLen(2))
+	})
+
+	It("reports nothing when upstream is unchanged", func() {
+		// when
+		statuses := update.Check(ctx, manager, installer)
+
+		// then
+		for _, status := range statuses {
+			Expect(status.Err).NotTo(HaveOccurred())
+			Expect(status.Available).To(BeFalse())
 		}
 	})
 
-	It("detects version bumps and content changes and applies them", func() {
-		Expect(testutil.Commit(repo, origin, map[string]string{
-			"skills/ver/SKILL.md":   testutil.SkillMD("ver", "versioned", "1.1.0"),
-			"skills/hash/extra.md":  "new file",
-			"skills/loose/SKILL.md": testutil.SkillMD("loose", "changed", ""),
-		}, "bump")).To(Succeed())
+	Context("when upstream has a version bump and a content change", func() {
+		BeforeEach(func() {
+			Expect(testutil.Commit(repo, origin, map[string]string{
+				"skills/ver/SKILL.md":   testutil.SkillMD("ver", "versioned", "1.1.0"),
+				"skills/hash/extra.md":  "new file",
+				"skills/loose/SKILL.md": testutil.SkillMD("loose", "changed", ""),
+			}, "bump")).To(Succeed())
+		})
 
-		sts := update.Check(ctx, mgr, in)
-		ver, hash := statusFor(sts, "ver"), statusFor(sts, "hash")
-		Expect(ver.Available).To(BeTrue())
-		Expect(ver.Current).To(Equal("1.0.0"))
-		Expect(ver.Latest).To(Equal("1.1.0"))
-		Expect(hash.Available).To(BeTrue())
+		It("detects the version bump", func() {
+			// when
+			status := checkSkill("ver")
 
-		for _, s := range []update.Status{ver, hash} {
-			_, err := update.Apply(in, s)
+			// then
+			Expect(status.Available).To(BeTrue())
+			Expect(status.Current).To(Equal("1.0.0"))
+			Expect(status.Latest).To(Equal("1.1.0"))
+		})
+
+		It("detects the content change", func() {
+			// when
+			status := checkSkill("hash")
+
+			// then
+			Expect(status.Available).To(BeTrue())
+		})
+
+		It("applies the version bump", func() {
+			// given
+			status := checkSkill("ver")
+
+			// when
+			_, err := update.Apply(installer, status)
+
+			// then
 			Expect(err).NotTo(HaveOccurred())
-		}
-		e, _ := lf.Get("ver")
-		Expect(e.Version).To(Equal("1.1.0"))
-		Expect(filepath.Join(project, ".claude", "skills", "hash", "extra.md")).To(BeAnExistingFile())
+			stored, _ := lockfile.Get("ver")
+			Expect(stored.Version).To(Equal("1.1.0"))
+		})
 
-		for _, s := range update.Check(ctx, mgr, in) {
-			Expect(s.Available).To(BeFalse())
-		}
+		It("applies the content change", func() {
+			// given
+			status := checkSkill("hash")
+
+			// when
+			_, err := update.Apply(installer, status)
+
+			// then
+			Expect(err).NotTo(HaveOccurred())
+			Expect(filepath.Join(project, ".claude", "skills", "hash", "extra.md")).To(BeAnExistingFile())
+		})
+
+		It("reports nothing once the updates are applied", func() {
+			// given
+			statuses := update.Check(ctx, manager, installer)
+			for _, name := range []string{"ver", "hash"} {
+				_, err := update.Apply(installer, statusFor(statuses, name))
+				Expect(err).NotTo(HaveOccurred())
+			}
+
+			// when
+			rechecked := update.Check(ctx, manager, installer)
+
+			// then
+			for _, status := range rechecked {
+				Expect(status.Available).To(BeFalse())
+			}
+		})
 	})
 
 	It("keeps the bundles of updated skills", func() {
-		e, _ := lf.Get("ver")
-		e.Bundles = []string{"go"}
-		lf.Upsert(e)
-		Expect(testutil.Commit(repo, origin, map[string]string{"skills/ver/SKILL.md": testutil.SkillMD("ver", "versioned", "1.1.0")}, "bump")).To(Succeed())
-		updated, err := update.Apply(in, statusFor(update.Check(ctx, mgr, in), "ver"))
+		// given
+		editEntry("ver", func(entry *lock.Entry) { entry.Bundles = []string{"go"} })
+		bump()
+		status := checkSkill("ver")
+
+		// when
+		updated, err := update.Apply(installer, status)
+
+		// then
 		Expect(err).NotTo(HaveOccurred())
 		Expect(updated.Bundles).To(Equal([]string{"go"}))
-		e, _ = lf.Get("ver")
-		Expect(e.Bundles).To(Equal([]string{"go"}))
+		stored, _ := lockfile.Get("ver")
+		Expect(stored.Bundles).To(Equal([]string{"go"}))
 	})
 
 	It("does not replace directories outside the project through a symlink", func() {
+		// given
 		if runtime.GOOS == "windows" {
 			Skip("symlinks need privileges on Windows")
 		}
@@ -164,156 +268,269 @@ var _ = Describe("Check and Apply", func() {
 		Expect(testutil.WriteFiles(victim, map[string]string{"important/data.txt": "keep"})).To(Succeed())
 		Expect(os.RemoveAll(filepath.Join(project, ".claude", "skills"))).To(Succeed())
 		Expect(os.Symlink(victim, filepath.Join(project, ".claude", "skills"))).To(Succeed())
-		lf.Upsert(lock.Entry{Name: "important", Source: url, Path: "skills/hash", Agents: []string{"claude-code"}, Tracking: lock.TrackHash})
+		lockfile.Upsert(lock.Entry{Name: "important", Source: originURL, Path: "skills/hash", Agents: []string{"claude-code"}, Tracking: lock.TrackHash})
+		status := checkSkill("important")
+		Expect(status.Available).To(BeTrue())
 
-		st := statusFor(update.Check(ctx, mgr, in), "important")
-		Expect(st.Available).To(BeTrue())
-		_, err := update.Apply(in, st)
+		// when
+		_, err := update.Apply(installer, status)
+
+		// then
 		Expect(err).To(MatchError(ContainSubstring("symlink")))
 		Expect(filepath.Join(victim, "important", "data.txt")).To(BeAnExistingFile())
 	})
 
 	It("reports skills removed upstream", func() {
-		wt, _ := repo.Worktree()
-		_, err := wt.Remove("skills/ver/SKILL.md")
+		// given
+		worktree, _ := repo.Worktree()
+		_, err := worktree.Remove("skills/ver/SKILL.md")
 		Expect(err).NotTo(HaveOccurred())
 		Expect(testutil.Commit(repo, origin, nil, "remove")).To(Succeed())
-		Expect(statusFor(update.Check(ctx, mgr, in), "ver").Err).To(HaveOccurred())
+
+		// when
+		status := checkSkill("ver")
+
+		// then
+		Expect(status.Err).To(HaveOccurred())
 	})
 
-	It("refuses to update pinned skills until they are unpinned", func() {
-		e, _ := lf.Get("ver")
-		e.Pinned = true
-		lf.Upsert(e)
-		Expect(testutil.Commit(repo, origin, map[string]string{
-			"skills/ver/SKILL.md": testutil.SkillMD("ver", "versioned", "1.1.0"),
-		}, "bump")).To(Succeed())
+	Context("with a pinned skill and a newer version upstream", func() {
+		BeforeEach(func() {
+			editEntry("ver", pin)
+			bump()
+		})
 
-		st := statusFor(update.Check(ctx, mgr, in), "ver")
-		Expect(st.Available).To(BeTrue(), "pinned skills still report newer versions")
-		_, err := update.Apply(in, st)
-		Expect(err).To(MatchError(update.ErrPinned))
+		It("still reports the newer version", func() {
+			// when
+			status := checkSkill("ver")
 
-		updated, reinstalled, err := update.Unpin(in, st)
-		Expect(err).NotTo(HaveOccurred())
-		Expect(reinstalled).To(BeTrue())
-		Expect(updated.Pinned).To(BeFalse())
-		Expect(updated.Version).To(Equal("1.1.0"))
+			// then
+			Expect(status.Available).To(BeTrue(), "pinned skills still report newer versions")
+		})
+
+		It("refuses to update the skill", func() {
+			// given
+			status := checkSkill("ver")
+
+			// when
+			_, err := update.Apply(installer, status)
+
+			// then
+			Expect(err).To(MatchError(update.ErrPinned))
+		})
+
+		It("updates the skill when it is unpinned", func() {
+			// given
+			status := checkSkill("ver")
+
+			// when
+			updated, reinstalled, err := update.Unpin(installer, status)
+
+			// then
+			Expect(err).NotTo(HaveOccurred())
+			Expect(reinstalled).To(BeTrue())
+			Expect(updated.Pinned).To(BeFalse())
+			Expect(updated.Version).To(Equal("1.1.0"))
+		})
 	})
 
 	It("unpins skills that are already at the latest version", func() {
-		e, _ := lf.Get("ver")
-		e.Pinned = true
-		lf.Upsert(e)
-		_, reinstalled, err := update.Unpin(in, statusFor(update.Check(ctx, mgr, in), "ver"))
+		// given
+		editEntry("ver", pin)
+		status := checkSkill("ver")
+
+		// when
+		_, reinstalled, err := update.Unpin(installer, status)
+
+		// then
 		Expect(err).NotTo(HaveOccurred())
 		Expect(reinstalled).To(BeFalse())
-		e, _ = lf.Get("ver")
-		Expect(e.Pinned).To(BeFalse())
-		Expect(e.Version).To(Equal("1.0.0"))
+		stored, _ := lockfile.Get("ver")
+		Expect(stored.Pinned).To(BeFalse())
+		Expect(stored.Version).To(Equal("1.0.0"))
 	})
 
-	It("reinstalls an unpinned skill when upstream changed without a version bump", func() {
-		e, _ := lf.Get("ver")
-		e.Pinned = true
-		lf.Upsert(e)
-		Expect(testutil.Commit(repo, origin, map[string]string{"skills/ver/fix.md": "fixed"}, "fix")).To(Succeed())
-		st := statusFor(update.Check(ctx, mgr, in), "ver")
-		Expect(st.Available).To(BeFalse(), "the version did not change")
-		Expect(st.UnpinChanges()).To(BeTrue())
-		_, reinstalled, err := update.Unpin(in, st)
-		Expect(err).NotTo(HaveOccurred())
-		Expect(reinstalled).To(BeTrue())
-		Expect(filepath.Join(project, ".claude", "skills", "ver", "fix.md")).To(BeAnExistingFile())
+	Context("with a pinned skill changed upstream without a version bump", func() {
+		BeforeEach(func() {
+			editEntry("ver", pin)
+			Expect(testutil.Commit(repo, origin, map[string]string{"skills/ver/fix.md": "fixed"}, "fix")).To(Succeed())
+		})
+
+		It("reports no update", func() {
+			// when
+			status := checkSkill("ver")
+
+			// then
+			Expect(status.Available).To(BeFalse(), "the version did not change")
+		})
+
+		It("reports that unpinning changes the skill", func() {
+			// given
+			status := checkSkill("ver")
+
+			// when
+			changes := status.UnpinChanges()
+
+			// then
+			Expect(changes).To(BeTrue())
+		})
+
+		It("reinstalls the skill when it is unpinned", func() {
+			// given
+			status := checkSkill("ver")
+
+			// when
+			_, reinstalled, err := update.Unpin(installer, status)
+
+			// then
+			Expect(err).NotTo(HaveOccurred())
+			Expect(reinstalled).To(BeTrue())
+			Expect(filepath.Join(project, ".claude", "skills", "ver", "fix.md")).To(BeAnExistingFile())
+		})
 	})
 
-	It("reinstalls an unpinned skill when upstream went back to an older version", func() {
-		e, _ := lf.Get("ver")
-		e.Pinned, e.Version = true, "2.0.0"
-		lf.Upsert(e)
-		st := statusFor(update.Check(ctx, mgr, in), "ver")
-		Expect(st.Available).To(BeFalse())
-		Expect(st.UnpinChanges()).To(BeTrue())
-		updated, reinstalled, err := update.Unpin(in, st)
-		Expect(err).NotTo(HaveOccurred())
-		Expect(reinstalled).To(BeTrue())
-		Expect(updated.Version).To(Equal("1.0.0"))
+	Context("with a skill pinned at a version newer than upstream", func() {
+		BeforeEach(func() {
+			editEntry("ver", func(entry *lock.Entry) { entry.Pinned, entry.Version = true, "2.0.0" })
+		})
+
+		It("reports no update", func() {
+			// when
+			status := checkSkill("ver")
+
+			// then
+			Expect(status.Available).To(BeFalse())
+		})
+
+		It("reports that unpinning changes the skill", func() {
+			// given
+			status := checkSkill("ver")
+
+			// when
+			changes := status.UnpinChanges()
+
+			// then
+			Expect(changes).To(BeTrue())
+		})
+
+		It("reinstalls the older upstream version when it is unpinned", func() {
+			// given
+			status := checkSkill("ver")
+
+			// when
+			updated, reinstalled, err := update.Unpin(installer, status)
+
+			// then
+			Expect(err).NotTo(HaveOccurred())
+			Expect(reinstalled).To(BeTrue())
+			Expect(updated.Version).To(Equal("1.0.0"))
+		})
 	})
 
 	It("refuses to apply when no update is available", func() {
-		_, err := update.Apply(in, statusFor(update.Check(ctx, mgr, in), "ver"))
+		// given
+		status := checkSkill("ver")
+
+		// when
+		_, err := update.Apply(installer, status)
+
+		// then
 		Expect(err).To(HaveOccurred())
 	})
 
-	bump := func() {
-		Expect(testutil.Commit(repo, origin, map[string]string{
-			"skills/ver/SKILL.md": testutil.SkillMD("ver", "versioned", "1.1.0"),
-		}, "bump")).To(Succeed())
-	}
+	Context("with a locally modified skill", func() {
+		BeforeEach(func() {
+			installed := filepath.Join(project, ".claude", "skills", "ver", "SKILL.md")
+			Expect(os.WriteFile(installed, []byte(testutil.SkillMD("ver", "edited", "1.0.0")), 0o644)).To(Succeed())
+		})
 
-	It("flags locally modified skills", func() {
-		installed := filepath.Join(project, ".claude", "skills", "ver", "SKILL.md")
-		Expect(os.WriteFile(installed, []byte(testutil.SkillMD("ver", "edited", "1.0.0")), 0o644)).To(Succeed())
-		st := statusFor(update.Check(ctx, mgr, in), "ver")
-		Expect(st.Modified).To(BeTrue())
-		Expect(st.Available).To(BeFalse())
+		It("flags the skill as modified", func() {
+			// when
+			status := checkSkill("ver")
 
-		bump()
-		st = statusFor(update.Check(ctx, mgr, in), "ver")
-		Expect(st.Modified).To(BeTrue())
-		Expect(st.Available).To(BeTrue())
-		Expect(statusFor(update.Check(ctx, mgr, in), "hash").Modified).To(BeFalse())
+			// then
+			Expect(status.Modified).To(BeTrue())
+			Expect(status.Available).To(BeFalse())
+		})
+
+		It("flags the skill as modified when an update is available", func() {
+			// given
+			bump()
+
+			// when
+			status := checkSkill("ver")
+
+			// then
+			Expect(status.Modified).To(BeTrue())
+			Expect(status.Available).To(BeTrue())
+		})
+
+		It("does not flag unmodified skills", func() {
+			// given
+			bump()
+
+			// when
+			status := checkSkill("hash")
+
+			// then
+			Expect(status.Modified).To(BeFalse())
+		})
 	})
 
 	It("keeps agents that are unknown on this machine", func() {
-		e, _ := lf.Get("ver")
-		e.Agents = append(e.Agents, "teammates-agent")
-		lf.Upsert(e)
+		// given
+		editEntry("ver", func(entry *lock.Entry) { entry.Agents = append(entry.Agents, "teammates-agent") })
 		bump()
-		updated, err := update.Apply(in, statusFor(update.Check(ctx, mgr, in), "ver"))
+		status := checkSkill("ver")
+
+		// when
+		updated, err := update.Apply(installer, status)
+
+		// then
 		Expect(err).NotTo(HaveOccurred())
 		Expect(updated.Agents).To(Equal([]string{"claude-code", "teammates-agent"}))
 		Expect(updated.Version).To(Equal("1.1.0"))
-		stored, _ := lf.Get("ver")
+		stored, _ := lockfile.Get("ver")
 		Expect(stored.Agents).To(ContainElement("teammates-agent"))
 	})
 
 	It("fails clearly when none of the agents are known", func() {
-		e, _ := lf.Get("ver")
-		e.Agents = []string{"teammates-agent"}
-		lf.Upsert(e)
+		// given
+		editEntry("ver", func(entry *lock.Entry) { entry.Agents = []string{"teammates-agent"} })
 		bump()
-		_, err := update.Apply(in, statusFor(update.Check(ctx, mgr, in), "ver"))
+		status := checkSkill("ver")
+
+		// when
+		_, err := update.Apply(installer, status)
+
+		// then
 		Expect(err).To(MatchError(ContainSubstring("known on this machine")))
 	})
 
 	It("keeps the directory name of an adopted skill", func() {
-		Expect(in.Uninstall("ver")).To(Succeed())
+		// given
+		Expect(installer.Uninstall("ver")).To(Succeed())
 		Expect(testutil.WriteFiles(project, map[string]string{
 			".claude/skills/My Ver/SKILL.md": testutil.SkillMD("ver", "versioned", "1.0.0"),
 		})).To(Succeed())
-		found := in.Unmanaged()
+		found := installer.Unmanaged()
 		Expect(found).To(HaveLen(1))
-		co, err := mgr.Fetch(ctx, url, "", false)
+		upstream, checkout := upstreamSkill("ver")
+		_, err := installer.Adopt(install.AdoptRequest{Found: found[0], Checkout: checkout, Upstream: &upstream, Tracking: lock.TrackVersion})
 		Expect(err).NotTo(HaveOccurred())
-		skills, _ := skill.Discover(co.Dir)
-		var up skill.Skill
-		for _, sk := range skills {
-			if sk.Name == "ver" {
-				up = sk
-			}
-		}
-		_, err = in.Adopt(install.AdoptRequest{Found: found[0], Checkout: co, Upstream: &up, Tracking: lock.TrackVersion})
-		Expect(err).NotTo(HaveOccurred())
-
 		bump()
-		_, err = update.Apply(in, statusFor(update.Check(ctx, mgr, in), "My Ver"))
+		status := checkSkill("My Ver")
+
+		// when
+		_, err = update.Apply(installer, status)
+
+		// then
 		Expect(err).NotTo(HaveOccurred())
-		names := []string{}
-		for _, e := range lf.Skills {
-			names = append(names, e.Name)
-		}
-		Expect(names).To(ConsistOf("My Ver", "hash", "loose"))
+		Expect(lockfile.Skills).To(ConsistOf(
+			HaveField("Name", "My Ver"),
+			HaveField("Name", "hash"),
+			HaveField("Name", "loose"),
+		))
 		Expect(filepath.Join(project, ".claude", "skills", "ver")).NotTo(BeAnExistingFile())
 		data, _ := os.ReadFile(filepath.Join(project, ".claude", "skills", "My Ver", "SKILL.md"))
 		Expect(string(data)).To(ContainSubstring("1.1.0"))

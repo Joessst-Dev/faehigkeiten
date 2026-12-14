@@ -15,7 +15,6 @@ import (
 	"github.com/Joessst-Dev/faehigkeiten/internal/app"
 	"github.com/Joessst-Dev/faehigkeiten/internal/config"
 	"github.com/Joessst-Dev/faehigkeiten/internal/skill"
-	"github.com/Joessst-Dev/faehigkeiten/internal/source"
 )
 
 func newBundleRepoCommand() *cobra.Command {
@@ -68,34 +67,48 @@ repositories ("bundle repo extend"), and leave out skills it inherits
 	return cmd
 }
 
-// fileName names the bundle file of d.
-func fileName(d *app.BundleDir) string { return filepath.Base(d.File.Path) }
+// fileName names the bundle file of bundleDir.
+func fileName(bundleDir *app.BundleDir) string { return filepath.Base(bundleDir.File.Path) }
 
-// pickBundle returns the name of the bundle of d's bundle file named name, or
-// with an empty name of its only bundle.
-func pickBundle(d *app.BundleDir, name string) (string, error) {
-	b, err := d.File.Bundle(name)
+// pickBundle returns the name of the bundle of bundleDir's bundle file named
+// name, or with an empty name of its only bundle.
+func pickBundle(bundleDir *app.BundleDir, name string) (string, error) {
+	picked, err := bundleDir.File.Bundle(name)
 	if errors.Is(err, config.ErrBundleAmbiguous) {
 		return "", fmt.Errorf("%w: name one with --bundle", err)
 	}
-	return b.Name, err
+	return picked.Name, err
 }
 
 // changeBundleDir opens the bundle repository in dir, applies change and
 // saves its bundle file.
 func changeBundleDir(dir string, change func(*app.BundleDir) error) (*app.BundleDir, error) {
-	d, err := app.OpenBundleDir(dir)
+	bundleDir, err := app.OpenBundleDir(dir)
 	if err != nil {
 		return nil, err
 	}
-	if err := change(d); err != nil {
+	if err := change(bundleDir); err != nil {
 		return nil, err
 	}
-	return d, d.File.Save()
+	return bundleDir, bundleDir.File.Save()
 }
 
+// bundleReportConverted reports on out that the bundle file of bundleDir now
+// lists several bundles, so links that name no bundle must now name first.
+func bundleReportConverted(out io.Writer, bundleDir *app.BundleDir, first string) {
+	fmt.Fprintf(out, "%s now lists several bundles: those linked to it without naming one must name %s, as <repository>#%s\n", fileName(bundleDir), first, first)
+}
+
+// bundleRepoNextSteps is what `bundle repo init` suggests to do next.
+const bundleRepoNextSteps = `next:
+  faehigkeiten bundle repo skill <name>             write a skill of your own
+  faehigkeiten bundle repo add <source> <skill>...  add skills of other repositories
+  faehigkeiten bundle repo check                    check it as others will read it
+then commit and push it; others link it with "faehigkeiten bundle import <repository>"
+`
+
 func newBundleRepoInitCommand(dir *string) *cobra.Command {
-	var name, desc string
+	var name, description string
 	cmd := &cobra.Command{
 		Use:   "init [directory]",
 		Short: "Create a bundle repository: a bundle file and a skills directory",
@@ -110,37 +123,32 @@ after the directory unless --name is given.`,
 				target = args[0]
 			}
 			if name == "" {
-				abs, err := filepath.Abs(target)
+				absoluteTarget, err := filepath.Abs(target)
 				if err != nil {
 					return err
 				}
-				name = config.BundleNameFrom(filepath.Base(abs))
+				name = config.BundleNameFrom(filepath.Base(absoluteTarget))
 			}
-			d, err := app.CreateBundleDir(target, config.Bundle{Name: name, Description: desc})
+			bundleDir, err := app.CreateBundleDir(target, config.Bundle{Name: name, Description: description})
 			if err != nil {
 				return err
 			}
-			if err := os.MkdirAll(filepath.Join(d.Dir, "skills"), 0o755); err != nil {
+			if err := os.MkdirAll(filepath.Join(bundleDir.Dir, "skills"), 0o755); err != nil {
 				return err
 			}
 			out := cmd.OutOrStdout()
-			fmt.Fprintf(out, "created %s with bundle %s in %s\n", fileName(d), name, d.Dir)
-			fmt.Fprint(out, `next:
-  faehigkeiten bundle repo skill <name>             write a skill of your own
-  faehigkeiten bundle repo add <source> <skill>...  add skills of other repositories
-  faehigkeiten bundle repo check                    check it as others will read it
-then commit and push it; others link it with "faehigkeiten bundle import <repository>"
-`)
+			fmt.Fprintf(out, "created %s with bundle %s in %s\n", fileName(bundleDir), name, bundleDir.Dir)
+			fmt.Fprint(out, bundleRepoNextSteps)
 			return nil
 		},
 	}
 	cmd.Flags().StringVar(&name, "name", "", "name of the bundle (default: the name of the directory)")
-	cmd.Flags().StringVarP(&desc, "description", "d", "", "description of the bundle")
+	cmd.Flags().StringVarP(&description, "description", "d", "", "description of the bundle")
 	return cmd
 }
 
 func newBundleRepoCreateCommand(dir *string) *cobra.Command {
-	var desc string
+	var description string
 	cmd := &cobra.Command{
 		Use:   "create <bundle>",
 		Short: "Add a bundle to the bundle file",
@@ -151,14 +159,14 @@ repository without naming one (repo#bundle) then have to name one.`,
 		RunE: func(cmd *cobra.Command, args []string) error {
 			var converted bool
 			var first string
-			d, err := changeBundleDir(*dir, func(d *app.BundleDir) error {
+			bundleDir, err := changeBundleDir(*dir, func(bundleDir *app.BundleDir) error {
 				var err error
-				if !d.File.Multi() {
-					if first, err = pickBundle(d, ""); err != nil {
+				if !bundleDir.File.Multi() {
+					if first, err = pickBundle(bundleDir, ""); err != nil {
 						return err
 					}
 				}
-				converted, err = d.File.CreateBundle(config.Bundle{Name: args[0], Description: desc})
+				converted, err = bundleDir.File.CreateBundle(config.Bundle{Name: args[0], Description: description})
 				return err
 			})
 			if err != nil {
@@ -166,13 +174,13 @@ repository without naming one (repo#bundle) then have to name one.`,
 			}
 			out := cmd.OutOrStdout()
 			if converted {
-				fmt.Fprintf(out, "%s now lists several bundles: those linked to it without naming one must name %s, as <repository>#%s\n", fileName(d), first, first)
+				bundleReportConverted(out, bundleDir, first)
 			}
 			fmt.Fprintln(out, "created bundle", args[0])
 			return nil
 		},
 	}
-	cmd.Flags().StringVarP(&desc, "description", "d", "", "description of the bundle")
+	cmd.Flags().StringVarP(&description, "description", "d", "", "description of the bundle")
 	return cmd
 }
 
@@ -183,7 +191,10 @@ func newBundleRepoDeleteCommand(dir *string) *cobra.Command {
 		Long:  `Remove a bundle from the bundle file. Its skills stay in the repository.`,
 		Args:  cobra.ExactArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
-			if _, err := changeBundleDir(*dir, func(d *app.BundleDir) error { return d.File.DeleteBundle(args[0]) }); err != nil {
+			_, err := changeBundleDir(*dir, func(bundleDir *app.BundleDir) error {
+				return bundleDir.File.DeleteBundle(args[0])
+			})
+			if err != nil {
 				return err
 			}
 			fmt.Fprintln(cmd.OutOrStdout(), "deleted bundle", args[0])
@@ -201,9 +212,9 @@ func newBundleRepoRenameCommand(dir *string) *cobra.Command {
 		Args: cobra.ExactArgs(2),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			var multi bool
-			_, err := changeBundleDir(*dir, func(d *app.BundleDir) error {
-				multi = d.File.Multi()
-				return d.File.RenameBundle(args[0], args[1])
+			_, err := changeBundleDir(*dir, func(bundleDir *app.BundleDir) error {
+				multi = bundleDir.File.Multi()
+				return bundleDir.File.RenameBundle(args[0], args[1])
 			})
 			if err != nil {
 				return err
@@ -224,37 +235,36 @@ func newBundleRepoDescribeCommand(dir *string) *cobra.Command {
 		Short: `Set the description of a bundle of the bundle file ("" clears it)`,
 		Args:  cobra.ExactArgs(2),
 		RunE: func(_ *cobra.Command, args []string) error {
-			_, err := changeBundleDir(*dir, func(d *app.BundleDir) error { return d.File.SetDescription(args[0], args[1]) })
+			_, err := changeBundleDir(*dir, func(bundleDir *app.BundleDir) error {
+				return bundleDir.File.SetDescription(args[0], args[1])
+			})
 			return err
 		},
 	}
 }
 
-// putSkills adds skills to the bundle named name of d and reports each.
-func putSkills(out io.Writer, d *app.BundleDir, name string, skills []config.BundleSkill) error {
-	for _, s := range skills {
-		change, err := d.File.PutSkill(name, s)
+// putSkills adds skills to the bundle named name of bundleDir and reports
+// each.
+func putSkills(out io.Writer, bundleDir *app.BundleDir, name string, skills []config.BundleSkill) error {
+	for _, bundleSkill := range skills {
+		change, err := bundleDir.File.PutSkill(name, bundleSkill)
 		if err != nil {
 			return err
 		}
-		switch change {
-		case config.BundleAdded:
-			fmt.Fprintf(out, "added %s (%s)\n", s.Name, bundleVersion(s))
-		case config.BundleUpdated:
-			fmt.Fprintf(out, "updated %s (%s)\n", s.Name, bundleVersion(s))
-		default:
-			fmt.Fprintf(out, "%s is already in %s\n", s.Name, name)
-		}
+		bundleReportChange(out, change, bundleSkill, name)
 	}
 	return nil
 }
 
+// bundleRepoAddOptions are the flags of `bundle repo add`.
+type bundleRepoAddOptions struct {
+	bundle string
+	ref    string
+	local  bool
+}
+
 func newBundleRepoAddCommand(dir *string) *cobra.Command {
-	var (
-		bundle string
-		ref    string
-		local  bool
-	)
+	var options bundleRepoAddOptions
 	cmd := &cobra.Command{
 		Use:   "add (<source> <skill[@version]>... | --local [skill[@version]...])",
 		Short: "Add skills to a bundle of the bundle file",
@@ -270,73 +280,102 @@ looked up in its git history.`,
   faehigkeiten bundle repo add --local
   faehigkeiten bundle repo add -b web --local our-conventions`,
 		RunE: func(cmd *cobra.Command, args []string) error {
-			switch {
-			case local && ref != "":
-				return errors.New("--ref cannot be combined with --local: skills of the repository come from the branch or tag the bundle is linked with")
-			case !local && len(args) < 2:
-				return errors.New("name a source and the skills to add, or use --local")
-			}
-			d, err := app.OpenBundleDir(*dir)
-			if err != nil {
-				return err
-			}
-			name, err := pickBundle(d, bundle)
-			if err != nil {
-				return err
-			}
-			a, err := app.New()
-			if err != nil {
-				return err
-			}
-			src, selectors := d.Dir, args
-			if !local {
-				src, selectors = args[0], args[1:]
-			} else if len(selectors) == 0 {
-				if selectors, err = unlistedSelectors(d, name); err != nil {
-					return err
-				}
-			}
-			found, err := sourceBundleSkills(cmd, a, src, ref, selectors)
-			if err != nil {
-				return err
-			}
-			skills, err := d.BundleSkills(found)
-			if err != nil {
-				return err
-			}
-			if err := putSkills(cmd.OutOrStdout(), d, name, skills); err != nil {
-				return err
-			}
-			return d.File.Save()
+			return runBundleRepoAdd(cmd, args, *dir, &options)
 		},
 	}
-	cmd.Flags().StringVarP(&bundle, "bundle", "b", "", "bundle to change, when the bundle file lists several")
-	cmd.Flags().StringVar(&ref, "ref", "", "branch or tag of the source")
-	cmd.Flags().BoolVar(&local, "local", false, "add skills of the bundle repository itself")
+	cmd.Flags().StringVarP(&options.bundle, "bundle", "b", "", "bundle to change, when the bundle file lists several")
+	cmd.Flags().StringVar(&options.ref, "ref", "", "branch or tag of the source")
+	cmd.Flags().BoolVar(&options.local, "local", false, "add skills of the bundle repository itself")
 	return cmd
 }
 
-// unlistedSelectors returns the paths of the skills of d that the bundle named
-// name does not list.
-func unlistedSelectors(d *app.BundleDir, name string) ([]string, error) {
-	file, err := d.Read()
+// validate checks the flags of `bundle repo add` against the argCount
+// arguments.
+func (o *bundleRepoAddOptions) validate(argCount int) error {
+	switch {
+	case o.local && o.ref != "":
+		return errors.New("--ref cannot be combined with --local: skills of the repository come from the branch or tag the bundle is linked with")
+	case !o.local && argCount < 2:
+		return errors.New("name a source and the skills to add, or use --local")
+	}
+	return nil
+}
+
+// selection returns the source and the selectors of the skills to add to the
+// bundle named name of bundleDir: those of args, or with --local and no
+// args, the skills of the repository that the bundle does not list.
+func (o *bundleRepoAddOptions) selection(bundleDir *app.BundleDir, name string, args []string) (string, []string, error) {
+	if !o.local {
+		return args[0], args[1:], nil
+	}
+	if len(args) > 0 {
+		return bundleDir.Dir, args, nil
+	}
+	selectors, err := unlistedSelectors(bundleDir, name)
+	if err != nil {
+		return "", nil, err
+	}
+	return bundleDir.Dir, selectors, nil
+}
+
+// runBundleRepoAdd adds the skills named by args to a bundle of the bundle
+// repository in dir.
+func runBundleRepoAdd(cmd *cobra.Command, args []string, dir string, options *bundleRepoAddOptions) error {
+	if err := options.validate(len(args)); err != nil {
+		return err
+	}
+	bundleDir, err := app.OpenBundleDir(dir)
+	if err != nil {
+		return err
+	}
+	name, err := pickBundle(bundleDir, options.bundle)
+	if err != nil {
+		return err
+	}
+	application, err := app.New()
+	if err != nil {
+		return err
+	}
+	sourceArg, selectors, err := options.selection(bundleDir, name, args)
+	if err != nil {
+		return err
+	}
+	found, err := sourceBundleSkills(cmd, application, sourceArg, options.ref, selectors)
+	if err != nil {
+		return err
+	}
+	skills, err := bundleDir.BundleSkills(found)
+	if err != nil {
+		return err
+	}
+	if err := putSkills(cmd.OutOrStdout(), bundleDir, name, skills); err != nil {
+		return err
+	}
+	return bundleDir.File.Save()
+}
+
+// unlistedSelectors returns the paths of the skills of bundleDir that the
+// bundle named name does not list.
+func unlistedSelectors(bundleDir *app.BundleDir, name string) ([]string, error) {
+	file, err := bundleDir.Read()
 	if err != nil {
 		return nil, err
 	}
-	b, _ := file.Find(name)
-	skills, err := d.Skills()
+	listed, _ := file.Find(name)
+	skills, err := bundleDir.Skills()
 	if err != nil {
 		return nil, err
 	}
 	var paths []string
-	for _, s := range skills {
-		if !slices.ContainsFunc(b.Skills, func(x config.BundleSkill) bool { return x.Is(d.Dir, s.Path) }) {
-			paths = append(paths, s.Path)
+	for _, ownSkill := range skills {
+		isListed := func(listedSkill config.BundleSkill) bool { return listedSkill.Is(bundleDir.Dir, ownSkill.Path) }
+		if !slices.ContainsFunc(listed.Skills, isListed) {
+			paths = append(paths, ownSkill.Path)
 		}
 	}
 	if len(paths) == 0 {
 		if len(skills) == 0 {
-			return nil, fmt.Errorf("%s has no skills of its own: write one with `faehigkeiten bundle repo skill <name>`", filepath.Base(d.Dir))
+			return nil, fmt.Errorf("%s has no skills of its own: write one with `faehigkeiten bundle repo skill <name>`", filepath.Base(bundleDir.Dir))
 		}
 		return nil, fmt.Errorf("%s lists every skill of the repository already", name)
 	}
@@ -354,45 +393,20 @@ itself stay in it; delete their directories to remove them.`,
 		Args: cobra.MinimumNArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			var removed []string
-			_, err := changeBundleDir(*dir, func(d *app.BundleDir) error {
-				name, err := pickBundle(d, bundle)
+			_, err := changeBundleDir(*dir, func(bundleDir *app.BundleDir) error {
+				name, err := pickBundle(bundleDir, bundle)
 				if err != nil {
 					return err
 				}
-				if from != "" {
-					if src, err := source.Normalize(from); err == nil {
-						from = src
-					}
-				}
-				for _, sel := range args {
-					// Skills are chosen by their normalized sources and removed
-					// as the file writes them, in the same order.
-					raw, err := d.File.Bundle(name)
-					if err != nil {
-						return err
-					}
-					file, err := d.Read()
-					if err != nil {
-						return err
-					}
-					norm, _ := file.Find(name)
-					s, err := selectBundleSkill(norm, from, sel)
-					if err != nil {
-						return err
-					}
-					w := raw.Skills[slices.Index(norm.Skills, s)]
-					if _, err := d.File.RemoveSkill(name, w.URL, w.Path); err != nil {
-						return err
-					}
-					removed = append(removed, s.Name)
-				}
-				return nil
+				from = bundleNormalizeSource(from)
+				removed, err = bundleRepoRemoveSkills(bundleDir, name, from, args)
+				return err
 			})
 			if err != nil {
 				return err
 			}
-			for _, n := range removed {
-				fmt.Fprintln(cmd.OutOrStdout(), "removed", n)
+			for _, removedName := range removed {
+				fmt.Fprintln(cmd.OutOrStdout(), "removed", removedName)
 			}
 			return nil
 		},
@@ -402,10 +416,50 @@ itself stay in it; delete their directories to remove them.`,
 	return cmd
 }
 
+// bundleRepoRemoveSkills removes the skills named by selectors, from the
+// source from if it is set, from the bundle named name of bundleDir and
+// returns their names.
+func bundleRepoRemoveSkills(bundleDir *app.BundleDir, name, from string, selectors []string) ([]string, error) {
+	var removed []string
+	for _, selector := range selectors {
+		removedName, err := bundleRepoRemoveSkill(bundleDir, name, from, selector)
+		if err != nil {
+			return nil, err
+		}
+		removed = append(removed, removedName)
+	}
+	return removed, nil
+}
+
+// bundleRepoRemoveSkill removes the skill named by selector from the bundle
+// named name of bundleDir and returns its name.
+func bundleRepoRemoveSkill(bundleDir *app.BundleDir, name, from, selector string) (string, error) {
+	// Skills are chosen by their normalized sources and removed as the file
+	// writes them, in the same order.
+	raw, err := bundleDir.File.Bundle(name)
+	if err != nil {
+		return "", err
+	}
+	file, err := bundleDir.Read()
+	if err != nil {
+		return "", err
+	}
+	normalized, _ := file.Find(name)
+	found, err := selectBundleSkill(normalized, from, selector)
+	if err != nil {
+		return "", err
+	}
+	written := raw.Skills[slices.Index(normalized.Skills, found)]
+	if _, err := bundleDir.File.RemoveSkill(name, written.URL, written.Path); err != nil {
+		return "", err
+	}
+	return found.Name, nil
+}
+
 func newBundleRepoSkillCommand(dir *string) *cobra.Command {
 	var (
-		bundle, desc, path string
-		noAdd              bool
+		bundle, description, path string
+		noAdd                     bool
 	)
 	cmd := &cobra.Command{
 		Use:   "skill <name>",
@@ -418,43 +472,46 @@ instructions into the SKILL.md.`,
   faehigkeiten bundle repo skill review --path agents/review -b web`,
 		Args: cobra.ExactArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
-			d, err := app.OpenBundleDir(*dir)
+			bundleDir, err := app.OpenBundleDir(*dir)
 			if err != nil {
 				return err
 			}
 			var name string
 			if !noAdd {
-				if name, err = pickBundle(d, bundle); err != nil {
+				if name, err = pickBundle(bundleDir, bundle); err != nil {
 					return err
 				}
 			}
-			s, err := d.ScaffoldSkill(path, args[0], desc)
+			scaffolded, err := bundleDir.ScaffoldSkill(path, args[0], description)
 			if err != nil {
 				return err
 			}
 			out := cmd.OutOrStdout()
-			fmt.Fprintln(out, "created", s.Path+"/"+skill.FileName)
+			fmt.Fprintln(out, "created", scaffolded.Path+"/"+skill.FileName)
 			if noAdd {
 				return nil
 			}
-			if err := putSkills(out, d, name, []config.BundleSkill{s}); err != nil {
+			if err := putSkills(out, bundleDir, name, []config.BundleSkill{scaffolded}); err != nil {
 				return err
 			}
-			return d.File.Save()
+			return bundleDir.File.Save()
 		},
 	}
 	cmd.Flags().StringVarP(&bundle, "bundle", "b", "", "bundle to add the skill to, when the bundle file lists several")
-	cmd.Flags().StringVarP(&desc, "description", "d", "", "description of the skill: what it does and when to use it")
+	cmd.Flags().StringVarP(&description, "description", "d", "", "description of the skill: what it does and when to use it")
 	cmd.Flags().StringVar(&path, "path", "", "directory of the skill in the repository (default: skills/<name>)")
 	cmd.Flags().BoolVar(&noAdd, "no-add", false, "only write the skill, without adding it to a bundle")
 	return cmd
 }
 
+// bundleRepoPublishOptions are the flags of `bundle repo publish`.
+type bundleRepoPublishOptions struct {
+	nameInFile  string
+	force, link bool
+}
+
 func newBundleRepoPublishCommand(dir *string) *cobra.Command {
-	var (
-		as          string
-		force, link bool
-	)
+	var options bundleRepoPublishOptions
 	cmd := &cobra.Command{
 		Use:   "publish <bundle>",
 		Short: "Write a saved bundle into the bundle file",
@@ -470,125 +527,163 @@ file before installing it.`,
   faehigkeiten bundle repo publish go-starter --as go --link`,
 		Args: cobra.ExactArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
-			cfg, err := config.Load()
-			if err != nil {
-				return err
-			}
-			b, err := findBundle(cfg, args[0])
-			if err != nil {
-				return err
-			}
-			if b.Linked() {
-				return fmt.Errorf("bundle %s comes from %s already", b.Name, app.LinkedFrom(b))
-			}
-			name := cmp.Or(as, b.Name)
-			if err := os.MkdirAll(*dir, 0o755); err != nil {
-				return err
-			}
-			d, err := app.InspectBundleDir(*dir)
-			if err != nil {
-				return err
-			}
-			if link && d.Origin == "" {
-				_, err := d.Link(name)
-				return err
-			}
-			out := cmd.OutOrStdout()
-			if len(config.BundleFilesIn(d.Dir)) == 0 {
-				refs, ex, err := publishedInheritance(d, cfg, b, []string{name})
-				if err != nil {
-					return err
-				}
-				if d, err = app.CreateBundleDir(d.Dir, config.Bundle{Name: name, Description: b.Description, Skills: b.Skills}); err != nil {
-					return err
-				}
-				if len(refs) > 0 || len(ex) > 0 {
-					if err := cmp.Or(d.File.SetExtends(name, refs), d.File.SetExclude(name, ex)); err != nil {
-						return err
-					}
-					if err := d.File.Save(); err != nil {
-						return err
-					}
-				}
-			} else if d, err = publishInto(out, d.Dir, cfg, b, name, force); err != nil {
-				return err
-			}
-			fmt.Fprintf(out, "published bundle %s to %s (%d skills)\n", name, fileName(d), len(b.Skills))
-			if !link {
-				return nil
-			}
-			l, err := d.Link(name)
-			if err != nil {
-				return err
-			}
-			l.Name = b.Name
-			if err := cfg.PutBundle(l); err != nil {
-				return err
-			}
-			if err := cfg.Save(); err != nil {
-				return err
-			}
-			fmt.Fprintf(out, "bundle %s now comes from %s: commit and push %s before installing it\n", b.Name, app.LinkedFrom(l), fileName(d))
-			return nil
+			return runBundleRepoPublish(cmd, args[0], *dir, &options)
 		},
 	}
-	cmd.Flags().StringVar(&as, "as", "", "name of the bundle in the bundle file (default: its name)")
-	cmd.Flags().BoolVarP(&force, "force", "f", false, "replace the skills of a bundle with the same name")
-	cmd.Flags().BoolVar(&link, "link", false, "link the saved bundle to the repository afterwards")
+	cmd.Flags().StringVar(&options.nameInFile, "as", "", "name of the bundle in the bundle file (default: its name)")
+	cmd.Flags().BoolVarP(&options.force, "force", "f", false, "replace the skills of a bundle with the same name")
+	cmd.Flags().BoolVar(&options.link, "link", false, "link the saved bundle to the repository afterwards")
 	return cmd
 }
 
-// publishInto writes b as the bundle named name into the bundle file of the
-// bundle repository in dir, and returns it.
-func publishInto(out io.Writer, dir string, cfg *config.Config, b config.Bundle, name string, force bool) (*app.BundleDir, error) {
-	d, err := app.OpenBundleDir(dir)
+// runBundleRepoPublish writes the saved bundle named bundleName into the
+// bundle file of the bundle repository in dir, and links it with --link.
+func runBundleRepoPublish(cmd *cobra.Command, bundleName, dir string, options *bundleRepoPublishOptions) error {
+	appConfig, err := config.Load()
+	if err != nil {
+		return err
+	}
+	saved, err := findBundle(appConfig, bundleName)
+	if err != nil {
+		return err
+	}
+	if saved.Linked() {
+		return fmt.Errorf("bundle %s comes from %s already", saved.Name, app.LinkedFrom(saved))
+	}
+	name := cmp.Or(options.nameInFile, saved.Name)
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		return err
+	}
+	bundleDir, err := app.InspectBundleDir(dir)
+	if err != nil {
+		return err
+	}
+	if options.link && bundleDir.Origin == "" {
+		_, err := bundleDir.Link(name)
+		return err
+	}
+	out := cmd.OutOrStdout()
+	bundleDir, err = bundleRepoPublish(out, bundleDir, appConfig, saved, name, options.force)
+	if err != nil {
+		return err
+	}
+	fmt.Fprintf(out, "published bundle %s to %s (%d skills)\n", name, fileName(bundleDir), len(saved.Skills))
+	if !options.link {
+		return nil
+	}
+	return bundleRepoPublishLink(out, bundleDir, appConfig, saved, name)
+}
+
+// bundleRepoPublish writes saved as the bundle named name into the bundle
+// file of bundleDir, creating the file if there is none, and returns the
+// bundle repository it wrote.
+func bundleRepoPublish(out io.Writer, bundleDir *app.BundleDir, appConfig *config.Config, saved config.Bundle, name string, force bool) (*app.BundleDir, error) {
+	if len(config.BundleFilesIn(bundleDir.Dir)) > 0 {
+		return publishInto(out, bundleDir.Dir, appConfig, saved, name, force)
+	}
+	refs, excludes, err := publishedInheritance(bundleDir, appConfig, saved, []string{name})
 	if err != nil {
 		return nil, err
 	}
-	skills, err := d.BundleSkills(b.Skills)
+	created, err := app.CreateBundleDir(bundleDir.Dir, config.Bundle{Name: name, Description: saved.Description, Skills: saved.Skills})
 	if err != nil {
 		return nil, err
 	}
-	file, err := d.File.Parse()
+	if len(refs) == 0 && len(excludes) == 0 {
+		return created, nil
+	}
+	if err := cmp.Or(created.File.SetExtends(name, refs), created.File.SetExclude(name, excludes)); err != nil {
+		return nil, err
+	}
+	if err := created.File.Save(); err != nil {
+		return nil, err
+	}
+	return created, nil
+}
+
+// bundleRepoPublishLink links the saved bundle to the bundle named name of
+// bundleDir, through its origin remote.
+func bundleRepoPublishLink(out io.Writer, bundleDir *app.BundleDir, appConfig *config.Config, saved config.Bundle, name string) error {
+	linked, err := bundleDir.Link(name)
+	if err != nil {
+		return err
+	}
+	linked.Name = saved.Name
+	if err := appConfig.PutBundle(linked); err != nil {
+		return err
+	}
+	if err := appConfig.Save(); err != nil {
+		return err
+	}
+	fmt.Fprintf(out, "bundle %s now comes from %s: commit and push %s before installing it\n", saved.Name, app.LinkedFrom(linked), fileName(bundleDir))
+	return nil
+}
+
+// publishInto writes saved as the bundle named name into the bundle file of
+// the bundle repository in dir, and returns it.
+func publishInto(out io.Writer, dir string, appConfig *config.Config, saved config.Bundle, name string, force bool) (*app.BundleDir, error) {
+	bundleDir, err := app.OpenBundleDir(dir)
 	if err != nil {
 		return nil, err
 	}
-	refs, ex, err := publishedInheritance(d, cfg, b, append(file.Names(), name))
+	skills, err := bundleDir.BundleSkills(saved.Skills)
 	if err != nil {
 		return nil, err
 	}
-	existing, err := d.File.Bundle(name)
+	file, err := bundleDir.File.Parse()
+	if err != nil {
+		return nil, err
+	}
+	refs, excludes, err := publishedInheritance(bundleDir, appConfig, saved, append(file.Names(), name))
+	if err != nil {
+		return nil, err
+	}
+	existing, err := bundleDir.File.Bundle(name)
 	switch {
 	case errors.Is(err, config.ErrBundleNotFound):
-		first, _ := pickBundle(d, "")
-		converted, err := d.File.CreateBundle(config.Bundle{Name: name, Description: b.Description, Skills: skills})
-		if err != nil {
-			return nil, err
-		}
-		if converted {
-			fmt.Fprintf(out, "%s now lists several bundles: those linked to it without naming one must name %s, as <repository>#%s\n", fileName(d), first, first)
-		}
+		err = bundleRepoPublishNew(out, bundleDir, config.Bundle{Name: name, Description: saved.Description, Skills: skills})
 	case err != nil:
 		return nil, err
 	case !force:
-		return nil, fmt.Errorf("%w: %s in %s; pass --force to replace its skills or --as to publish it under another name", config.ErrBundleExists, existing.Name, fileName(d))
+		return nil, fmt.Errorf("%w: %s in %s; pass --force to replace its skills or --as to publish it under another name", config.ErrBundleExists, existing.Name, fileName(bundleDir))
 	default:
-		if err := d.File.SetSkills(existing.Name, skills); err != nil {
-			return nil, err
-		}
-		if b.Description != "" {
-			if err := d.File.SetDescription(existing.Name, b.Description); err != nil {
-				return nil, err
-			}
-		}
+		err = bundleRepoReplaceSkills(bundleDir, existing.Name, skills, saved.Description)
+	}
+	if err != nil {
+		return nil, err
 	}
 	if existing.Name == "" {
 		existing.Name = name
 	}
-	if err := cmp.Or(d.File.SetExtends(existing.Name, refs), d.File.SetExclude(existing.Name, ex)); err != nil {
+	if err := cmp.Or(bundleDir.File.SetExtends(existing.Name, refs), bundleDir.File.SetExclude(existing.Name, excludes)); err != nil {
 		return nil, err
 	}
-	return d, d.File.Save()
+	return bundleDir, bundleDir.File.Save()
+}
+
+// bundleRepoPublishNew adds published to the bundle file of bundleDir.
+func bundleRepoPublishNew(out io.Writer, bundleDir *app.BundleDir, published config.Bundle) error {
+	first, _ := pickBundle(bundleDir, "")
+	converted, err := bundleDir.File.CreateBundle(published)
+	if err != nil {
+		return err
+	}
+	if converted {
+		bundleReportConverted(out, bundleDir, first)
+	}
+	return nil
+}
+
+// bundleRepoReplaceSkills replaces the skills of the bundle named name of
+// bundleDir, and its description unless description is empty.
+func bundleRepoReplaceSkills(bundleDir *app.BundleDir, name string, skills []config.BundleSkill, description string) error {
+	if err := bundleDir.File.SetSkills(name, skills); err != nil {
+		return err
+	}
+	if description == "" {
+		return nil
+	}
+	return bundleDir.File.SetDescription(name, description)
 }
 
 func newBundleRepoShowCommand(dir *string) *cobra.Command {
@@ -601,43 +696,20 @@ them, without fetching anything: the skills of bundles they extend are not
 listed. "faehigkeiten bundle repo check" checks that they can be installed.`,
 		Args: cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error {
-			d, err := app.OpenBundleDir(*dir)
+			bundleDir, err := app.OpenBundleDir(*dir)
 			if err != nil {
 				return err
 			}
-			file, err := d.File.Parse()
+			file, err := bundleDir.File.Parse()
 			if err != nil {
 				return err
 			}
 			out := cmd.OutOrStdout()
-			for i, b := range file.Bundles {
+			for i, fileBundle := range file.Bundles {
 				if i > 0 {
 					fmt.Fprintln(out)
 				}
-				fmt.Fprintf(out, "bundle %s", b.Name)
-				if b.Description != "" {
-					fmt.Fprintf(out, ": %s", truncate(b.Description, 70))
-				}
-				fmt.Fprintln(out)
-				if b.Inherits() {
-					fmt.Fprintf(out, "extends: %s\n", refsColumn(b.Extends))
-				}
-				if len(b.Exclude) > 0 {
-					ex := make([]string, len(b.Exclude))
-					for i, e := range b.Exclude {
-						ex[i] = e.String()
-					}
-					fmt.Fprintf(out, "exclude: %s\n", strings.Join(ex, ", "))
-				}
-				if len(b.Skills) == 0 {
-					fmt.Fprintln(out, "no skills")
-					continue
-				}
-				tw := newTable(out, "NAME\tVERSION\tSOURCE\tREF\tPATH")
-				for _, s := range b.Skills {
-					fmt.Fprintf(tw, "%s\t%s\t%s\t%s\t%s\n", s.Name, bundleVersion(s), cmp.Or(s.URL, "(this repository)"), dash(s.Ref), s.Path)
-				}
-				if err := tw.Flush(); err != nil {
+				if err := bundleRepoShowBundle(out, fileBundle); err != nil {
 					return err
 				}
 			}
@@ -646,12 +718,37 @@ listed. "faehigkeiten bundle repo check" checks that they can be installed.`,
 	}
 }
 
-func newBundleRepoCheckCommand(dir *string) *cobra.Command {
-	var offline bool
-	cmd := &cobra.Command{
-		Use:   "check",
-		Short: "Check that the bundles of the bundle file can be installed",
-		Long: `Read the bundle file as others will and check that every skill is found in
+// bundleRepoShowBundle lists fileBundle, a bundle of a bundle file, and its
+// skills as the file writes them.
+func bundleRepoShowBundle(out io.Writer, fileBundle config.Bundle) error {
+	fmt.Fprintf(out, "bundle %s", fileBundle.Name)
+	if fileBundle.Description != "" {
+		fmt.Fprintf(out, ": %s", truncate(fileBundle.Description, 70))
+	}
+	fmt.Fprintln(out)
+	if fileBundle.Inherits() {
+		fmt.Fprintf(out, "extends: %s\n", refsColumn(fileBundle.Extends))
+	}
+	if len(fileBundle.Exclude) > 0 {
+		excludes := make([]string, len(fileBundle.Exclude))
+		for i, exclude := range fileBundle.Exclude {
+			excludes[i] = exclude.String()
+		}
+		fmt.Fprintf(out, "exclude: %s\n", strings.Join(excludes, ", "))
+	}
+	if len(fileBundle.Skills) == 0 {
+		fmt.Fprintln(out, "no skills")
+		return nil
+	}
+	table := newTable(out, "NAME\tVERSION\tSOURCE\tREF\tPATH")
+	for _, bundleSkill := range fileBundle.Skills {
+		fmt.Fprintf(table, "%s\t%s\t%s\t%s\t%s\n", bundleSkill.Name, bundleVersion(bundleSkill), cmp.Or(bundleSkill.URL, "(this repository)"), dash(bundleSkill.Ref), bundleSkill.Path)
+	}
+	return table.Flush()
+}
+
+// bundleRepoCheckLong is the help text of `bundle repo check`.
+const bundleRepoCheckLong = `Read the bundle file as others will and check that every skill is found in
 its source and every pinned version in its history, and that the bundles
 that bundles extend can be read. It warns about skills of the repository
 that no bundle lists, about exclusions that leave out no inherited skill
@@ -660,51 +757,64 @@ others do not get.
 
 With --offline, sources are not fetched: only the bundle file, the skills
 of the repository itself and the bundles it extends of its own are checked. Exits with status 1 if there
-are errors, so it can run in CI.`,
-		Args: cobra.NoArgs,
+are errors, so it can run in CI.`
+
+func newBundleRepoCheckCommand(dir *string) *cobra.Command {
+	var offline bool
+	cmd := &cobra.Command{
+		Use:   "check",
+		Short: "Check that the bundles of the bundle file can be installed",
+		Long:  bundleRepoCheckLong,
+		Args:  cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error {
-			d, err := app.OpenBundleDir(*dir)
-			if err != nil {
-				return err
-			}
-			a, err := app.New()
-			if err != nil {
-				return err
-			}
-			file, problems, err := a.CheckBundleDir(cmd.Context(), d, offline)
-			if err != nil {
-				return err
-			}
-			out := cmd.OutOrStdout()
-			errs, warnings := 0, 0
-			for _, p := range problems {
-				if p.Warning {
-					warnings++
-					fmt.Fprintln(out, "warning:", p.Error())
-				} else {
-					errs++
-					fmt.Fprintln(out, "error:", p.Error())
-				}
-			}
-			skills := 0
-			for _, b := range file.Bundles {
-				skills += len(b.Skills)
-			}
-			summary := fmt.Sprintf("checked %d bundle(s) with %d skill(s)", len(file.Bundles), skills)
-			if offline {
-				summary += " offline"
-			}
-			if errs+warnings == 0 {
-				fmt.Fprintln(out, summary+": ok")
-				return nil
-			}
-			fmt.Fprintf(out, "%s: %d error(s), %d warning(s)\n", summary, errs, warnings)
-			if errs > 0 {
-				return ExitError{Code: 1}
-			}
-			return nil
+			return runBundleRepoCheck(cmd, *dir, offline)
 		},
 	}
 	cmd.Flags().BoolVar(&offline, "offline", false, "do not fetch sources: check only the file and the repository's own skills")
 	return cmd
+}
+
+// runBundleRepoCheck checks the bundle file of the bundle repository in dir
+// and reports its problems.
+func runBundleRepoCheck(cmd *cobra.Command, dir string, offline bool) error {
+	bundleDir, err := app.OpenBundleDir(dir)
+	if err != nil {
+		return err
+	}
+	application, err := app.New()
+	if err != nil {
+		return err
+	}
+	file, problems, err := application.CheckBundleDir(cmd.Context(), bundleDir, offline)
+	if err != nil {
+		return err
+	}
+	out := cmd.OutOrStdout()
+	errorCount, warningCount := 0, 0
+	for _, problem := range problems {
+		if problem.Warning {
+			warningCount++
+			fmt.Fprintln(out, "warning:", problem.Error())
+		} else {
+			errorCount++
+			fmt.Fprintln(out, "error:", problem.Error())
+		}
+	}
+	skillCount := 0
+	for _, checked := range file.Bundles {
+		skillCount += len(checked.Skills)
+	}
+	summary := fmt.Sprintf("checked %d bundle(s) with %d skill(s)", len(file.Bundles), skillCount)
+	if offline {
+		summary += " offline"
+	}
+	if errorCount+warningCount == 0 {
+		fmt.Fprintln(out, summary+": ok")
+		return nil
+	}
+	fmt.Fprintf(out, "%s: %d error(s), %d warning(s)\n", summary, errorCount, warningCount)
+	if errorCount > 0 {
+		return ExitError{Code: 1}
+	}
+	return nil
 }

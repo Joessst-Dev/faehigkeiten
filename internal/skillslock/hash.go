@@ -49,25 +49,30 @@ func HashSkillFile(dir string) (string, error) {
 }
 
 func hashFiles(files []hashedFile) string {
-	slices.SortFunc(files, func(a, b hashedFile) int { return strings.Compare(a.path, b.path) })
-	h := sha256.New()
-	for _, f := range files {
-		content := normalizeLineEndings(f.content)
-		h.Write([]byte(f.path))
-		h.Write([]byte{0})
-		h.Write([]byte(strconv.Itoa(len(content))))
-		h.Write([]byte{0})
-		h.Write(content)
+	slices.SortFunc(files, comparePaths)
+	hasher := sha256.New()
+	for _, file := range files {
+		content := normalizeLineEndings(file.content)
+		hasher.Write([]byte(file.path))
+		hasher.Write([]byte{0})
+		hasher.Write([]byte(strconv.Itoa(len(content))))
+		hasher.Write([]byte{0})
+		hasher.Write(content)
 	}
-	return hex.EncodeToString(h.Sum(nil))
+	return hex.EncodeToString(hasher.Sum(nil))
+}
+
+// comparePaths orders files by the bytes of their paths.
+func comparePaths(left, right hashedFile) int {
+	return strings.Compare(left.path, right.path)
 }
 
 // normalizeLineEndings turns CRLF into LF in text files, those without NUL.
-func normalizeLineEndings(b []byte) []byte {
-	if bytes.IndexByte(b, 0) >= 0 || !bytes.Contains(b, []byte("\r\n")) {
-		return b
+func normalizeLineEndings(content []byte) []byte {
+	if bytes.IndexByte(content, 0) >= 0 || !bytes.Contains(content, []byte("\r\n")) {
+		return content
 	}
-	return bytes.ReplaceAll(b, []byte("\r\n"), []byte("\n"))
+	return bytes.ReplaceAll(content, []byte("\r\n"), []byte("\n"))
 }
 
 func collect(dir string) ([]hashedFile, error) {
@@ -97,30 +102,11 @@ func collectDir(dir, realDir, prefix, root string, ancestors map[string]bool, fi
 	if err != nil {
 		return err
 	}
-	for _, de := range entries {
-		name := de.Name()
-		isDir := de.IsDir()
-		if excludedFiles[name] && !isDir || isDir && excludedDirs[name] {
-			continue
-		}
+	for _, dirEntry := range entries {
+		name := dirEntry.Name()
 		full := filepath.Join(dir, name)
-		childReal := filepath.Join(realDir, name)
-		switch {
-		case de.Type()&fs.ModeSymlink != 0:
-			target, err := filepath.EvalSymlinks(full)
-			if err != nil || !allowedTarget(root, target) {
-				continue
-			}
-			fi, err := os.Stat(target)
-			if err != nil {
-				continue
-			}
-			isDir = fi.IsDir()
-			if isDir && excludedDirs[name] || !isDir && !fi.Mode().IsRegular() {
-				continue
-			}
-			childReal = target
-		case !isDir && !de.Type().IsRegular():
+		childReal, isDir, include := resolveCollectedEntry(dirEntry, full, filepath.Join(realDir, name), root)
+		if !include {
 			continue
 		}
 		if isDir {
@@ -138,14 +124,50 @@ func collectDir(dir, realDir, prefix, root string, ancestors map[string]bool, fi
 	return nil
 }
 
+// resolveCollectedEntry decides whether the directory entry at full is hashed
+// and returns its resolved path and whether it is a directory. Excluded names,
+// non-regular files and symlinks pointing outside root are left out.
+func resolveCollectedEntry(dirEntry fs.DirEntry, full, childReal, root string) (resolved string, isDir, include bool) {
+	name := dirEntry.Name()
+	isDir = dirEntry.IsDir()
+	if excludedFiles[name] && !isDir || isDir && excludedDirs[name] {
+		return "", false, false
+	}
+	if dirEntry.Type()&fs.ModeSymlink != 0 {
+		return resolveCollectedSymlink(name, full, root)
+	}
+	if !isDir && !dirEntry.Type().IsRegular() {
+		return "", false, false
+	}
+	return childReal, isDir, true
+}
+
+// resolveCollectedSymlink follows the symlink full when its target is allowed
+// and is a directory or a regular file.
+func resolveCollectedSymlink(name, full, root string) (target string, isDir, include bool) {
+	target, err := filepath.EvalSymlinks(full)
+	if err != nil || !allowedTarget(root, target) {
+		return "", false, false
+	}
+	fileInfo, err := os.Stat(target)
+	if err != nil {
+		return "", false, false
+	}
+	isDir = fileInfo.IsDir()
+	if isDir && excludedDirs[name] || !isDir && !fileInfo.Mode().IsRegular() {
+		return "", false, false
+	}
+	return target, isDir, true
+}
+
 // allowedTarget reports whether the resolved path target is root or inside
 // it, and not inside a .git folder.
 func allowedTarget(root, target string) bool {
-	rel, err := filepath.Rel(root, target)
-	if err != nil || rel != "." && !filepath.IsLocal(rel) {
+	relativePath, err := filepath.Rel(root, target)
+	if err != nil || relativePath != "." && !filepath.IsLocal(relativePath) {
 		return false
 	}
-	for _, part := range strings.Split(filepath.ToSlash(rel), "/") {
+	for _, part := range strings.Split(filepath.ToSlash(relativePath), "/") {
 		if strings.EqualFold(part, ".git") {
 			return false
 		}
@@ -160,79 +182,105 @@ func allowedTarget(root, target string) bool {
 // reproduced exactly, so the likely orders are tried; a match is proof
 // enough, as the hash is cryptographic.
 func legacyHashMatches(dir, want string) bool {
-	var files []hashedFile
-	err := filepath.WalkDir(dir, func(p string, d fs.DirEntry, err error) error {
-		if err != nil {
-			return err
-		}
-		if d.IsDir() {
-			if p != dir && (d.Name() == ".git" || d.Name() == "node_modules") {
-				return filepath.SkipDir
-			}
-			return nil
-		}
-		if !d.Type().IsRegular() {
-			return nil
-		}
-		rel, err := filepath.Rel(dir, p)
-		if err != nil {
-			return err
-		}
-		content, err := os.ReadFile(p)
-		if err != nil {
-			return err
-		}
-		files = append(files, hashedFile{filepath.ToSlash(rel), content})
-		return nil
-	})
+	files, err := collectLegacy(dir)
 	if err != nil {
 		return false
 	}
-	orders := []func(a, b hashedFile) int{
-		func(a, b hashedFile) int { return strings.Compare(a.path, b.path) },
-		func(a, b hashedFile) int {
-			if c := strings.Compare(strings.ToLower(a.path), strings.ToLower(b.path)); c != 0 {
-				return c
-			}
-			return strings.Compare(a.path, b.path)
-		},
-		func(a, b hashedFile) int {
-			if c := strings.Compare(collationKey(a.path), collationKey(b.path)); c != 0 {
-				return c
-			}
-			return strings.Compare(a.path, b.path)
-		},
+	orders := []func(left, right hashedFile) int{
+		comparePaths,
+		compareLowercasePaths,
+		compareCollationKeys,
 	}
 	for _, order := range orders {
 		slices.SortFunc(files, order)
-		h := sha256.New()
-		for _, f := range files {
-			h.Write([]byte(f.path))
-			h.Write(f.content)
-		}
-		if hex.EncodeToString(h.Sum(nil)) == want {
+		if legacyHash(files) == want {
 			return true
 		}
 	}
 	return false
 }
 
+// collectLegacy reads the files hashed by the version 1 hash: regular files
+// below dir, outside .git and node_modules folders.
+func collectLegacy(dir string) ([]hashedFile, error) {
+	var files []hashedFile
+	err := filepath.WalkDir(dir, func(walkedPath string, dirEntry fs.DirEntry, err error) error {
+		if err != nil {
+			return err
+		}
+		if dirEntry.IsDir() {
+			return skipLegacyDir(dir, walkedPath, dirEntry)
+		}
+		if !dirEntry.Type().IsRegular() {
+			return nil
+		}
+		relativePath, err := filepath.Rel(dir, walkedPath)
+		if err != nil {
+			return err
+		}
+		content, err := os.ReadFile(walkedPath)
+		if err != nil {
+			return err
+		}
+		files = append(files, hashedFile{filepath.ToSlash(relativePath), content})
+		return nil
+	})
+	return files, err
+}
+
+// skipLegacyDir returns filepath.SkipDir for the .git and node_modules
+// folders below dir.
+func skipLegacyDir(dir, walkedPath string, dirEntry fs.DirEntry) error {
+	if walkedPath != dir && (dirEntry.Name() == ".git" || dirEntry.Name() == "node_modules") {
+		return filepath.SkipDir
+	}
+	return nil
+}
+
+// legacyHash returns the version 1 hash of files in their current order.
+func legacyHash(files []hashedFile) string {
+	hasher := sha256.New()
+	for _, file := range files {
+		hasher.Write([]byte(file.path))
+		hasher.Write(file.content)
+	}
+	return hex.EncodeToString(hasher.Sum(nil))
+}
+
+// compareLowercasePaths orders files by their lowercased paths, then by
+// their paths.
+func compareLowercasePaths(left, right hashedFile) int {
+	if order := strings.Compare(strings.ToLower(left.path), strings.ToLower(right.path)); order != 0 {
+		return order
+	}
+	return strings.Compare(left.path, right.path)
+}
+
+// compareCollationKeys orders files by the collation keys of their paths,
+// then by their paths.
+func compareCollationKeys(left, right hashedFile) int {
+	if order := strings.Compare(collationKey(left.path), collationKey(right.path)); order != 0 {
+		return order
+	}
+	return strings.Compare(left.path, right.path)
+}
+
 // collationKey approximates the primary strength of the Unicode collation
 // algorithm for ASCII paths: punctuation sorts before digits, digits before
 // letters, and case is ignored.
-func collationKey(s string) string {
-	var b strings.Builder
-	for _, r := range strings.ToLower(s) {
+func collationKey(filePath string) string {
+	var key strings.Builder
+	for _, char := range strings.ToLower(filePath) {
 		switch {
-		case r >= 'a' && r <= 'z':
-			b.WriteRune(r + 0x100)
-		case r >= '0' && r <= '9':
-			b.WriteRune(r + 0x80)
+		case char >= 'a' && char <= 'z':
+			key.WriteRune(char + 0x100)
+		case char >= '0' && char <= '9':
+			key.WriteRune(char + 0x80)
 		default:
-			b.WriteRune(r)
+			key.WriteRune(char)
 		}
 	}
-	return b.String()
+	return key.String()
 }
 
 // Matches reports whether the skill folder dir has the content f records for
@@ -241,17 +289,17 @@ func collationKey(s string) string {
 // scope, its SKILL.md alone. recorded is false when f has no content hash
 // for name, as in a global lockfile.
 func (f *File) Matches(name, dir string) (matches, recorded bool) {
-	e, ok := f.Skills[name]
-	if f.Kind != Project || !ok || e.ComputedHash == "" {
+	entry, ok := f.Skills[name]
+	if f.Kind != Project || !ok || entry.ComputedHash == "" {
 		return false, false
 	}
 	if f.Version < f.Kind.version() {
-		return legacyHashMatches(dir, e.ComputedHash), true
+		return legacyHashMatches(dir, entry.ComputedHash), true
 	}
 	hash := Hash
-	if e.ComputedHashScope == ScopeSkillFile {
+	if entry.ComputedHashScope == ScopeSkillFile {
 		hash = HashSkillFile
 	}
 	got, err := hash(dir)
-	return err == nil && got == e.ComputedHash, true
+	return err == nil && got == entry.ComputedHash, true
 }

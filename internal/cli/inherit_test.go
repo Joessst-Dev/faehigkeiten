@@ -25,25 +25,39 @@ var _ = Describe("Bundle inheritance in the CLI", func() {
 		code := cli.Execute(context.Background(), cli.BuildInfo{Version: "test"}, args, &out, &errOut)
 		return code, out.String(), errOut.String()
 	}
+	// succeed runs a command that sets up a spec and returns its output.
 	succeed := func(args ...string) string {
 		GinkgoHelper()
 		code, out, errOut := run(args...)
 		Expect(code).To(Equal(0), errOut)
 		return out
 	}
-	fail := func(args ...string) string {
-		GinkgoHelper()
-		code, _, errOut := run(args...)
-		Expect(code).To(Equal(1))
-		return errOut
-	}
 	bundle := func(name string) config.Bundle {
 		GinkgoHelper()
-		cfg, err := config.Load()
+		appConfig, err := config.Load()
 		Expect(err).NotTo(HaveOccurred())
-		b, ok := cfg.Bundle(name)
+		saved, ok := appConfig.Bundle(name)
 		Expect(ok).To(BeTrue(), "bundle %s", name)
-		return b
+		return saved
+	}
+	projectLock := func() *lock.File {
+		GinkgoHelper()
+		lockfile, err := lock.Load(filepath.Join(project, lock.FileName))
+		Expect(err).NotTo(HaveOccurred())
+		return lockfile
+	}
+	lockedNames := func() []string {
+		GinkgoHelper()
+		var names []string
+		for _, entry := range projectLock().Skills {
+			names = append(names, entry.Name)
+		}
+		return names
+	}
+	projectEntry := func(name string) lock.Entry {
+		GinkgoHelper()
+		entry, _ := projectLock().Get(name)
+		return entry
 	}
 
 	BeforeEach(func() {
@@ -65,76 +79,275 @@ var _ = Describe("Bundle inheritance in the CLI", func() {
 		Expect(err).NotTo(HaveOccurred())
 	})
 
-	It("extends saved bundles, excludes inherited skills and installs the result", func() {
+	It("creates bundles that extend saved bundles", func() {
+		// given
 		succeed("bundle", "add", "base", origin, "alpha", "beta")
-		Expect(succeed("bundle", "create", "go", "--extends", "base")).To(Equal("created bundle go, extending base\n"))
-		succeed("bundle", "add", "go", origin, "gamma", "alpha@1.0.0")
 
-		out := succeed("bundle", "show", "go")
-		Expect(out).To(HavePrefix("bundle go extends base\n"))
-		Expect(out).To(MatchRegexp(`beta\s+latest\s+\S+\s+-\s+skills/beta\s+base`))
-		Expect(out).To(MatchRegexp(`alpha\s+pinned at 1.0.0\s+\S+\s+-\s+skills/alpha\s+-`), "its own version wins")
+		// when
+		code, out, errOut := run("bundle", "create", "go", "--extends", "base")
 
-		Expect(fail("bundle", "rm", "go", "beta")).To(ContainSubstring("use `faehigkeiten bundle exclude go beta`"))
-		Expect(fail("bundle", "exclude", "go", "gamma")).To(ContainSubstring("gamma is a skill of go itself"))
-		Expect(succeed("bundle", "exclude", "go", "beta")).To(Equal("excluded beta (from base)\n"))
-		Expect(succeed("bundle", "exclude", "go", "beta")).To(Equal("beta is excluded from go already\n"))
-		Expect(bundle("go").Exclude).To(Equal([]config.BundleExclude{{Name: "beta"}}))
-		out = succeed("bundle", "show", "go")
-		Expect(out).To(ContainSubstring("excluded: beta (from base)\n"))
-		Expect(out).NotTo(MatchRegexp(`beta\s+latest`))
-
-		_, out, _ = run("bundle", "ls")
-		Expect(out).To(MatchRegexp(`go\s+2\s+-\s+base\s`))
-
-		succeed("bundle", "install", "go", "-p", project, "-a", "claude-code")
-		lf, err := lock.Load(filepath.Join(project, lock.FileName))
-		Expect(err).NotTo(HaveOccurred())
-		var names []string
-		for _, e := range lf.Skills {
-			names = append(names, e.Name)
-		}
-		Expect(names).To(ConsistOf("alpha", "gamma"), "not the excluded beta")
-		alpha, _ := lf.Get("alpha")
-		Expect(alpha.Bundles).To(Equal([]string{"go"}), "only the bundle that was installed")
-		Expect(alpha.Pinned).To(BeTrue())
-
-		Expect(succeed("bundle", "include", "go", "beta")).To(Equal("included beta again\n"))
-		Expect(fail("bundle", "include", "go", "beta")).To(ContainSubstring("go does not exclude beta"))
-
-		By("following renames and reporting deleted parents")
-		succeed("bundle", "rename", "base", "core")
-		Expect(bundle("go").Extends).To(Equal([]config.BundleRef{{Bundle: "core"}}))
-		code, out, errOut := run("bundle", "delete", "core")
-		Expect(code).To(Equal(0))
-		Expect(out).To(Equal("deleted bundle core\n"))
-		Expect(errOut).To(ContainSubstring("note: go extends core"))
-		Expect(fail("bundle", "show", "go")).To(ContainSubstring("go extends core: bundle not found"))
-		Expect(succeed("bundle", "unextend", "go", "core")).To(Equal("go no longer extends core\n"))
-		Expect(bundle("go").Extends).To(BeEmpty())
+		// then
+		Expect(code).To(Equal(0), errOut)
+		Expect(out).To(Equal("created bundle go, extending base\n"))
 	})
 
-	It("rejects parents that cannot be read and cycles", func() {
-		succeed("bundle", "create", "a")
-		Expect(fail("bundle", "extend", "a", "nope")).To(ContainSubstring("a extends nope: bundle not found"))
-		Expect(bundle("a").Extends).To(BeEmpty(), "nothing is saved")
-		succeed("bundle", "create", "b", "--extends", "a")
-		Expect(fail("bundle", "extend", "a", "b")).To(ContainSubstring("a → b → a"))
-		Expect(fail("bundle", "extend", "a", "x", "--ref", "v1")).To(ContainSubstring("--ref only applies"))
-		Expect(fail("bundle", "unextend", "a", "b")).To(ContainSubstring("a does not extend b"))
-	})
-
-	It("extends bundle repositories", func() {
-		team := filepath.Join(base, "team")
-		_, err := testutil.InitRepo(team, map[string]string{
-			".bundle.yaml": "bundles:\n  - {name: go, skills: [{name: beta, url: " + testutil.FileURL(origin) + ", path: skills/beta}]}\n  - {name: web}\n",
+	Context("with a bundle that extends a saved bundle", func() {
+		BeforeEach(func() {
+			succeed("bundle", "add", "base", origin, "alpha", "beta")
+			succeed("bundle", "create", "go", "--extends", "base")
+			succeed("bundle", "add", "go", origin, "gamma", "alpha@1.0.0")
 		})
-		Expect(err).NotTo(HaveOccurred())
-		succeed("bundle", "add", "mine", origin, "alpha")
-		Expect(succeed("bundle", "extend", "mine", testutil.FileURL(team)+"#go")).To(ContainSubstring("mine now extends"))
-		out := succeed("bundle", "show", "mine")
-		Expect(out).To(MatchRegexp(`beta\s+latest\s+\S+\s+-\s+skills/beta\s+\S+#go`))
-		Expect(succeed("bundle", "unextend", "mine", testutil.FileURL(team)+"#go")).To(ContainSubstring("mine no longer extends"))
+
+		It("shows the inherited skills and lets its own version win", func() {
+			// when
+			code, out, errOut := run("bundle", "show", "go")
+
+			// then
+			Expect(code).To(Equal(0), errOut)
+			Expect(out).To(HavePrefix("bundle go extends base\n"))
+			Expect(out).To(MatchRegexp(`beta\s+latest\s+\S+\s+-\s+skills/beta\s+base`))
+			Expect(out).To(MatchRegexp(`alpha\s+pinned at 1.0.0\s+\S+\s+-\s+skills/alpha\s+-`), "its own version wins")
+		})
+
+		It("explains how to exclude an inherited skill instead of removing it", func() {
+			// when
+			code, _, errOut := run("bundle", "rm", "go", "beta")
+
+			// then
+			Expect(code).To(Equal(1))
+			Expect(errOut).To(ContainSubstring("use `faehigkeiten bundle exclude go beta`"))
+		})
+
+		It("refuses to exclude its own skills", func() {
+			// when
+			code, _, errOut := run("bundle", "exclude", "go", "gamma")
+
+			// then
+			Expect(code).To(Equal(1))
+			Expect(errOut).To(ContainSubstring("gamma is a skill of go itself"))
+		})
+
+		It("excludes inherited skills", func() {
+			// when
+			code, out, errOut := run("bundle", "exclude", "go", "beta")
+
+			// then
+			Expect(code).To(Equal(0), errOut)
+			Expect(out).To(Equal("excluded beta (from base)\n"))
+			Expect(bundle("go").Exclude).To(Equal([]config.BundleExclude{{Name: "beta"}}))
+		})
+
+		Context("and excludes an inherited skill", func() {
+			BeforeEach(func() {
+				succeed("bundle", "exclude", "go", "beta")
+			})
+
+			It("reports that the skill is excluded already", func() {
+				// when
+				code, out, errOut := run("bundle", "exclude", "go", "beta")
+
+				// then
+				Expect(code).To(Equal(0), errOut)
+				Expect(out).To(Equal("beta is excluded from go already\n"))
+			})
+
+			It("shows the exclusion instead of the skill", func() {
+				// when
+				code, out, errOut := run("bundle", "show", "go")
+
+				// then
+				Expect(code).To(Equal(0), errOut)
+				Expect(out).To(ContainSubstring("excluded: beta (from base)\n"))
+				Expect(out).NotTo(MatchRegexp(`beta\s+latest`))
+			})
+
+			It("lists the bundle with its parent", func() {
+				// when
+				_, out, _ := run("bundle", "ls")
+
+				// then
+				Expect(out).To(MatchRegexp(`go\s+2\s+-\s+base\s`))
+			})
+
+			It("installs the skills it does not exclude", func() {
+				// when
+				code, _, errOut := run("bundle", "install", "go", "-p", project, "-a", "claude-code")
+
+				// then
+				Expect(code).To(Equal(0), errOut)
+				Expect(lockedNames()).To(ConsistOf("alpha", "gamma"), "not the excluded beta")
+				alpha := projectEntry("alpha")
+				Expect(alpha.Bundles).To(Equal([]string{"go"}), "only the bundle that was installed")
+				Expect(alpha.Pinned).To(BeTrue())
+			})
+
+			It("includes the skill again", func() {
+				// when
+				code, out, errOut := run("bundle", "include", "go", "beta")
+
+				// then
+				Expect(code).To(Equal(0), errOut)
+				Expect(out).To(Equal("included beta again\n"))
+			})
+
+			It("rejects including a skill it does not exclude", func() {
+				// given
+				succeed("bundle", "include", "go", "beta")
+
+				// when
+				code, _, errOut := run("bundle", "include", "go", "beta")
+
+				// then
+				Expect(code).To(Equal(1))
+				Expect(errOut).To(ContainSubstring("go does not exclude beta"))
+			})
+		})
+
+		It("follows renames of its parent", func() {
+			// when
+			code, _, errOut := run("bundle", "rename", "base", "core")
+
+			// then
+			Expect(code).To(Equal(0), errOut)
+			Expect(bundle("go").Extends).To(Equal([]config.BundleRef{{Bundle: "core"}}))
+		})
+
+		Context("whose parent was renamed", func() {
+			BeforeEach(func() {
+				succeed("bundle", "rename", "base", "core")
+			})
+
+			It("reports that deleting the parent leaves it extending a missing bundle", func() {
+				// when
+				code, out, errOut := run("bundle", "delete", "core")
+
+				// then
+				Expect(code).To(Equal(0))
+				Expect(out).To(Equal("deleted bundle core\n"))
+				Expect(errOut).To(ContainSubstring("note: go extends core"))
+			})
+
+			Context("and deleted", func() {
+				BeforeEach(func() {
+					succeed("bundle", "delete", "core")
+				})
+
+				It("reports the deleted parent", func() {
+					// when
+					code, _, errOut := run("bundle", "show", "go")
+
+					// then
+					Expect(code).To(Equal(1))
+					Expect(errOut).To(ContainSubstring("go extends core: bundle not found"))
+				})
+
+				It("stops extending it", func() {
+					// when
+					code, out, errOut := run("bundle", "unextend", "go", "core")
+
+					// then
+					Expect(code).To(Equal(0), errOut)
+					Expect(out).To(Equal("go no longer extends core\n"))
+					Expect(bundle("go").Extends).To(BeEmpty())
+				})
+			})
+		})
+	})
+
+	Context("with a saved bundle", func() {
+		BeforeEach(func() {
+			succeed("bundle", "create", "a")
+		})
+
+		It("rejects parents that cannot be read and saves nothing", func() {
+			// when
+			code, _, errOut := run("bundle", "extend", "a", "nope")
+
+			// then
+			Expect(code).To(Equal(1))
+			Expect(errOut).To(ContainSubstring("a extends nope: bundle not found"))
+			Expect(bundle("a").Extends).To(BeEmpty(), "nothing is saved")
+		})
+
+		Context("that another bundle extends", func() {
+			BeforeEach(func() {
+				succeed("bundle", "create", "b", "--extends", "a")
+			})
+
+			It("rejects cycles", func() {
+				// when
+				code, _, errOut := run("bundle", "extend", "a", "b")
+
+				// then
+				Expect(code).To(Equal(1))
+				Expect(errOut).To(ContainSubstring("a → b → a"))
+			})
+
+			It("rejects --ref for saved bundles", func() {
+				// when
+				code, _, errOut := run("bundle", "extend", "a", "x", "--ref", "v1")
+
+				// then
+				Expect(code).To(Equal(1))
+				Expect(errOut).To(ContainSubstring("--ref only applies"))
+			})
+
+			It("rejects removing a parent it does not extend", func() {
+				// when
+				code, _, errOut := run("bundle", "unextend", "a", "b")
+
+				// then
+				Expect(code).To(Equal(1))
+				Expect(errOut).To(ContainSubstring("a does not extend b"))
+			})
+		})
+	})
+
+	Context("with a bundle repository", func() {
+		var teamBundle string
+
+		BeforeEach(func() {
+			team := filepath.Join(base, "team")
+			_, err := testutil.InitRepo(team, map[string]string{
+				".bundle.yaml": "bundles:\n  - {name: go, skills: [{name: beta, url: " + testutil.FileURL(origin) + ", path: skills/beta}]}\n  - {name: web}\n",
+			})
+			Expect(err).NotTo(HaveOccurred())
+			teamBundle = testutil.FileURL(team) + "#go"
+			succeed("bundle", "add", "mine", origin, "alpha")
+		})
+
+		It("extends a bundle of it", func() {
+			// when
+			code, out, errOut := run("bundle", "extend", "mine", teamBundle)
+
+			// then
+			Expect(code).To(Equal(0), errOut)
+			Expect(out).To(ContainSubstring("mine now extends"))
+		})
+
+		Context("extended", func() {
+			BeforeEach(func() {
+				succeed("bundle", "extend", "mine", teamBundle)
+			})
+
+			It("shows the skills it inherits from it", func() {
+				// when
+				code, out, errOut := run("bundle", "show", "mine")
+
+				// then
+				Expect(code).To(Equal(0), errOut)
+				Expect(out).To(MatchRegexp(`beta\s+latest\s+\S+\s+-\s+skills/beta\s+\S+#go`))
+			})
+
+			It("stops extending it", func() {
+				// when
+				code, out, errOut := run("bundle", "unextend", "mine", teamBundle)
+
+				// then
+				Expect(code).To(Equal(0), errOut)
+				Expect(out).To(ContainSubstring("mine no longer extends"))
+			})
+		})
 	})
 
 	Describe("bundle files", func() {
@@ -142,6 +355,11 @@ var _ = Describe("Bundle inheritance in the CLI", func() {
 
 		repoCmd := func(args ...string) (int, string, string) {
 			return run(append([]string{"bundle", "repo", "-C", dir}, args...)...)
+		}
+		repoSucceed := func(args ...string) {
+			GinkgoHelper()
+			code, _, errOut := repoCmd(args...)
+			Expect(code).To(Equal(0), errOut)
 		}
 		read := func() string {
 			GinkgoHelper()
@@ -159,93 +377,224 @@ var _ = Describe("Bundle inheritance in the CLI", func() {
 			Expect(errOut).To(BeEmpty())
 		})
 
-		It("extends bundles of the file, excludes skills and checks them", func() {
+		It("extends bundles of the file", func() {
+			// when
 			code, out, errOut := repoCmd("extend", "-b", "web", "team-bundle")
+
+			// then
 			Expect(code).To(Equal(0), errOut)
 			Expect(out).To(Equal("web now extends team-bundle\n"))
-			code, out, errOut = repoCmd("exclude", "-b", "web", "beta")
-			Expect(code).To(Equal(0), errOut)
-			Expect(out).To(Equal("excluded beta (from team-bundle)\n"))
-			Expect(read()).To(ContainSubstring("  - name: web\n    extends:\n      - team-bundle\n    exclude:\n      - beta\n    skills: []\n"))
-
-			code, out, _ = repoCmd("show")
-			Expect(code).To(Equal(0))
-			Expect(out).To(ContainSubstring("bundle web\nextends: team-bundle\nexclude: beta\nno skills\n"))
-
-			code, _, errOut = repoCmd("extend", "-b", "team-bundle", "web")
-			Expect(code).To(Equal(1))
-			Expect(errOut).To(ContainSubstring("team-bundle → web → team-bundle"))
-			code, _, errOut = repoCmd("delete", "team-bundle")
-			Expect(code).To(Equal(1))
-			Expect(errOut).To(ContainSubstring("team-bundle is extended by web"))
-
-			code, _, errOut = repoCmd("rename", "team-bundle", "core")
-			Expect(code).To(Equal(0), errOut)
-			Expect(read()).To(ContainSubstring("extends:\n      - core\n"))
-
-			code, out, errOut = repoCmd("check")
-			Expect(code).To(Equal(0), errOut)
-			Expect(out).To(HaveSuffix(": ok\n"))
-
-			code, _, errOut = repoCmd("include", "-b", "web", "beta")
-			Expect(code).To(Equal(0), errOut)
-			code, _, errOut = repoCmd("unextend", "-b", "web", "core")
-			Expect(code).To(Equal(0), errOut)
-			Expect(read()).To(ContainSubstring("  - name: web\n    skills: []\n"))
 		})
 
-		It("excludes a skill of the bundle repository itself only", func() {
-			Expect(testutil.WriteFiles(dir, map[string]string{
-				"skills/beta/SKILL.md": testutil.SkillMD("beta", "Ours", ""),
-				".bundle.yaml": "bundles:\n" +
-					"  - {name: base, skills: [{name: beta, path: skills/beta}, {name: beta, url: '" + filepath.ToSlash(origin) + "', path: skills/beta}]}\n" +
-					"  - {name: web, extends: [base]}\n",
-			})).To(Succeed())
-			code, out, errOut := repoCmd("exclude", "-b", "web", "--from", dir, "beta")
-			Expect(code).To(Equal(0), errOut)
-			Expect(out).To(Equal("excluded beta (from base)\n"))
-			Expect(read()).To(ContainSubstring("exclude: [{name: beta, path: skills/beta}]"), "skills of the repository itself are written without a url")
-			code, out, errOut = repoCmd("exclude", "-b", "web", "--from", origin, "beta")
-			Expect(code).To(Equal(0), errOut)
-			Expect(out).To(Equal("excluded beta (from base)\n"), "the exclusion read back does not cover the skill of the other repository")
-			code, out, errOut = repoCmd("show")
-			Expect(code).To(Equal(0), errOut)
-			Expect(out).To(ContainSubstring("exclude: beta at skills/beta, beta at skills/beta from "))
+		Context("with a bundle that extends another", func() {
+			BeforeEach(func() {
+				repoSucceed("extend", "-b", "web", "team-bundle")
+			})
+
+			It("excludes inherited skills", func() {
+				// when
+				code, out, errOut := repoCmd("exclude", "-b", "web", "beta")
+
+				// then
+				Expect(code).To(Equal(0), errOut)
+				Expect(out).To(Equal("excluded beta (from team-bundle)\n"))
+				Expect(read()).To(ContainSubstring("  - name: web\n    extends:\n      - team-bundle\n    exclude:\n      - beta\n    skills: []\n"))
+			})
+
+			It("rejects cycles", func() {
+				// when
+				code, _, errOut := repoCmd("extend", "-b", "team-bundle", "web")
+
+				// then
+				Expect(code).To(Equal(1))
+				Expect(errOut).To(ContainSubstring("team-bundle → web → team-bundle"))
+			})
+
+			It("refuses to delete a bundle that is extended", func() {
+				// when
+				code, _, errOut := repoCmd("delete", "team-bundle")
+
+				// then
+				Expect(code).To(Equal(1))
+				Expect(errOut).To(ContainSubstring("team-bundle is extended by web"))
+			})
+
+			Context("and excludes an inherited skill", func() {
+				BeforeEach(func() {
+					repoSucceed("exclude", "-b", "web", "beta")
+				})
+
+				It("shows what it extends and excludes", func() {
+					// when
+					code, out, _ := repoCmd("show")
+
+					// then
+					Expect(code).To(Equal(0))
+					Expect(out).To(ContainSubstring("bundle web\nextends: team-bundle\nexclude: beta\nno skills\n"))
+				})
+
+				It("follows renames of its parent", func() {
+					// when
+					code, _, errOut := repoCmd("rename", "team-bundle", "core")
+
+					// then
+					Expect(code).To(Equal(0), errOut)
+					Expect(read()).To(ContainSubstring("extends:\n      - core\n"))
+				})
+
+				Context("whose parent was renamed", func() {
+					BeforeEach(func() {
+						repoSucceed("rename", "team-bundle", "core")
+					})
+
+					It("checks the file", func() {
+						// when
+						code, out, errOut := repoCmd("check")
+
+						// then
+						Expect(code).To(Equal(0), errOut)
+						Expect(out).To(HaveSuffix(": ok\n"))
+					})
+
+					It("stops extending it once the skill is included again", func() {
+						// given
+						repoSucceed("include", "-b", "web", "beta")
+
+						// when
+						code, _, errOut := repoCmd("unextend", "-b", "web", "core")
+
+						// then
+						Expect(code).To(Equal(0), errOut)
+						Expect(read()).To(ContainSubstring("  - name: web\n    skills: []\n"))
+					})
+				})
+			})
+		})
+
+		Context("with skills of the same name from the repository and another source", func() {
+			BeforeEach(func() {
+				Expect(testutil.WriteFiles(dir, map[string]string{
+					"skills/beta/SKILL.md": testutil.SkillMD("beta", "Ours", ""),
+					".bundle.yaml": "bundles:\n" +
+						"  - {name: base, skills: [{name: beta, path: skills/beta}, {name: beta, url: '" + filepath.ToSlash(origin) + "', path: skills/beta}]}\n" +
+						"  - {name: web, extends: [base]}\n",
+				})).To(Succeed())
+			})
+
+			It("excludes the skill of the bundle repository itself only", func() {
+				// when
+				code, out, errOut := repoCmd("exclude", "-b", "web", "--from", dir, "beta")
+
+				// then
+				Expect(code).To(Equal(0), errOut)
+				Expect(out).To(Equal("excluded beta (from base)\n"))
+				Expect(read()).To(ContainSubstring("exclude: [{name: beta, path: skills/beta}]"), "skills of the repository itself are written without a url")
+			})
+
+			Context("with that skill excluded", func() {
+				BeforeEach(func() {
+					repoSucceed("exclude", "-b", "web", "--from", dir, "beta")
+				})
+
+				It("excludes the skill of the other source separately", func() {
+					// when
+					code, out, errOut := repoCmd("exclude", "-b", "web", "--from", origin, "beta")
+
+					// then
+					Expect(code).To(Equal(0), errOut)
+					Expect(out).To(Equal("excluded beta (from base)\n"), "the exclusion read back does not cover the skill of the other repository")
+				})
+
+				It("shows both exclusions", func() {
+					// given
+					repoSucceed("exclude", "-b", "web", "--from", origin, "beta")
+
+					// when
+					code, out, errOut := repoCmd("show")
+
+					// then
+					Expect(code).To(Equal(0), errOut)
+					Expect(out).To(ContainSubstring("exclude: beta at skills/beta, beta at skills/beta from "))
+				})
+			})
 		})
 
 		It("does not publish exclusions of a path from any source", func() {
+			// given
 			succeed("bundle", "create", "svc", "--extends", dir+"#team-bundle")
-			cfg, err := config.Load()
+			appConfig, err := config.Load()
 			Expect(err).NotTo(HaveOccurred())
-			Expect(cfg.SetBundleExclude("svc", []config.BundleExclude{{Path: "skills/beta"}})).To(Succeed())
-			Expect(cfg.Save()).To(Succeed())
+			Expect(appConfig.SetBundleExclude("svc", []config.BundleExclude{{Path: "skills/beta"}})).To(Succeed())
+			Expect(appConfig.Save()).To(Succeed())
 			before := read()
+
+			// when
 			code, _, errOut := repoCmd("publish", "svc")
+
+			// then
 			Expect(code).To(Equal(1))
 			Expect(errOut).To(ContainSubstring("svc excludes at skills/beta from any source, which a bundle file cannot say"))
 			Expect(read()).To(Equal(before))
 		})
 
-		It("publishes saved bundles with their parents", func() {
-			succeed("bundle", "add", "core", origin, "gamma")
-			succeed("bundle", "create", "svc", "--extends", "core")
-			code, _, errOut := repoCmd("publish", "svc")
-			Expect(code).To(Equal(1))
-			Expect(errOut).To(ContainSubstring("publish core to it first"))
-			code, _, errOut = repoCmd("publish", "core")
-			Expect(code).To(Equal(0), errOut)
-			code, _, errOut = repoCmd("publish", "svc")
-			Expect(code).To(Equal(0), errOut)
-			Expect(read()).To(ContainSubstring("  - name: svc\n    extends:\n      - core\n    skills: []\n"))
+		Context("with a saved bundle that extends another", func() {
+			BeforeEach(func() {
+				succeed("bundle", "add", "core", origin, "gamma")
+				succeed("bundle", "create", "svc", "--extends", "core")
+			})
+
+			It("needs its parents published first", func() {
+				// when
+				code, _, errOut := repoCmd("publish", "svc")
+
+				// then
+				Expect(code).To(Equal(1))
+				Expect(errOut).To(ContainSubstring("publish core to it first"))
+			})
+
+			It("publishes it with its parents once they are published", func() {
+				// given
+				repoSucceed("publish", "core")
+
+				// when
+				code, _, errOut := repoCmd("publish", "svc")
+
+				// then
+				Expect(code).To(Equal(0), errOut)
+				Expect(read()).To(ContainSubstring("  - name: svc\n    extends:\n      - core\n    skills: []\n"))
+			})
 		})
 	})
 
-	It("keeps bundles that only inherit installable", func() {
-		succeed("bundle", "add", "base", origin, "alpha")
-		succeed("bundle", "create", "go", "--extends", "base")
-		succeed("bundle", "exclude", "go", "alpha")
-		Expect(fail("bundle", "install", "go", "-p", project, "-a", "claude-code")).To(ContainSubstring("the bundles it extends have none it does not exclude"))
-		succeed("bundle", "include", "go", "alpha")
-		Expect(succeed("bundle", "install", "go", "-p", project, "-a", "claude-code")).To(ContainSubstring("installed alpha"))
+	Context("with a bundle that only inherits skills", func() {
+		BeforeEach(func() {
+			succeed("bundle", "add", "base", origin, "alpha")
+			succeed("bundle", "create", "go", "--extends", "base")
+		})
+
+		It("refuses to install it when it excludes every inherited skill", func() {
+			// given
+			succeed("bundle", "exclude", "go", "alpha")
+
+			// when
+			code, _, errOut := run("bundle", "install", "go", "-p", project, "-a", "claude-code")
+
+			// then
+			Expect(code).To(Equal(1))
+			Expect(errOut).To(ContainSubstring("the bundles it extends have none it does not exclude"))
+		})
+
+		It("keeps it installable once a skill is included again", func() {
+			// given
+			succeed("bundle", "exclude", "go", "alpha")
+			succeed("bundle", "include", "go", "alpha")
+
+			// when
+			code, out, errOut := run("bundle", "install", "go", "-p", project, "-a", "claude-code")
+
+			// then
+			Expect(code).To(Equal(0), errOut)
+			Expect(out).To(ContainSubstring("installed alpha"))
+		})
 	})
 })

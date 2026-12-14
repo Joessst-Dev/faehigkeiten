@@ -49,43 +49,43 @@ func (f *scopeFlags) args() string {
 	return ""
 }
 
-func (f *scopeFlags) target(a *app.App) (install.Target, error) {
+func (f *scopeFlags) target(application *app.App) (install.Target, error) {
 	if f.global {
-		return a.Target(agent.ScopeGlobal, "")
+		return application.Target(agent.ScopeGlobal, "")
 	}
-	return a.Target(agent.ScopeProject, f.project)
+	return application.Target(agent.ScopeProject, f.project)
 }
 
 // open creates the app and the installer of the selected target.
 func (f *scopeFlags) open() (*app.App, *install.Installer, error) {
-	a, err := app.New()
+	application, err := app.New()
 	if err != nil {
 		return nil, nil, err
 	}
-	in, err := f.installer(a)
+	installer, err := f.installer(application)
 	if err != nil {
 		return nil, nil, err
 	}
-	return a, in, nil
+	return application, installer, nil
 }
 
 // agentTargets returns the agents named in flag (comma separated lists), or
-// the default agents of t when there are none.
-func agentTargets(a *app.App, t install.Target, flag []string) ([]agent.Agent, error) {
+// the default agents of target when there are none.
+func agentTargets(application *app.App, target install.Target, flag []string) ([]agent.Agent, error) {
 	ids := splitList(flag)
 	if len(ids) == 0 {
-		ids = a.DefaultAgents(t)
+		ids = application.DefaultAgents(target)
 	}
-	return a.Agents.Lookup(ids)
+	return application.Agents.Lookup(ids)
 }
 
 // installer returns the installer of the selected target.
-func (f *scopeFlags) installer(a *app.App) (*install.Installer, error) {
-	t, err := f.target(a)
+func (f *scopeFlags) installer(application *app.App) (*install.Installer, error) {
+	target, err := f.target(application)
 	if err != nil {
 		return nil, err
 	}
-	return a.Installer(t)
+	return application.Installer(target)
 }
 
 // NewRootCommand builds the command tree.
@@ -103,11 +103,11 @@ Run without arguments to start the interactive TUI.`,
 		SilenceErrors: true,
 		Args:          cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error {
-			a, err := app.New()
+			application, err := app.New()
 			if err != nil {
 				return err
 			}
-			return tui.Run(cmd.Context(), a, info.Version)
+			return tui.Run(cmd.Context(), application, info.Version)
 		},
 	}
 	root.AddCommand(
@@ -137,8 +137,8 @@ func Execute(ctx context.Context, info BuildInfo, args []string, stdout, stderr 
 	cmd.SetOut(stdout)
 	cmd.SetErr(stderr)
 	if err := cmd.ExecuteContext(ctx); err != nil {
-		if e, ok := err.(ExitError); ok {
-			return e.Code
+		if exitErr, ok := err.(ExitError); ok {
+			return exitErr.Code
 		}
 		fmt.Fprintln(stderr, "Error:", err)
 		return 1
@@ -146,14 +146,22 @@ func Execute(ctx context.Context, info BuildInfo, args []string, stdout, stderr 
 	return 0
 }
 
-func splitList(vals []string) []string {
+func splitList(values []string) []string {
 	var out []string
-	for _, v := range vals {
-		for p := range strings.SplitSeq(v, ",") {
-			if p = strings.TrimSpace(p); p != "" {
-				out = append(out, p)
-			}
-		}
+	for _, value := range values {
+		out = append(out, splitListValue(value)...)
 	}
 	return out
+}
+
+// splitListValue returns the non-empty, trimmed items of one comma separated
+// list.
+func splitListValue(value string) []string {
+	var items []string
+	for item := range strings.SplitSeq(value, ",") {
+		if item = strings.TrimSpace(item); item != "" {
+			items = append(items, item)
+		}
+	}
+	return items
 }

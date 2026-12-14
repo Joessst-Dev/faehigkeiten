@@ -19,10 +19,13 @@ import (
 )
 
 var _ = DescribeTable("SplitVersion",
-	func(sel, name, version string) {
-		n, v := app.SplitVersion(sel)
-		Expect(n).To(Equal(name))
-		Expect(v).To(Equal(version))
+	func(selector, name, version string) {
+		// when
+		gotName, gotVersion := app.SplitVersion(selector)
+
+		// then
+		Expect(gotName).To(Equal(name))
+		Expect(gotVersion).To(Equal(version))
 	},
 	Entry("plain name", "pdf", "pdf", ""),
 	Entry("version", "pdf@1.2.0", "pdf", "1.2.0"),
@@ -37,38 +40,82 @@ var _ = DescribeTable("SplitVersion",
 
 var _ = Describe("ProjectRoot", func() {
 	It("finds the enclosing git root", func() {
+		// given
 		root := GinkgoT().TempDir()
-		sub := filepath.Join(root, "a", "b")
-		Expect(os.MkdirAll(sub, 0o755)).To(Succeed())
+		nested := filepath.Join(root, "a", "b")
+		Expect(os.MkdirAll(nested, 0o755)).To(Succeed())
 		Expect(os.Mkdir(filepath.Join(root, ".git"), 0o755)).To(Succeed())
-		Expect(app.ProjectRoot(sub)).To(Equal(root))
+
+		// when
+		got, err := app.ProjectRoot(nested)
+
+		// then
+		Expect(err).NotTo(HaveOccurred())
+		Expect(got).To(Equal(root))
 	})
 
 	It("falls back to the directory itself", func() {
+		// given
 		dir := GinkgoT().TempDir()
+
+		// when
 		got, err := app.ProjectRoot(dir)
+
+		// then
 		Expect(err).NotTo(HaveOccurred())
 		// Temp dirs are not inside a repository in CI; accept either result if they are.
 		Expect(dir).To(HavePrefix(got))
 	})
 
-	It("expands only the current user's home", func() {
-		home := GinkgoT().TempDir()
-		GinkgoT().Setenv("HOME", home)
-		GinkgoT().Setenv("XDG_STATE_HOME", "") // the skills CLI keeps its global lockfile below HOME then
-		GinkgoT().Setenv("USERPROFILE", home)
-		Expect(os.Mkdir(filepath.Join(home, "proj"), 0o755)).To(Succeed())
-		Expect(app.ProjectRoot("~/proj")).To(Equal(filepath.Join(home, "proj")))
-		_, err := app.ProjectRoot("~proj")
-		Expect(err).To(HaveOccurred(), "~proj is a relative path that does not exist")
+	Context("with a home directory", func() {
+		var home string
+
+		BeforeEach(func() {
+			home = GinkgoT().TempDir()
+			GinkgoT().Setenv("HOME", home)
+			GinkgoT().Setenv("XDG_STATE_HOME", "") // the skills CLI keeps its global lockfile below HOME then
+			GinkgoT().Setenv("USERPROFILE", home)
+			Expect(os.Mkdir(filepath.Join(home, "proj"), 0o755)).To(Succeed())
+		})
+
+		It("expands ~/ to the current user's home", func() {
+			// when
+			got, err := app.ProjectRoot("~/proj")
+
+			// then
+			Expect(err).NotTo(HaveOccurred())
+			Expect(got).To(Equal(filepath.Join(home, "proj")))
+		})
+
+		It("does not expand ~name", func() {
+			// when
+			_, err := app.ProjectRoot("~proj")
+
+			// then
+			Expect(err).To(HaveOccurred(), "~proj is a relative path that does not exist")
+		})
 	})
 
-	It("rejects missing directories and files", func() {
-		_, err := app.ProjectRoot(filepath.Join(GinkgoT().TempDir(), "missing"))
+	It("rejects missing directories", func() {
+		// given
+		missing := filepath.Join(GinkgoT().TempDir(), "missing")
+
+		// when
+		_, err := app.ProjectRoot(missing)
+
+		// then
 		Expect(err).To(HaveOccurred())
-		f := filepath.Join(GinkgoT().TempDir(), "file")
-		Expect(os.WriteFile(f, nil, 0o644)).To(Succeed())
-		_, err = app.ProjectRoot(f)
+	})
+
+	It("rejects files", func() {
+		// given
+		file := filepath.Join(GinkgoT().TempDir(), "file")
+		Expect(os.WriteFile(file, nil, 0o644)).To(Succeed())
+
+		// when
+		_, err := app.ProjectRoot(file)
+
+		// then
 		Expect(err).To(HaveOccurred())
 	})
 })
@@ -77,36 +124,67 @@ var _ = Describe("Select", func() {
 	skills := []skill.Skill{{Name: "pdf", Path: "skills/pdf"}, {Name: "docx", Path: "skills/docx"}}
 
 	It("selects by name (case-insensitive) or path", func() {
+		// when
 		got, err := app.Select(skills, []string{"PDF", "skills/docx/"})
+
+		// then
 		Expect(err).NotTo(HaveOccurred())
 		Expect(got).To(HaveLen(2))
 	})
 
 	It("fails on unknown skills", func() {
+		// when
 		_, err := app.Select(skills, []string{"xlsx"})
+
+		// then
 		Expect(err).To(MatchError(ContainSubstring("xlsx")))
 	})
 })
 
 var _ = Describe("NoSourceError", func() {
-	cand := func(name string) app.Candidate {
+	candidate := func(name string) app.Candidate {
 		return app.Candidate{Entry: registry.Entry{Name: "pdf", Repo: registry.Repo{Name: name}}}
 	}
 
-	It("explains why no source was chosen", func() {
-		Expect((&app.NoSourceError{Name: "pdf"}).Error()).To(Equal("no known repository contains a skill named pdf"))
-		Expect((&app.NoSourceError{Name: "pdf", Candidates: []app.Candidate{cand("a/b")}}).Error()).
-			To(Equal("pdf differs from its only source, a/b"))
-		Expect((&app.NoSourceError{Name: "pdf", Candidates: []app.Candidate{cand("a/b"), cand("c/d")}}).Error()).
-			To(ContainSubstring("2 repositories contain pdf"))
+	It("explains that no repository has the skill", func() {
+		// given
+		noSource := &app.NoSourceError{Name: "pdf"}
+
+		// when
+		message := noSource.Error()
+
+		// then
+		Expect(message).To(Equal("no known repository contains a skill named pdf"))
+	})
+
+	It("explains that the only source differs", func() {
+		// given
+		noSource := &app.NoSourceError{Name: "pdf", Candidates: []app.Candidate{candidate("a/b")}}
+
+		// when
+		message := noSource.Error()
+
+		// then
+		Expect(message).To(Equal("pdf differs from its only source, a/b"))
+	})
+
+	It("explains that none of several sources matches", func() {
+		// given
+		noSource := &app.NoSourceError{Name: "pdf", Candidates: []app.Candidate{candidate("a/b"), candidate("c/d")}}
+
+		// when
+		message := noSource.Error()
+
+		// then
+		Expect(message).To(ContainSubstring("2 repositories contain pdf"))
 	})
 })
 
 var _ = Describe("Resolver", func() {
 	var (
-		a       *app.App
-		origin  string
-		project string
+		application *app.App
+		origin      string
+		project     string
 	)
 
 	found := func(name string, dirs ...string) install.Found {
@@ -127,10 +205,10 @@ var _ = Describe("Resolver", func() {
 			"skills/gamma/SKILL.md": testutil.SkillMD("gamma", "Third", ""),
 		})
 		Expect(err).NotTo(HaveOccurred())
-		cfg, err := config.Load()
+		appConfig, err := config.Load()
 		Expect(err).NotTo(HaveOccurred())
-		Expect(testutil.SeedIndex(cfg, filepath.Join(base, "cache"), registry.Repo{Name: "fixture/skills", URL: origin})).To(Succeed())
-		a, err = app.New()
+		Expect(testutil.SeedIndex(appConfig, filepath.Join(base, "cache"), registry.Repo{Name: "fixture/skills", URL: origin})).To(Succeed())
+		application, err = app.New()
 		Expect(err).NotTo(HaveOccurred())
 
 		project = filepath.Join(base, "project")
@@ -146,36 +224,72 @@ var _ = Describe("Resolver", func() {
 
 	dir := func(agent, name string) string { return filepath.Join(project, agent, name) }
 
-	It("loads each repository and hashes each directory once per run", func() {
-		r := a.NewResolver()
-		opts := app.AdoptOptions{IdenticalOnly: true}
-		for _, f := range []install.Found{
+	// identical are unmanaged skills whose copies are all identical to
+	// upstream.
+	identical := func() []install.Found {
+		return []install.Found{
 			found("alpha", dir("claude", "alpha"), dir("agents", "alpha")),
 			found("gamma", dir("claude", "gamma")),
-		} {
-			req, err := r.ResolveAdopt(context.Background(), f, opts)
-			Expect(err).NotTo(HaveOccurred())
-			Expect(req.Checkout.URL).To(Equal(origin))
-			Expect(req.Upstream.Path).To(Equal("skills/" + f.Name))
 		}
-		loads, hashes := r.Counts()
+	}
+
+	// resolveEach resolves each of unmanaged in turn with resolver.
+	resolveEach := func(resolver *app.Resolver, unmanaged []install.Found) ([]install.AdoptRequest, []error) {
+		var requests []install.AdoptRequest
+		var errs []error
+		for _, skillCopy := range unmanaged {
+			request, err := resolver.ResolveAdopt(context.Background(), skillCopy, app.AdoptOptions{IdenticalOnly: true})
+			requests, errs = append(requests, request), append(errs, err)
+		}
+		return requests, errs
+	}
+
+	It("adopts each skill from its identical upstream copy", func() {
+		// given
+		unmanaged := identical()
+
+		// when
+		requests, errs := resolveEach(application.NewResolver(), unmanaged)
+
+		// then
+		Expect(errs).To(HaveEach(Not(HaveOccurred())))
+		for i, request := range requests {
+			Expect(request.Checkout.URL).To(Equal(origin))
+			Expect(request.Upstream.Path).To(Equal("skills/" + unmanaged[i].Name))
+		}
+	})
+
+	It("loads each repository and hashes each directory once per run", func() {
+		// given
+		resolver := application.NewResolver()
+
+		// when
+		resolveEach(resolver, identical())
+
+		// then
+		loads, hashes := resolver.Counts()
 		Expect(loads).To(Equal(1))
 		Expect(hashes).To(Equal(5), "three local copies and two upstream skills")
 	})
 
 	It("still checks every local copy", func() {
-		_, err := a.NewResolver().ResolveAdopt(context.Background(),
-			found("beta", dir("claude", "beta"), dir("agents", "beta")), app.AdoptOptions{IdenticalOnly: true})
-		var nse *app.NoSourceError
-		Expect(errors.As(err, &nse)).To(BeTrue())
-		Expect(nse.Candidates).To(HaveLen(1))
+		// given
+		beta := found("beta", dir("claude", "beta"), dir("agents", "beta"))
+
+		// when
+		_, err := application.NewResolver().ResolveAdopt(context.Background(), beta, app.AdoptOptions{IdenticalOnly: true})
+
+		// then
+		var noSource *app.NoSourceError
+		Expect(errors.As(err, &noSource)).To(BeTrue())
+		Expect(noSource.Candidates).To(HaveLen(1))
 	})
 })
 
 var _ = Describe("Resolver.ResolveAll", func() {
 	var (
-		a       *app.App
-		project string
+		application *app.App
+		project     string
 	)
 
 	BeforeEach(func() {
@@ -191,39 +305,43 @@ var _ = Describe("Resolver.ResolveAll", func() {
 		for i := range 20 {
 			name := fmt.Sprintf("s%02d", i)
 			files["skills/"+name+"/SKILL.md"] = testutil.SkillMD(name, "upstream", "")
-			desc := "upstream"
+			description := "upstream"
 			if i%3 == 1 {
-				desc = "edited"
+				description = "edited"
 			}
-			local[name+"/SKILL.md"] = testutil.SkillMD(name, desc, "")
+			local[name+"/SKILL.md"] = testutil.SkillMD(name, description, "")
 		}
 		local["mine/SKILL.md"] = testutil.SkillMD("mine", "", "")
 		_, err := testutil.InitRepo(origin, files)
 		Expect(err).NotTo(HaveOccurred())
-		cfg, err := config.Load()
+		appConfig, err := config.Load()
 		Expect(err).NotTo(HaveOccurred())
-		Expect(testutil.SeedIndex(cfg, filepath.Join(base, "cache"), registry.Repo{Name: "fixture/skills", URL: origin})).To(Succeed())
-		a, err = app.New()
+		Expect(testutil.SeedIndex(appConfig, filepath.Join(base, "cache"), registry.Repo{Name: "fixture/skills", URL: origin})).To(Succeed())
+		application, err = app.New()
 		Expect(err).NotTo(HaveOccurred())
 		project = filepath.Join(base, "project")
 		Expect(testutil.WriteFiles(project, local)).To(Succeed())
 	})
 
 	all := func() []install.Found {
-		var out []install.Found
+		var unmanaged []install.Found
 		for i := range 20 {
 			name := fmt.Sprintf("s%02d", i)
-			out = append(out, install.Found{Name: name, Dirs: []string{filepath.Join(project, name)}})
+			unmanaged = append(unmanaged, install.Found{Name: name, Dirs: []string{filepath.Join(project, name)}})
 		}
-		return append(out, install.Found{Name: "mine", Dirs: []string{filepath.Join(project, "mine")}})
+		return append(unmanaged, install.Found{Name: "mine", Dirs: []string{filepath.Join(project, "mine")}})
 	}
 
 	It("returns results in input order", func() {
-		r := a.NewResolver()
+		// given
 		found := all()
-		res := r.ResolveAll(context.Background(), found, app.AdoptOptions{IdenticalOnly: true})
-		Expect(res).To(HaveLen(len(found)))
-		for i, got := range res {
+
+		// when
+		results := application.NewResolver().ResolveAll(context.Background(), found, app.AdoptOptions{IdenticalOnly: true})
+
+		// then
+		Expect(results).To(HaveLen(len(found)))
+		for i, got := range results {
 			switch {
 			case found[i].Name == "mine":
 				Expect(got.Err).To(MatchError(ContainSubstring("no known repository")))
@@ -235,57 +353,99 @@ var _ = Describe("Resolver.ResolveAll", func() {
 				Expect(got.Req.Upstream.Path).To(Equal("skills/" + found[i].Name))
 			}
 		}
-		loads, _ := r.Counts()
+	})
+
+	It("loads a repository once for all skills", func() {
+		// given
+		resolver := application.NewResolver()
+
+		// when
+		resolver.ResolveAll(context.Background(), all(), app.AdoptOptions{IdenticalOnly: true})
+
+		// then
+		loads, _ := resolver.Counts()
 		Expect(loads).To(Equal(1))
 	})
 
 	It("stops when the context is cancelled", func() {
+		// given
 		ctx, cancel := context.WithCancel(context.Background())
 		cancel()
-		for _, got := range a.NewResolver().ResolveAll(ctx, all(), app.AdoptOptions{IdenticalOnly: true}) {
+
+		// when
+		results := application.NewResolver().ResolveAll(ctx, all(), app.AdoptOptions{IdenticalOnly: true})
+
+		// then
+		for _, got := range results {
 			Expect(got.Err).To(MatchError(context.Canceled))
 		}
 	})
 
 	It("rejects skills without directories", func() {
-		res := a.NewResolver().ResolveAll(context.Background(), []install.Found{{Name: "empty"}}, app.AdoptOptions{From: "x"})
-		Expect(res[0].Err).To(MatchError(ContainSubstring("has no directories")))
+		// when
+		results := application.NewResolver().ResolveAll(context.Background(), []install.Found{{Name: "empty"}}, app.AdoptOptions{From: "x"})
+
+		// then
+		Expect(results[0].Err).To(MatchError(ContainSubstring("has no directories")))
 	})
 })
 
 var _ = Describe("Resolver cache", func() {
 	var (
-		m     app.Memo
+		cache app.Memo
 		calls int
 	)
-	BeforeEach(func() { m, calls = app.Memo{}, 0 })
+	BeforeEach(func() { cache, calls = app.Memo{}, 0 })
 
 	It("remembers failures", func() {
+		// given
 		fail := func() (string, error) { calls++; return "", errors.New("unreachable") }
-		_, err := m.Get(context.Background(), "k", fail)
-		Expect(err).To(MatchError("unreachable"))
-		_, err = m.Get(context.Background(), "k", fail)
-		Expect(err).To(MatchError("unreachable"))
+		_, firstErr := cache.Get(context.Background(), "k", fail)
+
+		// when
+		_, secondErr := cache.Get(context.Background(), "k", fail)
+
+		// then
+		Expect(firstErr).To(MatchError("unreachable"))
+		Expect(secondErr).To(MatchError("unreachable"))
 		Expect(calls).To(Equal(1))
 	})
 
 	It("computes again for a live caller after another caller's cancellation", func() {
+		// given
 		cancelled, cancel := context.WithCancel(context.Background())
 		cancel()
-		_, err := m.Get(cancelled, "k", func() (string, error) { calls++; return "", cancelled.Err() })
-		Expect(err).To(MatchError(context.Canceled))
-		v, err := m.Get(context.Background(), "k", func() (string, error) { calls++; return "ok", nil })
+		_, cancelledErr := cache.Get(cancelled, "k", func() (string, error) { calls++; return "", cancelled.Err() })
+
+		// when
+		value, err := cache.Get(context.Background(), "k", func() (string, error) { calls++; return "ok", nil })
+
+		// then
+		Expect(cancelledErr).To(MatchError(context.Canceled))
 		Expect(err).NotTo(HaveOccurred())
-		Expect(v).To(Equal("ok"))
+		Expect(value).To(Equal("ok"))
 		Expect(calls).To(Equal(2))
 	})
 
-	It("forgets a computation that panicked", func() {
+	It("passes on the panic of a computation", func() {
+		// when / then
 		Expect(func() {
-			_, _ = m.Get(context.Background(), "k", func() (string, error) { panic("boom") })
+			_, _ = cache.Get(context.Background(), "k", func() (string, error) { panic("boom") })
 		}).To(PanicWith("boom"))
-		v, err := m.Get(context.Background(), "k", func() (string, error) { return "ok", nil })
+	})
+
+	It("forgets a computation that panicked", func() {
+		// given
+		func() {
+			defer func() { _ = recover() }()
+			_, _ = cache.Get(context.Background(), "k", func() (string, error) { panic("boom") })
+		}()
+
+		// when
+		value, err := cache.Get(context.Background(), "k", func() (string, error) { return "ok", nil })
+
+		// then
 		Expect(err).NotTo(HaveOccurred())
-		Expect(v).To(Equal("ok"))
+		Expect(value).To(Equal("ok"))
 	})
 })
