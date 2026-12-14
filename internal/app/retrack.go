@@ -20,46 +20,46 @@ type Retracker struct {
 	checkouts memo[*source.Checkout]
 }
 
-// NewRetracker returns a retracker for the skills of in.
-func (a *App) NewRetracker(in *install.Installer) *Retracker {
-	return &Retracker{app: a, in: in}
+// NewRetracker returns a retracker for the skills of installer.
+func (a *App) NewRetracker(installer *install.Installer) *Retracker {
+	return &Retracker{app: a, in: installer}
 }
 
-// Retracked returns e as it is recorded after switching it to tracking mode
-// t, or why it cannot switch. The lockfile is not changed.
-func (r *Retracker) Retracked(ctx context.Context, e lock.Entry, t lock.Tracking) (lock.Entry, error) {
-	return r.Confirm(ctx, r.in.Retracked(e, t))
+// Retracked returns entry as it is recorded after switching it to tracking
+// mode tracking, or why it cannot switch. The lockfile is not changed.
+func (r *Retracker) Retracked(ctx context.Context, entry lock.Entry, tracking lock.Tracking) (lock.Entry, error) {
+	return r.Confirm(ctx, r.in.Retracked(entry, tracking))
 }
 
-// Confirm returns the entry of c, or why it cannot switch. A choice that
+// Confirm returns the entry of choice, or why it cannot switch. A choice that
 // needs upstream is only valid when upstream declares a version: the skill
 // then records install.UnknownVersion, like adopting such a copy, so any
 // upstream version is offered as an update.
-func (r *Retracker) Confirm(ctx context.Context, c install.Choice) (lock.Entry, error) {
-	if c.Err != nil || !c.NeedsUpstream {
-		return c.Entry, c.Err
+func (r *Retracker) Confirm(ctx context.Context, choice install.Choice) (lock.Entry, error) {
+	if choice.Err != nil || !choice.NeedsUpstream {
+		return choice.Entry, choice.Err
 	}
-	e := c.Entry
-	up, err := r.upstream(ctx, e)
+	entry := choice.Entry
+	upstream, err := r.upstream(ctx, entry)
 	if err != nil {
-		return lock.Entry{}, fmt.Errorf("skill %s has no version installed; checking upstream: %w", e.Name, err)
+		return lock.Entry{}, fmt.Errorf("skill %s has no version installed; checking upstream: %w", entry.Name, err)
 	}
-	if !up.HasVersion() {
-		return lock.Entry{}, fmt.Errorf("skill %s has no version, installed or upstream; use hash tracking instead", e.Name)
+	if !upstream.HasVersion() {
+		return lock.Entry{}, fmt.Errorf("skill %s has no version, installed or upstream; use hash tracking instead", entry.Name)
 	}
-	return e, nil
+	return entry, nil
 }
 
-// upstream reads the SKILL.md of e at the tip of its source.
-func (r *Retracker) upstream(ctx context.Context, e lock.Entry) (skill.Skill, error) {
+// upstream reads the SKILL.md of entry at the tip of its source.
+func (r *Retracker) upstream(ctx context.Context, entry lock.Entry) (skill.Skill, error) {
 	// NUL cannot appear in a URL or ref, so keys cannot collide.
-	co, err := r.checkouts.get(ctx, e.Source+"\x00"+e.Ref, func() (*source.Checkout, error) {
-		return r.app.Sources.Fetch(ctx, e.Source, e.Ref, true)
+	checkout, err := r.checkouts.get(ctx, entry.Source+"\x00"+entry.Ref, func() (*source.Checkout, error) {
+		return r.app.Sources.Fetch(ctx, entry.Source, entry.Ref, true)
 	})
 	if err != nil {
 		return skill.Skill{}, err
 	}
-	dir, err := co.SkillDir(e.Path)
+	dir, err := checkout.SkillDir(entry.Path)
 	if err != nil {
 		return skill.Skill{}, err
 	}

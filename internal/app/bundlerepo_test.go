@@ -18,19 +18,19 @@ import (
 
 var _ = Describe("Bundle directories", func() {
 	var (
-		a          *app.App
-		base, one  string
-		ctx        = context.Background()
-		problemsOf = func(ps []app.Problem) []string {
-			out := make([]string, len(ps))
-			for i, p := range ps {
+		application *app.App
+		base, one   string
+		ctx         = context.Background()
+		problemsOf  = func(problems []app.Problem) []string {
+			described := make([]string, len(problems))
+			for i, problem := range problems {
 				prefix := "error: "
-				if p.Warning {
+				if problem.Warning {
 					prefix = "warning: "
 				}
-				out[i] = prefix + p.Error()
+				described[i] = prefix + problem.Error()
 			}
-			return out
+			return described
 		}
 	)
 
@@ -43,96 +43,231 @@ var _ = Describe("Bundle directories", func() {
 			"skills/alpha/SKILL.md": testutil.SkillMD("alpha", "A", "1.0.0"),
 		})
 		Expect(err).NotTo(HaveOccurred())
-		a, err = app.New()
+		application, err = app.New()
 		Expect(err).NotTo(HaveOccurred())
 	})
 
 	Describe("a plain directory", func() {
-		var d *app.BundleDir
+		var bundleDir *app.BundleDir
 
 		BeforeEach(func() {
 			var err error
-			d, err = app.CreateBundleDir(filepath.Join(base, "team"), config.Bundle{Name: "team"})
+			bundleDir, err = app.CreateBundleDir(filepath.Join(base, "team"), config.Bundle{Name: "team"})
 			Expect(err).NotTo(HaveOccurred())
-			Expect(d.Git).To(BeFalse())
+			Expect(bundleDir.Git).To(BeFalse())
 		})
 
-		It("writes sources relative to the directory, and GitHub repositories as owner/repo", func() {
-			Expect(d.WriteSource(one)).To(Equal("../one"))
-			Expect(os.MkdirAll(filepath.Join(d.Dir, "vendor", "x"), 0o755)).To(Succeed())
-			Expect(d.WriteSource(filepath.Join(d.Dir, "vendor", "x"))).To(Equal("./vendor/x"))
-			Expect(d.WriteSource("https://github.com/samber/cc-skills-golang")).To(Equal("samber/cc-skills-golang"))
-			Expect(d.WriteSource("https://gitlab.com/a/b.git")).To(Equal("https://gitlab.com/a/b.git"))
-			skills, err := d.BundleSkills([]config.BundleSkill{{Name: "own", URL: d.Dir, Ref: "main", Path: "skills/own"}})
+		It("writes other directories relative to it", func() {
+			// when
+			written, err := bundleDir.WriteSource(one)
+
+			// then
+			Expect(err).NotTo(HaveOccurred())
+			Expect(written).To(Equal("../one"))
+		})
+
+		It("writes directories inside it starting with ./", func() {
+			// given
+			Expect(os.MkdirAll(filepath.Join(bundleDir.Dir, "vendor", "x"), 0o755)).To(Succeed())
+
+			// when
+			written, err := bundleDir.WriteSource(filepath.Join(bundleDir.Dir, "vendor", "x"))
+
+			// then
+			Expect(err).NotTo(HaveOccurred())
+			Expect(written).To(Equal("./vendor/x"))
+		})
+
+		It("writes GitHub repositories as owner/repo", func() {
+			// when
+			written, err := bundleDir.WriteSource("https://github.com/samber/cc-skills-golang")
+
+			// then
+			Expect(err).NotTo(HaveOccurred())
+			Expect(written).To(Equal("samber/cc-skills-golang"))
+		})
+
+		It("writes other git URLs as they are", func() {
+			// when
+			written, err := bundleDir.WriteSource("https://gitlab.com/a/b.git")
+
+			// then
+			Expect(err).NotTo(HaveOccurred())
+			Expect(written).To(Equal("https://gitlab.com/a/b.git"))
+		})
+
+		It("writes its own skills without a source", func() {
+			// when
+			skills, err := bundleDir.BundleSkills([]config.BundleSkill{{Name: "own", URL: bundleDir.Dir, Ref: "main", Path: "skills/own"}})
+
+			// then
 			Expect(err).NotTo(HaveOccurred())
 			Expect(skills).To(Equal([]config.BundleSkill{{Name: "own", Path: "skills/own"}}))
 		})
 
-		It("scaffolds skills and checks the bundle file", func() {
-			s, err := d.ScaffoldSkill("", "our-conventions", "How we write Go: services and tests")
+		It("scaffolds skills below skills/", func() {
+			// when
+			scaffolded, err := bundleDir.ScaffoldSkill("", "our-conventions", "How we write Go: services and tests")
+
+			// then
 			Expect(err).NotTo(HaveOccurred())
-			Expect(s).To(Equal(config.BundleSkill{Name: "our-conventions", Path: "skills/our-conventions"}))
-			_, err = d.ScaffoldSkill("", "our-conventions", "")
-			Expect(err).To(MatchError(ContainSubstring("already exists")))
-			_, err = d.ScaffoldSkill("../x", "x", "")
-			Expect(err).To(MatchError(ContainSubstring("must be a directory inside")))
-			_, err = d.ScaffoldSkill("", "Bad", "")
-			Expect(err).To(MatchError(ContainSubstring("invalid skill name")))
-			found, err := d.Skills()
+			Expect(scaffolded).To(Equal(config.BundleSkill{Name: "our-conventions", Path: "skills/our-conventions"}))
+		})
+
+		It("writes the description and version 0.1.0 of scaffolded skills", func() {
+			// given
+			_, err := bundleDir.ScaffoldSkill("", "our-conventions", "How we write Go: services and tests")
+			Expect(err).NotTo(HaveOccurred())
+
+			// when
+			found, err := bundleDir.Skills()
+
+			// then
 			Expect(err).NotTo(HaveOccurred())
 			Expect(found).To(HaveLen(1))
 			Expect(found[0].Description).To(Equal("How we write Go: services and tests"))
 			Expect(found[0].Version).To(Equal("0.1.0"))
-
-			_, problems, err := a.CheckBundleDir(ctx, d, false)
-			Expect(err).NotTo(HaveOccurred())
-			Expect(problemsOf(problems)).To(Equal([]string{"warning: our-conventions: skills/our-conventions is in no bundle"}))
-
-			Expect(d.File.PutSkill("", s)).To(Equal(config.BundleAdded))
-			src, err := d.WriteSource(one)
-			Expect(err).NotTo(HaveOccurred())
-			Expect(d.File.PutSkill("", config.BundleSkill{Name: "alpha", URL: src, Path: "skills/alpha", Version: "9.9.9"})).To(Equal(config.BundleAdded))
-			Expect(d.File.PutSkill("", config.BundleSkill{Name: "gone", URL: src, Path: "skills/gone"})).To(Equal(config.BundleAdded))
-			Expect(d.File.Save()).To(Succeed())
-
-			_, problems, err = a.CheckBundleDir(ctx, d, false)
-			Expect(err).NotTo(HaveOccurred())
-			Expect(problemsOf(problems)).To(ConsistOf(
-				"error: bundle team: alpha: version 9.9.9 of alpha not found (available: 1.0.0)",
-				"error: bundle team: gone: skill gone not found in one",
-			))
-
-			_, problems, err = a.CheckBundleDir(ctx, d, true)
-			Expect(err).NotTo(HaveOccurred())
-			Expect(problems).To(BeEmpty(), "offline, only the skills of the directory are checked")
 		})
 
-		It("updates a skill listed under another spelling of its source", func() {
-			Expect(d.File.PutSkill("", config.BundleSkill{Name: "alpha", URL: one, Path: "skills/alpha"})).To(Equal(config.BundleAdded))
-			Expect(d.File.PutSkill("", config.BundleSkill{Name: "golang-cli", URL: "https://github.com/samber/cc-skills-golang.git", Path: "skills/golang-cli"})).To(Equal(config.BundleAdded))
-			Expect(d.File.Save()).To(Succeed())
-			d, err := app.OpenBundleDir(d.Dir)
+		It("refuses to scaffold a skill that exists", func() {
+			// given
+			_, err := bundleDir.ScaffoldSkill("", "our-conventions", "How we write Go: services and tests")
 			Expect(err).NotTo(HaveOccurred())
-			src, err := d.WriteSource(one)
+
+			// when
+			_, err = bundleDir.ScaffoldSkill("", "our-conventions", "")
+
+			// then
+			Expect(err).To(MatchError(ContainSubstring("already exists")))
+		})
+
+		It("refuses to scaffold skills outside of it", func() {
+			// when
+			_, err := bundleDir.ScaffoldSkill("../x", "x", "")
+
+			// then
+			Expect(err).To(MatchError(ContainSubstring("must be a directory inside")))
+		})
+
+		It("refuses to scaffold skills with invalid names", func() {
+			// when
+			_, err := bundleDir.ScaffoldSkill("", "Bad", "")
+
+			// then
+			Expect(err).To(MatchError(ContainSubstring("invalid skill name")))
+		})
+
+		It("warns about skills in no bundle", func() {
+			// given
+			_, err := bundleDir.ScaffoldSkill("", "our-conventions", "How we write Go: services and tests")
 			Expect(err).NotTo(HaveOccurred())
-			Expect(d.File.PutSkill("", config.BundleSkill{Name: "alpha", URL: src, Path: "skills/alpha", Version: "1.0.0"})).To(Equal(config.BundleUpdated))
-			Expect(d.File.PutSkill("", config.BundleSkill{Name: "golang-cli", URL: "samber/cc-skills-golang", Path: "skills/golang-cli"})).To(Equal(config.BundleUpdated))
-			b, err := d.File.Bundle("")
+
+			// when
+			_, problems, err := application.CheckBundleDir(ctx, bundleDir, false)
+
+			// then
 			Expect(err).NotTo(HaveOccurred())
-			Expect(b.Skills).To(HaveLen(2))
+			Expect(problemsOf(problems)).To(Equal([]string{"warning: our-conventions: skills/our-conventions is in no bundle"}))
+		})
+
+		Context("with skills that cannot be installed", func() {
+			BeforeEach(func() {
+				scaffolded, err := bundleDir.ScaffoldSkill("", "our-conventions", "How we write Go: services and tests")
+				Expect(err).NotTo(HaveOccurred())
+				Expect(bundleDir.File.PutSkill("", scaffolded)).To(Equal(config.BundleAdded))
+				src, err := bundleDir.WriteSource(one)
+				Expect(err).NotTo(HaveOccurred())
+				Expect(bundleDir.File.PutSkill("", config.BundleSkill{Name: "alpha", URL: src, Path: "skills/alpha", Version: "9.9.9"})).To(Equal(config.BundleAdded))
+				Expect(bundleDir.File.PutSkill("", config.BundleSkill{Name: "gone", URL: src, Path: "skills/gone"})).To(Equal(config.BundleAdded))
+				Expect(bundleDir.File.Save()).To(Succeed())
+			})
+
+			It("reports skills not found and versions not in their history", func() {
+				// when
+				_, problems, err := application.CheckBundleDir(ctx, bundleDir, false)
+
+				// then
+				Expect(err).NotTo(HaveOccurred())
+				Expect(problemsOf(problems)).To(ConsistOf(
+					"error: bundle team: alpha: version 9.9.9 of alpha not found (available: 1.0.0)",
+					"error: bundle team: gone: skill gone not found in one",
+				))
+			})
+
+			It("checks only the skills of the directory offline", func() {
+				// when
+				_, problems, err := application.CheckBundleDir(ctx, bundleDir, true)
+
+				// then
+				Expect(err).NotTo(HaveOccurred())
+				Expect(problems).To(BeEmpty(), "offline, only the skills of the directory are checked")
+			})
+		})
+
+		Context("with skills listed under other spellings of their sources", func() {
+			var reopened *app.BundleDir
+
+			BeforeEach(func() {
+				Expect(bundleDir.File.PutSkill("", config.BundleSkill{Name: "alpha", URL: one, Path: "skills/alpha"})).To(Equal(config.BundleAdded))
+				Expect(bundleDir.File.PutSkill("", config.BundleSkill{Name: "golang-cli", URL: "https://github.com/samber/cc-skills-golang.git", Path: "skills/golang-cli"})).To(Equal(config.BundleAdded))
+				Expect(bundleDir.File.Save()).To(Succeed())
+				var err error
+				reopened, err = app.OpenBundleDir(bundleDir.Dir)
+				Expect(err).NotTo(HaveOccurred())
+			})
+
+			It("updates a skill of a directory listed by its absolute path", func() {
+				// given
+				src, err := reopened.WriteSource(one)
+				Expect(err).NotTo(HaveOccurred())
+
+				// when
+				result, err := reopened.File.PutSkill("", config.BundleSkill{Name: "alpha", URL: src, Path: "skills/alpha", Version: "1.0.0"})
+
+				// then
+				Expect(err).NotTo(HaveOccurred())
+				Expect(result).To(Equal(config.BundleUpdated))
+			})
+
+			It("updates a skill of a GitHub repository listed by its URL", func() {
+				// when
+				result, err := reopened.File.PutSkill("", config.BundleSkill{Name: "golang-cli", URL: "samber/cc-skills-golang", Path: "skills/golang-cli"})
+
+				// then
+				Expect(err).NotTo(HaveOccurred())
+				Expect(result).To(Equal(config.BundleUpdated))
+			})
+
+			It("keeps one entry for each of them", func() {
+				// given
+				src, err := reopened.WriteSource(one)
+				Expect(err).NotTo(HaveOccurred())
+				Expect(reopened.File.PutSkill("", config.BundleSkill{Name: "alpha", URL: src, Path: "skills/alpha", Version: "1.0.0"})).To(Equal(config.BundleUpdated))
+				Expect(reopened.File.PutSkill("", config.BundleSkill{Name: "golang-cli", URL: "samber/cc-skills-golang", Path: "skills/golang-cli"})).To(Equal(config.BundleUpdated))
+
+				// when
+				bundle, err := reopened.File.Bundle("")
+
+				// then
+				Expect(err).NotTo(HaveOccurred())
+				Expect(bundle.Skills).To(HaveLen(2))
+			})
 		})
 
 		It("has nothing to link to", func() {
-			_, err := d.Link("team")
+			// when
+			_, err := bundleDir.Link("team")
+
+			// then
 			Expect(err).To(MatchError(ContainSubstring("no origin remote")))
 		})
 	})
 
 	Describe("a git repository", func() {
 		var (
-			d    *app.BundleDir
-			repo *git.Repository
-			dir  string
+			bundleDir *app.BundleDir
+			repo      *git.Repository
+			dir       string
 		)
 
 		BeforeEach(func() {
@@ -145,31 +280,64 @@ var _ = Describe("Bundle directories", func() {
 			Expect(err).NotTo(HaveOccurred())
 			_, err = repo.CreateRemote(&gitconfig.RemoteConfig{Name: "origin", URLs: []string{"git@github.com:team/bundles.git"}})
 			Expect(err).NotTo(HaveOccurred())
-			d, err = app.OpenBundleDir(dir)
+			bundleDir, err = app.OpenBundleDir(dir)
 			Expect(err).NotTo(HaveOccurred())
 		})
 
-		It("only writes remote sources, and its origin as its own skills", func() {
-			Expect(d.Git).To(BeTrue())
-			Expect(d.Origin).To(Equal("git@github.com:team/bundles.git"))
-			_, err := d.WriteSource(one)
+		It("opens as a git repository with its origin", func() {
+			// when
+			opened, err := app.OpenBundleDir(dir)
+
+			// then
+			Expect(err).NotTo(HaveOccurred())
+			Expect(opened.Git).To(BeTrue())
+			Expect(opened.Origin).To(Equal("git@github.com:team/bundles.git"))
+		})
+
+		It("refuses to write directories on this machine", func() {
+			// when
+			_, err := bundleDir.WriteSource(one)
+
+			// then
 			Expect(err).To(MatchError(ContainSubstring("is on this machine")))
-			_, err = d.WriteSource(testutil.FileURL(one))
+		})
+
+		It("refuses to write file URLs", func() {
+			// when
+			_, err := bundleDir.WriteSource(testutil.FileURL(one))
+
+			// then
 			Expect(err).To(MatchError(ContainSubstring("is on this machine")))
-			skills, err := d.BundleSkills([]config.BundleSkill{
+		})
+
+		It("writes skills of its origin as its own skills, except at another ref", func() {
+			// given
+			skills := []config.BundleSkill{
 				{Name: "ours", URL: "git@github.com:team/bundles.git", Path: "skills/ours"},
 				{Name: "pinned", URL: "git@github.com:team/bundles.git", Ref: "v1", Path: "skills/ours"},
-			})
+			}
+
+			// when
+			written, err := bundleDir.BundleSkills(skills)
+
+			// then
 			Expect(err).NotTo(HaveOccurred())
-			Expect(skills).To(Equal([]config.BundleSkill{
+			Expect(written).To(Equal([]config.BundleSkill{
 				{Name: "ours", Path: "skills/ours"},
 				{Name: "pinned", URL: "git@github.com:team/bundles.git", Ref: "v1", Path: "skills/ours"},
 			}))
-			_, err = d.BundleSkills([]config.BundleSkill{{Name: "alpha", URL: one, Path: "skills/alpha"}})
+		})
+
+		It("names the skill whose source it refuses", func() {
+			// when
+			_, err := bundleDir.BundleSkills([]config.BundleSkill{{Name: "alpha", URL: one, Path: "skills/alpha"}})
+
+			// then
 			Expect(err).To(MatchError(ContainSubstring("alpha: ")))
 		})
 
 		It("warns about changes not committed to a skill at its root", func() {
+			// given
 			root := filepath.Join(base, "root-skill")
 			_, err := testutil.InitRepo(root, map[string]string{
 				".bundle.yaml": "skills:\n  - {name: root, path: .}\n",
@@ -177,28 +345,45 @@ var _ = Describe("Bundle directories", func() {
 			})
 			Expect(err).NotTo(HaveOccurred())
 			Expect(testutil.WriteFiles(root, map[string]string{"SKILL.md": testutil.SkillMD("root", "Changed", "")})).To(Succeed())
-			rd, err := app.OpenBundleDir(root)
+			rootDir, err := app.OpenBundleDir(root)
 			Expect(err).NotTo(HaveOccurred())
-			_, problems, err := a.CheckBundleDir(ctx, rd, true)
+
+			// when
+			_, problems, err := application.CheckBundleDir(ctx, rootDir, true)
+
+			// then
 			Expect(err).NotTo(HaveOccurred())
 			Expect(problemsOf(problems)).To(Equal([]string{"warning: root: . has changes that are not committed"}))
 		})
 
 		It("links to its origin", func() {
-			b, err := d.Link("go")
+			// when
+			linked, err := bundleDir.Link("go")
+
+			// then
 			Expect(err).NotTo(HaveOccurred())
-			Expect(b).To(Equal(config.Bundle{Name: "go", Source: "git@github.com:team/bundles.git", RepoBundle: "go"}))
+			Expect(linked).To(Equal(config.Bundle{Name: "go", Source: "git@github.com:team/bundles.git", RepoBundle: "go"}))
+		})
+
+		It("finds no problems in a committed bundle file", func() {
+			// when
+			_, problems, err := application.CheckBundleDir(ctx, bundleDir, true)
+
+			// then
+			Expect(err).NotTo(HaveOccurred())
+			Expect(problems).To(BeEmpty())
 		})
 
 		It("checks versions in its history and warns about changes not committed", func() {
-			_, problems, err := a.CheckBundleDir(ctx, d, true)
-			Expect(err).NotTo(HaveOccurred())
-			Expect(problems).To(BeEmpty())
-
-			Expect(d.File.PutSkill("go", config.BundleSkill{Name: "ours", Path: "skills/ours", Version: "0.2.0"})).To(Equal(config.BundleUpdated))
-			Expect(d.File.Save()).To(Succeed())
+			// given
+			Expect(bundleDir.File.PutSkill("go", config.BundleSkill{Name: "ours", Path: "skills/ours", Version: "0.2.0"})).To(Equal(config.BundleUpdated))
+			Expect(bundleDir.File.Save()).To(Succeed())
 			Expect(testutil.WriteFiles(dir, map[string]string{"skills/ours/notes.md": "x"})).To(Succeed())
-			_, problems, err = a.CheckBundleDir(ctx, d, true)
+
+			// when
+			_, problems, err := application.CheckBundleDir(ctx, bundleDir, true)
+
+			// then
 			Expect(err).NotTo(HaveOccurred())
 			Expect(problemsOf(problems)).To(ConsistOf(
 				"error: bundle go: ours: version 0.2.0 of ours not found (available: 0.1.0)",

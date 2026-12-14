@@ -24,61 +24,63 @@ import (
 // the history of each skill.
 func (a *App) SelectVersions(ctx context.Context, src, ref string, selectors []string) (*source.Checkout, []skill.Skill, []string, error) {
 	// Refreshed like install does, so skills added upstream are found.
-	co, all, err := a.Load(ctx, src, ref, true)
+	checkout, available, err := a.Load(ctx, src, ref, true)
 	if err != nil {
 		return nil, nil, nil, err
 	}
 	names := make([]string, len(selectors))
 	versions := make([]string, len(selectors))
-	for i, sel := range selectors {
-		names[i], versions[i] = SplitVersion(sel)
+	for i, selector := range selectors {
+		names[i], versions[i] = SplitVersion(selector)
 	}
-	selected, err := Select(all, names)
+	selected, err := Select(available, names)
 	if err != nil {
 		return nil, nil, nil, err
 	}
 	refresher := HistoryRefresher{}
-	for i, s := range selected {
-		v := versions[i]
-		if err := a.CheckVersion(ctx, co, s, v, refresher.Refresh(co, Selector{Version: v})); err != nil {
+	for i, selectedSkill := range selected {
+		version := versions[i]
+		if err := a.CheckVersion(ctx, checkout, selectedSkill, version, refresher.Refresh(checkout, Selector{Version: version})); err != nil {
 			return nil, nil, nil, err
 		}
 	}
-	return co, selected, versions, nil
+	return checkout, selected, versions, nil
 }
 
-// CheckVersion checks that version is in the history of s in co; "" and
-// Latest always are.
-func (a *App) CheckVersion(ctx context.Context, co *source.Checkout, s skill.Skill, version string, refresh bool) error {
-	return a.checkVersion(ctx, co, s, version, refresh, nil)
+// CheckVersion checks that version is in the history of candidate in
+// checkout; "" and Latest always are.
+func (a *App) CheckVersion(ctx context.Context, checkout *source.Checkout, candidate skill.Skill, version string, refresh bool) error {
+	return a.checkVersion(ctx, checkout, candidate, version, refresh, nil)
 }
 
 // checkVersion is CheckVersion that, given a memo, lists the versions of each
 // skill only once.
-func (a *App) checkVersion(ctx context.Context, co *source.Checkout, s skill.Skill, version string, refresh bool, histories *memo[[]source.Version]) error {
+func (a *App) checkVersion(ctx context.Context, checkout *source.Checkout, candidate skill.Skill, version string, refresh bool, histories *memo[[]source.Version]) error {
 	if version == "" || version == Latest {
 		return nil
 	}
-	list := func() ([]source.Version, error) { return a.Versions(ctx, co.URL, co.Ref, s.Path, refresh) }
-	var vs []source.Version
+	list := func() ([]source.Version, error) {
+		return a.Versions(ctx, checkout.URL, checkout.Ref, candidate.Path, refresh)
+	}
+	var versions []source.Version
 	var err error
 	if histories != nil {
 		// NUL cannot appear in a URL, ref or path, so keys cannot collide.
-		vs, err = histories.get(ctx, co.URL+"\x00"+co.Ref+"\x00"+s.Path, list)
+		versions, err = histories.get(ctx, checkout.URL+"\x00"+checkout.Ref+"\x00"+candidate.Path, list)
 	} else {
-		vs, err = list()
+		versions, err = list()
 	}
 	if err != nil {
 		return err
 	}
-	known := make([]string, len(vs))
-	for i, v := range vs {
-		if v.Version == version {
+	known := make([]string, len(versions))
+	for i, available := range versions {
+		if available.Version == version {
 			return nil
 		}
-		known[i] = v.Version
+		known[i] = available.Version
 	}
-	return fmt.Errorf("version %s of %s not found (available: %s)", version, s.Name, strings.Join(known, ", "))
+	return fmt.Errorf("version %s of %s not found (available: %s)", version, candidate.Name, strings.Join(known, ", "))
 }
 
 // BundleDir is a bundle repository being written: a directory with a bundle
@@ -98,65 +100,65 @@ type BundleDir struct {
 // InspectBundleDir describes the directory dir, which must exist, without
 // opening its bundle file.
 func InspectBundleDir(dir string) (*BundleDir, error) {
-	abs, err := filepath.Abs(dir)
+	absDir, err := filepath.Abs(dir)
 	if err != nil {
 		return nil, err
 	}
-	fi, err := os.Stat(abs)
+	fileInfo, err := os.Stat(absDir)
 	if err != nil {
 		return nil, err
 	}
-	if !fi.IsDir() {
+	if !fileInfo.IsDir() {
 		return nil, fmt.Errorf("%s is not a directory", dir)
 	}
-	d := &BundleDir{Dir: abs}
-	repo, err := git.PlainOpen(abs)
+	bundleDir := &BundleDir{Dir: absDir}
+	repo, err := git.PlainOpen(absDir)
 	if err != nil {
-		return d, nil
+		return bundleDir, nil
 	}
-	d.Git = true
-	if r, err := repo.Remote("origin"); err == nil && len(r.Config().URLs) > 0 {
-		if u, err := source.NormalizeRemote(r.Config().URLs[0]); err == nil {
-			d.Origin = u
+	bundleDir.Git = true
+	if remote, err := repo.Remote("origin"); err == nil && len(remote.Config().URLs) > 0 {
+		if origin, err := source.NormalizeRemote(remote.Config().URLs[0]); err == nil {
+			bundleDir.Origin = origin
 		}
 	}
-	return d, nil
+	return bundleDir, nil
 }
 
 // OpenBundleDir opens the bundle repository in dir and its bundle file.
 func OpenBundleDir(dir string) (*BundleDir, error) {
-	d, err := InspectBundleDir(dir)
+	bundleDir, err := InspectBundleDir(dir)
 	if err != nil {
 		return nil, err
 	}
-	if d.File, err = config.OpenBundleFile(d.Dir); err != nil {
+	if bundleDir.File, err = config.OpenBundleFile(bundleDir.Dir); err != nil {
 		return nil, err
 	}
-	d.File.SameSource = d.sameSource
-	return d, nil
+	bundleDir.File.SameSource = bundleDir.sameSource
+	return bundleDir, nil
 }
 
-// CreateBundleDir creates a bundle file in dir, created if needed, with the
-// bundle b. The sources of its skills are written as BundleSkills does.
-func CreateBundleDir(dir string, b config.Bundle) (*BundleDir, error) {
+// CreateBundleDir creates a bundle file in dir, created if needed, with
+// bundle. The sources of its skills are written as BundleSkills does.
+func CreateBundleDir(dir string, bundle config.Bundle) (*BundleDir, error) {
 	if err := os.MkdirAll(dir, 0o755); err != nil {
 		return nil, err
 	}
-	d, err := InspectBundleDir(dir)
+	bundleDir, err := InspectBundleDir(dir)
 	if err != nil {
 		return nil, err
 	}
-	if b.Skills, err = d.BundleSkills(b.Skills); err != nil {
+	if bundle.Skills, err = bundleDir.BundleSkills(bundle.Skills); err != nil {
 		return nil, err
 	}
-	if d.File, err = config.NewBundleFile(d.Dir, b); err != nil {
+	if bundleDir.File, err = config.NewBundleFile(bundleDir.Dir, bundle); err != nil {
 		return nil, err
 	}
-	d.File.SameSource = d.sameSource
-	if err := d.File.Save(); err != nil {
+	bundleDir.File.SameSource = bundleDir.sameSource
+	if err := bundleDir.File.Save(); err != nil {
 		return nil, err
 	}
-	return d, nil
+	return bundleDir, nil
 }
 
 // rules returns the sources the bundle file of d may name.
@@ -167,29 +169,29 @@ func (d *BundleDir) rules() sourceRules {
 	return rulesDir
 }
 
-// SameSource reports whether the sources a and b, as the bundle file of d
-// writes them or as given on the command line, name the same repository.
-func (d *BundleDir) SameSource(a, b string) bool { return d.sameSource(a, b) }
+// SameSource reports whether the sources first and second, as the bundle file
+// of d writes them or as given on the command line, name the same repository.
+func (d *BundleDir) SameSource(first, second string) bool { return d.sameSource(first, second) }
 
-// sameSource reports whether the sources a and b, as the bundle file of d
-// writes them, name the same repository: owner/repo and its GitHub URL, a
+// sameSource reports whether the sources first and second, as the bundle file
+// of d writes them, name the same repository: owner/repo and its GitHub URL, a
 // relative and an absolute path, with or without .git.
-func (d *BundleDir) sameSource(a, b string) bool {
-	return sourceKey(d.resolve(a)) == sourceKey(d.resolve(b))
+func (d *BundleDir) sameSource(first, second string) bool {
+	return sourceKey(d.resolve(first)) == sourceKey(d.resolve(second))
 }
 
 // resolve normalizes the source url of d's bundle file as readers do, or
 // returns it as it is if they would reject it.
 func (d *BundleDir) resolve(url string) string {
-	if u, err := bundleSkillSource(d.checkout(), url, d.rules()); err == nil {
-		return u
+	if resolved, err := bundleSkillSource(d.checkout(), url, d.rules()); err == nil {
+		return resolved
 	}
 	return url
 }
 
 // sourceKey is a normalized source as it is compared.
-func sourceKey(u string) string {
-	return strings.TrimSuffix(strings.TrimSuffix(strings.ToLower(u), "/"), ".git")
+func sourceKey(url string) string {
+	return strings.TrimSuffix(strings.TrimSuffix(strings.ToLower(url), "/"), ".git")
 }
 
 // checkout returns d as a checkout, to read its skills and bundle file.
@@ -215,53 +217,62 @@ func (d *BundleDir) Own(url, ref string) bool {
 // directory, other directories relative to it. A git repository cannot name
 // sources on this machine.
 func (d *BundleDir) BundleSkills(skills []config.BundleSkill) ([]config.BundleSkill, error) {
-	out := make([]config.BundleSkill, len(skills))
+	written := make([]config.BundleSkill, len(skills))
 	var errs []error
-	for i, s := range skills {
-		if s.URL == "" || d.Own(s.URL, s.Ref) {
-			s.URL, s.Ref = "", ""
-			out[i] = s
+	for i, bundleSkill := range skills {
+		if bundleSkill.URL == "" || d.Own(bundleSkill.URL, bundleSkill.Ref) {
+			bundleSkill.URL, bundleSkill.Ref = "", ""
+			written[i] = bundleSkill
 			continue
 		}
-		u, err := d.WriteSource(s.URL)
+		url, err := d.WriteSource(bundleSkill.URL)
 		if err != nil {
-			errs = append(errs, fmt.Errorf("%s: %w", s.Name, err))
+			errs = append(errs, fmt.Errorf("%s: %w", bundleSkill.Name, err))
 			continue
 		}
-		s.URL = u
-		out[i] = s
+		bundleSkill.URL = url
+		written[i] = bundleSkill
 	}
-	return out, errors.Join(errs...)
+	return written, errors.Join(errs...)
 }
 
 // WriteSource returns the normalized source url as the bundle file of d names
 // it, checking that readers of the file accept it.
 func (d *BundleDir) WriteSource(url string) (string, error) {
-	var w string
+	var written string
 	switch {
 	case source.IsLocal(url) || source.IsFileURL(url):
 		if d.Git {
 			return "", fmt.Errorf("%s is on this machine, and %s is a git repository that others clone: use owner/repo or a git URL", url, filepath.Base(d.Dir))
 		}
-		w = url
+		written = url
 		if source.IsLocal(url) {
-			if rel, err := filepath.Rel(d.Dir, url); err == nil {
-				w = filepath.ToSlash(rel)
-				if !strings.HasPrefix(w, "../") && w != ".." {
-					w = "./" + w
-				}
-			}
+			written = d.relativeSource(url)
 		}
 	default:
-		w = url
+		written = url
 		if rest, ok := strings.CutPrefix(url, "https://github.com/"); ok && source.IsShorthand(rest) {
-			w = rest
+			written = rest
 		}
 	}
-	if _, err := bundleSkillSource(d.checkout(), w, d.rules()); err != nil {
+	if _, err := bundleSkillSource(d.checkout(), written, d.rules()); err != nil {
 		return "", err
 	}
-	return w, nil
+	return written, nil
+}
+
+// relativeSource returns the local directory dir relative to d, starting with
+// ./ or ../, or dir itself when it has no relative path.
+func (d *BundleDir) relativeSource(dir string) string {
+	rel, err := filepath.Rel(d.Dir, dir)
+	if err != nil {
+		return dir
+	}
+	relative := filepath.ToSlash(rel)
+	if !strings.HasPrefix(relative, "../") && relative != ".." {
+		relative = "./" + relative
+	}
+	return relative
 }
 
 // Read reads the bundle file of d as others will: with its own skills from d
@@ -280,13 +291,10 @@ func (d *BundleDir) Unlisted() ([]skill.Skill, error) {
 	if err != nil {
 		return nil, err
 	}
-	return slices.DeleteFunc(skills, func(s skill.Skill) bool {
-		for _, b := range file.Bundles {
-			if slices.ContainsFunc(b.Skills, func(x config.BundleSkill) bool { return x.Is(d.Dir, s.Path) }) {
-				return true
-			}
-		}
-		return false
+	return slices.DeleteFunc(skills, func(candidate skill.Skill) bool {
+		return slices.ContainsFunc(file.Bundles, func(bundle config.Bundle) bool {
+			return slices.ContainsFunc(bundle.Skills, func(listed config.BundleSkill) bool { return listed.Is(d.Dir, candidate.Path) })
+		})
 	}), nil
 }
 
@@ -296,11 +304,11 @@ func (d *BundleDir) Link(name string) (config.Bundle, error) {
 	if d.Origin == "" {
 		return config.Bundle{}, fmt.Errorf("%s has no origin remote to link to: push it, then import it with `faehigkeiten bundle import <repository>`", filepath.Base(d.Dir))
 	}
-	b := config.Bundle{Name: name, Source: d.Origin}
+	bundle := config.Bundle{Name: name, Source: d.Origin}
 	if d.File.Multi() {
-		b.RepoBundle = name
+		bundle.RepoBundle = name
 	}
-	return b, nil
+	return bundle, nil
 }
 
 // skillTemplate is the body of a new SKILL.md.
@@ -311,10 +319,10 @@ Describe here what the agent should do when this skill applies: the steps
 to follow, the conventions to keep and the files to look at.
 `
 
-// ScaffoldSkill creates a skill named name, with the description desc, in the
+// ScaffoldSkill creates a skill named name, with description, in the
 // directory path (slash-separated, relative to d; "" for skills/<name>), and
 // returns it as a skill of the bundle repository.
-func (d *BundleDir) ScaffoldSkill(path, name, desc string) (config.BundleSkill, error) {
+func (d *BundleDir) ScaffoldSkill(path, name, description string) (config.BundleSkill, error) {
 	if err := config.ValidateSkillName(name); err != nil {
 		return config.BundleSkill{}, err
 	}
@@ -327,19 +335,21 @@ func (d *BundleDir) ScaffoldSkill(path, name, desc string) (config.BundleSkill, 
 	}
 	dir := filepath.Join(d.Dir, filepath.FromSlash(path))
 	file := filepath.Join(dir, skill.FileName)
-	if _, err := os.Lstat(file); err == nil {
+	_, err := os.Lstat(file)
+	if err == nil {
 		return config.BundleSkill{}, fmt.Errorf("%s already exists", filepath.Join(path, skill.FileName))
-	} else if !errors.Is(err, fs.ErrNotExist) {
+	}
+	if !errors.Is(err, fs.ErrNotExist) {
 		return config.BundleSkill{}, err
 	}
-	if desc == "" {
-		desc = "TODO: say what the skill does and when to use it."
+	if description == "" {
+		description = "TODO: say what the skill does and when to use it."
 	}
 	front, err := yaml.Marshal(struct {
 		Name        string `yaml:"name"`
 		Description string `yaml:"description"`
 		Version     string `yaml:"version"`
-	}{name, desc, "0.1.0"})
+	}{name, description, "0.1.0"})
 	if err != nil {
 		return config.BundleSkill{}, err
 	}
@@ -366,106 +376,147 @@ type Problem struct {
 }
 
 func (p Problem) Error() string {
-	s := p.Err.Error()
+	message := p.Err.Error()
 	if p.Skill != "" {
-		s = p.Skill + ": " + s
+		message = p.Skill + ": " + message
 	}
 	if len(p.Bundles) > 0 {
-		s = "bundle " + strings.Join(p.Bundles, ", ") + ": " + s
+		message = "bundle " + strings.Join(p.Bundles, ", ") + ": " + message
 	}
-	return s
+	return message
 }
 
-// CheckBundleDir checks the bundle file of d as others will read it: every
-// skill must be found in its source, and pinned versions in its history.
-// Offline only skills of d itself are looked up. It also warns about skills of
-// d in no bundle and, in a git repository, about changes not committed.
-func (a *App) CheckBundleDir(ctx context.Context, d *BundleDir, offline bool) (config.BundleFile, []Problem, error) {
-	file, problems, _, err := a.checkBundleDir(ctx, d, offline)
+// CheckBundleDir checks the bundle file of bundleDir as others will read it:
+// every skill must be found in its source, and pinned versions in its history.
+// Offline only skills of bundleDir itself are looked up. It also warns about
+// skills of bundleDir in no bundle and, in a git repository, about changes not
+// committed.
+func (a *App) CheckBundleDir(ctx context.Context, bundleDir *BundleDir, offline bool) (config.BundleFile, []Problem, error) {
+	file, problems, _, err := a.checkBundleDir(ctx, bundleDir, offline)
 	return file, problems, err
 }
 
 // checkBundleDir is CheckBundleDir, and also returns the sources it fetched.
 // It fetches each source and bundle repository once, however many bundles
 // name or extend it, and the independent ones concurrently.
-func (a *App) checkBundleDir(ctx context.Context, d *BundleDir, offline bool) (config.BundleFile, []Problem, *sourceCache, error) {
-	x := a.newExpander(ctx, !offline, offline)
-	file, err := d.Read()
+func (a *App) checkBundleDir(ctx context.Context, bundleDir *BundleDir, offline bool) (config.BundleFile, []Problem, *sourceCache, error) {
+	bundleExpander := a.newExpander(ctx, !offline, offline)
+	file, err := bundleDir.Read()
 	if err != nil {
-		return file, nil, x.src, err
+		return file, nil, bundleExpander.src, err
 	}
-	self := x.addDir(d, file)
-	// Every skill once, with the bundles listing it.
-	type entry struct {
-		skill   config.BundleSkill
-		bundles []string
+	self := bundleExpander.addDir(bundleDir, file)
+	entries := listedSkills(file)
+	all, fetch := checkedSkills(entries, bundleDir.Dir, offline)
+	if !offline {
+		fetch = append(fetch, remoteParents(file)...)
 	}
-	var entries []*entry
-	for _, b := range file.Bundles {
-		for _, s := range b.Skills {
-			i := slices.IndexFunc(entries, func(e *entry) bool { return e.skill == s })
-			if i < 0 {
-				entries = append(entries, &entry{skill: s})
-				i = len(entries) - 1
-			}
-			entries[i].bundles = append(entries[i].bundles, b.Name)
+	bundleExpander.src.prefetch(ctx, fetch)
+	_, items, err := a.loadBundle(bundleExpander, all)
+	if err != nil {
+		return file, nil, bundleExpander.src, err
+	}
+	problems := a.checkBundleItems(ctx, entries, items)
+	problems = append(problems, bundleExpander.checkInheritance(self)...)
+	unlisted, err := bundleDir.Unlisted()
+	if err != nil {
+		return file, problems, bundleExpander.src, err
+	}
+	for _, unlistedSkill := range unlisted {
+		problems = append(problems, Problem{Skill: unlistedSkill.Name, Err: fmt.Errorf("%s is in no bundle", unlistedSkill.Path), Warning: true})
+	}
+	if bundleDir.Git {
+		problems = append(problems, bundleDir.uncommitted(file)...)
+	}
+	return file, problems, bundleExpander.src, nil
+}
+
+// listedSkill is a skill of a bundle file with the bundles listing it.
+type listedSkill struct {
+	skill   config.BundleSkill
+	bundles []string
+}
+
+// listedSkills returns every skill of file once, with the bundles listing it,
+// in the order they are first listed.
+func listedSkills(file config.BundleFile) []*listedSkill {
+	var entries []*listedSkill
+	for _, bundle := range file.Bundles {
+		for _, bundleSkill := range bundle.Skills {
+			entries = addListedSkill(entries, bundleSkill, bundle.Name)
 		}
 	}
+	return entries
+}
+
+// addListedSkill records in entries that the bundle bundleName lists
+// bundleSkill.
+func addListedSkill(entries []*listedSkill, bundleSkill config.BundleSkill, bundleName string) []*listedSkill {
+	index := slices.IndexFunc(entries, func(entry *listedSkill) bool { return entry.skill == bundleSkill })
+	if index < 0 {
+		entries = append(entries, &listedSkill{skill: bundleSkill})
+		index = len(entries) - 1
+	}
+	entries[index].bundles = append(entries[index].bundles, bundleName)
+	return entries
+}
+
+// checkedSkills returns the skills of entries that checkBundleDir looks up, as
+// one bundle, and their sources to fetch: offline only the skills of the
+// bundle directory dir itself.
+func checkedSkills(entries []*listedSkill, dir string, offline bool) (config.Bundle, []sourceRef) {
 	var all config.Bundle
 	var fetch []sourceRef
-	for _, e := range entries {
-		if !offline || e.skill.URL == d.Dir {
-			all.Skills = append(all.Skills, e.skill)
-			fetch = append(fetch, sourceRef{e.skill.URL, e.skill.Ref})
+	for _, entry := range entries {
+		if offline && entry.skill.URL != dir {
+			continue
 		}
+		all.Skills = append(all.Skills, entry.skill)
+		fetch = append(fetch, sourceRef{entry.skill.URL, entry.skill.Ref})
 	}
-	if !offline {
-		for _, b := range file.Bundles {
-			for _, r := range b.Extends {
-				if !r.Local() {
-					fetch = append(fetch, sourceRef{r.Source, r.Ref})
-				}
+	return all, fetch
+}
+
+// remoteParents returns the parents of the bundles of file that are in other
+// bundle repositories.
+func remoteParents(file config.BundleFile) []sourceRef {
+	var fetch []sourceRef
+	for _, bundle := range file.Bundles {
+		for _, parent := range bundle.Extends {
+			if !parent.Local() {
+				fetch = append(fetch, sourceRef{parent.Source, parent.Ref})
 			}
 		}
 	}
-	x.src.prefetch(ctx, fetch)
-	_, items, err := a.loadBundle(x, all)
-	if err != nil {
-		return file, nil, x.src, err
-	}
+	return fetch
+}
+
+// checkBundleItems reports the items, of the skills of entries, that are not
+// found, found at another path or pinned at a version not in their history.
+// Offline, items are only skills of the bundle directory, whose history is on
+// disk.
+func (a *App) checkBundleItems(ctx context.Context, entries []*listedSkill, items []BundleItem) []Problem {
 	var problems []Problem
 	refresher := HistoryRefresher{}
 	var histories memo[[]source.Version]
-	for _, it := range items {
-		i := slices.IndexFunc(entries, func(e *entry) bool { return e.skill == it.Entry })
+	for _, item := range items {
+		index := slices.IndexFunc(entries, func(entry *listedSkill) bool { return entry.skill == item.Entry })
 		report := func(err error, warning bool) {
-			problems = append(problems, Problem{Bundles: entries[i].bundles, Skill: it.Entry.Name, Err: err, Warning: warning})
+			problems = append(problems, Problem{Bundles: entries[index].bundles, Skill: item.Entry.Name, Err: err, Warning: warning})
 		}
-		if it.Err != nil {
-			report(it.Err, false)
+		if item.Err != nil {
+			report(item.Err, false)
 			continue
 		}
-		if it.Skill.Path != it.Entry.Path {
-			report(fmt.Errorf("found at %s, not at %s: correct its path", it.Skill.Path, it.Entry.Path), true)
+		if item.Skill.Path != item.Entry.Path {
+			report(fmt.Errorf("found at %s, not at %s: correct its path", item.Skill.Path, item.Entry.Path), true)
 		}
-		// Offline, items are only skills of d, whose history is on disk.
-		sel := it.Selector()
-		if err := a.checkVersion(ctx, it.Checkout, it.Skill, sel.Version, refresher.Refresh(it.Checkout, sel), &histories); err != nil {
+		selector := item.Selector()
+		if err := a.checkVersion(ctx, item.Checkout, item.Skill, selector.Version, refresher.Refresh(item.Checkout, selector), &histories); err != nil {
 			report(err, false)
 		}
 	}
-	problems = append(problems, x.checkInheritance(self)...)
-	unlisted, err := d.Unlisted()
-	if err != nil {
-		return file, problems, x.src, err
-	}
-	for _, s := range unlisted {
-		problems = append(problems, Problem{Skill: s.Name, Err: fmt.Errorf("%s is in no bundle", s.Path), Warning: true})
-	}
-	if d.Git {
-		problems = append(problems, d.uncommitted(file)...)
-	}
-	return file, problems, x.src, nil
+	return problems
 }
 
 // checkInheritance expands the bundles of self, a bundle directory read as
@@ -475,20 +526,20 @@ func (a *App) checkBundleDir(ctx context.Context, d *BundleDir, offline bool) (c
 // bundles share the repositories x fetched.
 func (x *expander) checkInheritance(self *BundleRepo) []Problem {
 	var problems []Problem
-	for _, b := range self.File.Bundles {
-		if !b.Inherits() && len(b.Exclude) == 0 {
+	for _, bundle := range self.File.Bundles {
+		if !bundle.Inherits() && len(bundle.Exclude) == 0 {
 			continue
 		}
-		_, _, unmatched, err := x.expand(node{b: b, repo: self, label: b.Name})
+		_, _, unmatched, err := x.expand(node{b: bundle, repo: self, label: bundle.Name})
 		if err != nil {
-			problems = append(problems, Problem{Bundles: []string{b.Name}, Err: err})
+			problems = append(problems, Problem{Bundles: []string{bundle.Name}, Err: err})
 			continue
 		}
 		if x.offline {
 			continue
 		}
-		for _, e := range unmatched {
-			problems = append(problems, Problem{Bundles: []string{b.Name}, Err: fmt.Errorf("excludes %s, which it does not inherit", e), Warning: true})
+		for _, exclude := range unmatched {
+			problems = append(problems, Problem{Bundles: []string{bundle.Name}, Err: fmt.Errorf("excludes %s, which it does not inherit", exclude), Warning: true})
 		}
 	}
 	return problems
@@ -501,41 +552,54 @@ func (d *BundleDir) uncommitted(file config.BundleFile) []Problem {
 	if err != nil {
 		return nil
 	}
-	wt, err := repo.Worktree()
+	worktree, err := repo.Worktree()
 	if err != nil {
 		return nil
 	}
-	status, err := wt.Status()
+	status, err := worktree.Status()
 	if err != nil {
 		return []Problem{{Err: fmt.Errorf("cannot read the git status: %w", err), Warning: true}}
 	}
-	changed := func(prefix string) bool {
-		for p, s := range status {
-			if s.Worktree == git.Unmodified && s.Staging == git.Unmodified {
-				continue
-			}
-			// A skill at the root of the repository has the path ".".
-			if prefix == "." || p == prefix || strings.HasPrefix(p, prefix+"/") {
-				return true
-			}
-		}
-		return false
-	}
 	var problems []Problem
-	if name := filepath.Base(d.File.Path); changed(name) {
+	if name := filepath.Base(d.File.Path); changedIn(status, name) {
 		problems = append(problems, Problem{Err: fmt.Errorf("%s has changes that are not committed", name), Warning: true})
 	}
-	var seen []string
-	for _, b := range file.Bundles {
-		for _, s := range b.Skills {
-			if s.URL != d.Dir || slices.Contains(seen, s.Path) {
-				continue
-			}
-			seen = append(seen, s.Path)
-			if changed(s.Path) {
-				problems = append(problems, Problem{Skill: s.Name, Err: fmt.Errorf("%s has changes that are not committed", s.Path), Warning: true})
-			}
+	for _, ownSkill := range d.ownSkills(file) {
+		if changedIn(status, ownSkill.Path) {
+			problems = append(problems, Problem{Skill: ownSkill.Name, Err: fmt.Errorf("%s has changes that are not committed", ownSkill.Path), Warning: true})
 		}
 	}
 	return problems
+}
+
+// ownSkills returns the skills that the bundles of file list from d itself,
+// each path once.
+func (d *BundleDir) ownSkills(file config.BundleFile) []config.BundleSkill {
+	var own []config.BundleSkill
+	var seen []string
+	for _, bundle := range file.Bundles {
+		for _, bundleSkill := range bundle.Skills {
+			if bundleSkill.URL != d.Dir || slices.Contains(seen, bundleSkill.Path) {
+				continue
+			}
+			seen = append(seen, bundleSkill.Path)
+			own = append(own, bundleSkill)
+		}
+	}
+	return own
+}
+
+// changedIn reports whether status has changes, staged or not, to the file or
+// directory prefix (slash-separated; "." for the whole repository).
+func changedIn(status git.Status, prefix string) bool {
+	for filePath, fileStatus := range status {
+		if fileStatus.Worktree == git.Unmodified && fileStatus.Staging == git.Unmodified {
+			continue
+		}
+		// A skill at the root of the repository has the path ".".
+		if prefix == "." || filePath == prefix || strings.HasPrefix(filePath, prefix+"/") {
+			return true
+		}
+	}
+	return false
 }

@@ -15,14 +15,15 @@ import (
 	"github.com/Joessst-Dev/faehigkeiten/internal/install"
 	"github.com/Joessst-Dev/faehigkeiten/internal/lock"
 	"github.com/Joessst-Dev/faehigkeiten/internal/skill"
+	"github.com/Joessst-Dev/faehigkeiten/internal/source"
 	"github.com/Joessst-Dev/faehigkeiten/internal/testutil"
 )
 
 var _ = Describe("Preview", func() {
 	var (
-		a    *app.App
-		base string
-		repo string
+		application *app.App
+		base        string
+		repo        string
 	)
 
 	BeforeEach(func() {
@@ -39,130 +40,207 @@ var _ = Describe("Preview", func() {
 			"secret.txt":                      "do not show",
 		})).To(Succeed())
 		var err error
-		a, err = app.New()
+		application, err = app.New()
 		Expect(err).NotTo(HaveOccurred())
 	})
 
-	It("lists and reads the files of a skill in a source", func() {
-		p, err := a.PreviewSkill(context.Background(), nil, repo, "", "pdf", app.Selector{}, false)
+	// previewPDF previews the skill pdf of repo without a target.
+	previewPDF := func() app.Preview {
+		GinkgoHelper()
+		preview, err := application.PreviewSkill(context.Background(), nil, repo, "", "pdf", app.Selector{}, false)
 		Expect(err).NotTo(HaveOccurred())
-		Expect(p.Skill.Name).To(Equal("pdf"))
-		Expect(p.Files).To(HaveLen(2))
-		Expect(p.Files[0].Path).To(Equal(skill.FileName))
-		Expect(p.Files[1].Path).To(Equal("scripts/run.sh"))
-		Expect(p.Size()).To(Equal(p.Files[0].Size + p.Files[1].Size))
-		Expect(p.Origin).To(Equal(repo))
+		return preview
+	}
 
-		t, err := p.Read("scripts/run.sh")
+	It("lists the files of a skill in a source", func() {
+		// when
+		preview, err := application.PreviewSkill(context.Background(), nil, repo, "", "pdf", app.Selector{}, false)
+
+		// then
 		Expect(err).NotTo(HaveOccurred())
-		Expect(t.Text).To(Equal("#!/bin/sh\necho  [31mred\n"))
+		Expect(preview.Skill.Name).To(Equal("pdf"))
+		Expect(preview.Files).To(HaveLen(2))
+		Expect(preview.Files[0].Path).To(Equal(skill.FileName))
+		Expect(preview.Files[1].Path).To(Equal("scripts/run.sh"))
+		Expect(preview.Size()).To(Equal(preview.Files[0].Size + preview.Files[1].Size))
+		Expect(preview.Origin).To(Equal(repo))
+	})
+
+	It("reads the files of a skill in a source", func() {
+		// given
+		preview := previewPDF()
+
+		// when
+		text, err := preview.Read("scripts/run.sh")
+
+		// then
+		Expect(err).NotTo(HaveOccurred())
+		Expect(text.Text).To(Equal("#!/bin/sh\necho  [31mred\n"))
 	})
 
 	It("finds skills by their directory name", func() {
-		p, err := a.PreviewSkill(context.Background(), nil, repo, "", "pdf-tools", app.Selector{}, false)
+		// when
+		preview, err := application.PreviewSkill(context.Background(), nil, repo, "", "pdf-tools", app.Selector{}, false)
+
+		// then
 		Expect(err).NotTo(HaveOccurred())
-		Expect(p.Skill.Name).To(Equal("pdf"))
+		Expect(preview.Skill.Name).To(Equal("pdf"))
 	})
 
 	It("refuses files outside of the skill", func() {
-		p, err := a.PreviewSkill(context.Background(), nil, repo, "", "pdf", app.Selector{}, false)
-		Expect(err).NotTo(HaveOccurred())
-		_, err = p.Read("../../secret.txt")
+		// given
+		preview := previewPDF()
+
+		// when
+		_, err := preview.Read("../../secret.txt")
+
+		// then
 		Expect(err).To(MatchError(ContainSubstring("invalid file")))
 	})
 
 	It("refuses files behind symlinked directories", func() {
+		// given
 		if runtime.GOOS == "windows" {
 			Skip("symlinks need privileges on Windows")
 		}
 		Expect(os.Symlink(repo, filepath.Join(repo, "skills", "pdf-tools", "up"))).To(Succeed())
-		p, err := a.PreviewSkill(context.Background(), nil, repo, "", "pdf", app.Selector{}, false)
-		Expect(err).NotTo(HaveOccurred())
-		_, err = p.Read("up/secret.txt")
+		preview := previewPDF()
+
+		// when
+		_, err := preview.Read("up/secret.txt")
+
+		// then
 		Expect(err).To(MatchError(ContainSubstring("outside")))
 	})
 
-	It("previews the version a pin in the target keeps", func() {
-		origin := filepath.Join(base, "origin")
-		r, err := testutil.InitRepo(origin, map[string]string{
-			"skills/pdf/SKILL.md": testutil.SkillMD("pdf", "First", "1.0.0"),
+	Describe("pinned versions", func() {
+		var (
+			origin         string
+			installer      *install.Installer
+			sourceCheckout *source.Checkout
+			ctx            = context.Background()
+		)
+
+		BeforeEach(func() {
+			origin = filepath.Join(base, "origin")
+			originRepo, err := testutil.InitRepo(origin, map[string]string{
+				"skills/pdf/SKILL.md": testutil.SkillMD("pdf", "First", "1.0.0"),
+			})
+			Expect(err).NotTo(HaveOccurred())
+			Expect(testutil.Commit(originRepo, origin, map[string]string{
+				"skills/pdf/SKILL.md": testutil.SkillMD("pdf", "Second", "2.0.0"),
+				"skills/pdf/new.md":   "added in 2.0.0",
+			}, "v2")).To(Succeed())
+			project := filepath.Join(base, "project")
+			Expect(os.MkdirAll(project, 0o755)).To(Succeed())
+			target, err := application.Target(agent.ScopeProject, project)
+			Expect(err).NotTo(HaveOccurred())
+			installer, err = application.Installer(target)
+			Expect(err).NotTo(HaveOccurred())
+
+			var pdf skill.Skill
+			sourceCheckout, pdf, err = application.FindSkill(ctx, origin, "", "pdf", false)
+			Expect(err).NotTo(HaveOccurred())
+			request, err := application.Prepare(ctx, installer, sourceCheckout, pdf, app.Selector{Version: "1.0.0"}, true)
+			Expect(err).NotTo(HaveOccurred())
+			claude, _ := application.Agents.Get("claude-code")
+			request.Agents, request.Tracking = []agent.Agent{claude}, lock.TrackVersion
+			_, err = installer.Install(request)
+			Expect(err).NotTo(HaveOccurred())
 		})
-		Expect(err).NotTo(HaveOccurred())
-		Expect(testutil.Commit(r, origin, map[string]string{
-			"skills/pdf/SKILL.md": testutil.SkillMD("pdf", "Second", "2.0.0"),
-			"skills/pdf/new.md":   "added in 2.0.0",
-		}, "v2")).To(Succeed())
-		ctx := context.Background()
-		project := filepath.Join(base, "project")
-		Expect(os.MkdirAll(project, 0o755)).To(Succeed())
-		t, err := a.Target(agent.ScopeProject, project)
-		Expect(err).NotTo(HaveOccurred())
-		in, err := a.Installer(t)
-		Expect(err).NotTo(HaveOccurred())
 
-		co, s, err := a.FindSkill(ctx, origin, "", "pdf", false)
-		Expect(err).NotTo(HaveOccurred())
-		req, err := a.Prepare(ctx, in, co, s, app.Selector{Version: "1.0.0"}, true)
-		Expect(err).NotTo(HaveOccurred())
-		claude, _ := a.Agents.Get("claude-code")
-		req.Agents, req.Tracking = []agent.Agent{claude}, lock.TrackVersion
-		_, err = in.Install(req)
-		Expect(err).NotTo(HaveOccurred())
+		It("previews the version a pin in the target keeps", func() {
+			// when
+			preview, err := application.PreviewSkill(ctx, installer, origin, "", "pdf", app.Selector{}, false)
 
-		p, err := a.PreviewSkill(ctx, in, origin, "", "pdf", app.Selector{}, false)
-		Expect(err).NotTo(HaveOccurred())
-		Expect(p.Skill.Version).To(Equal("1.0.0"))
-		Expect(p.Files).To(HaveLen(1))
-		Expect(p.KeptPin).To(BeTrue())
-		Expect(p.Note()).To(ContainSubstring("pinned at 1.0.0 in this target"))
-		Expect(p.SourceSkill.Version).To(Equal("2.0.0"), "installing starts from the source checkout")
-		Expect(p.Source.Commit).To(Equal(co.Commit))
-		Expect(p.Checkout.Commit).NotTo(Equal(co.Commit))
+			// then
+			Expect(err).NotTo(HaveOccurred())
+			Expect(preview.Skill.Version).To(Equal("1.0.0"))
+			Expect(preview.Files).To(HaveLen(1))
+			Expect(preview.KeptPin).To(BeTrue())
+			Expect(preview.Note()).To(ContainSubstring("pinned at 1.0.0 in this target"))
+			Expect(preview.SourceSkill.Version).To(Equal("2.0.0"), "installing starts from the source checkout")
+			Expect(preview.Source.Commit).To(Equal(sourceCheckout.Commit))
+			Expect(preview.Checkout.Commit).NotTo(Equal(sourceCheckout.Commit))
+		})
 
-		p, err = a.PreviewSkill(ctx, nil, origin, "", "pdf", app.Selector{}, false)
-		Expect(err).NotTo(HaveOccurred())
-		Expect(p.Skill.Version).To(Equal("2.0.0"), "no target, no pin")
-		Expect(p.Note()).To(BeEmpty())
+		It("previews the newest version without a target", func() {
+			// when
+			preview, err := application.PreviewSkill(ctx, nil, origin, "", "pdf", app.Selector{}, false)
 
-		p, err = a.PreviewSkill(ctx, in, origin, "", "pdf", app.Selector{Version: app.Latest}, false)
-		Expect(err).NotTo(HaveOccurred())
-		Expect(p.Skill.Version).To(Equal("2.0.0"), "latest removes the pin")
+			// then
+			Expect(err).NotTo(HaveOccurred())
+			Expect(preview.Skill.Version).To(Equal("2.0.0"), "no target, no pin")
+			Expect(preview.Note()).To(BeEmpty())
+		})
 
-		p, err = a.PreviewSkill(ctx, nil, origin, "", "pdf", app.Selector{Version: "1.0.0"}, false)
-		Expect(err).NotTo(HaveOccurred())
-		Expect(p.Skill.Description).To(Equal("First"))
-		Expect(p.KeptPin).To(BeFalse())
-		Expect(p.Note()).To(Equal("installing pdf pins it at 1.0.0"))
+		It("previews the newest version when asked for the latest", func() {
+			// when
+			preview, err := application.PreviewSkill(ctx, installer, origin, "", "pdf", app.Selector{Version: app.Latest}, false)
+
+			// then
+			Expect(err).NotTo(HaveOccurred())
+			Expect(preview.Skill.Version).To(Equal("2.0.0"), "latest removes the pin")
+		})
+
+		It("previews the version installing it pins", func() {
+			// when
+			preview, err := application.PreviewSkill(ctx, nil, origin, "", "pdf", app.Selector{Version: "1.0.0"}, false)
+
+			// then
+			Expect(err).NotTo(HaveOccurred())
+			Expect(preview.Skill.Description).To(Equal("First"))
+			Expect(preview.KeptPin).To(BeFalse())
+			Expect(preview.Note()).To(Equal("installing pdf pins it at 1.0.0"))
+		})
 	})
 
-	It("previews installed and unmanaged skills", func() {
-		project := filepath.Join(base, "project")
-		Expect(testutil.WriteFiles(project, map[string]string{
-			".claude/skills/handmade/SKILL.md": testutil.SkillMD("handmade", "Copied manually", ""),
-			".claude/skills/handmade/notes.md": "notes",
-		})).To(Succeed())
-		t, err := a.Target(agent.ScopeProject, project)
-		Expect(err).NotTo(HaveOccurred())
-		in, err := a.Installer(t)
-		Expect(err).NotTo(HaveOccurred())
-		found := in.Unmanaged()
-		Expect(found).To(HaveLen(1))
+	Describe("installed copies", func() {
+		var installer *install.Installer
 
-		p, err := app.PreviewInstalled(in, found[0])
-		Expect(err).NotTo(HaveOccurred())
-		Expect(p.Skill.Name).To(Equal("handmade"))
-		Expect(p.Files).To(HaveLen(2))
-		Expect(p.Origin).To(Equal(found[0].Dirs[0]))
+		BeforeEach(func() {
+			project := filepath.Join(base, "project")
+			Expect(testutil.WriteFiles(project, map[string]string{
+				".claude/skills/handmade/SKILL.md": testutil.SkillMD("handmade", "Copied manually", ""),
+				".claude/skills/handmade/notes.md": "notes",
+			})).To(Succeed())
+			target, err := application.Target(agent.ScopeProject, project)
+			Expect(err).NotTo(HaveOccurred())
+			installer, err = application.Installer(target)
+			Expect(err).NotTo(HaveOccurred())
+		})
 
-		co, s, err := a.FindSkill(context.Background(), repo, "", "other", false)
-		Expect(err).NotTo(HaveOccurred())
-		claude, ok := a.Agents.Get("claude-code")
-		Expect(ok).To(BeTrue())
-		e, err := in.Install(install.Request{Checkout: co, Skill: s, Agents: []agent.Agent{claude}, Tracking: lock.TrackHash})
-		Expect(err).NotTo(HaveOccurred())
-		p, err = app.PreviewInstalled(in, e)
-		Expect(err).NotTo(HaveOccurred())
-		Expect(p.Skill.Name).To(Equal("other"))
-		Expect(p.Files).To(HaveLen(1))
+		It("previews unmanaged skills", func() {
+			// given
+			found := installer.Unmanaged()
+			Expect(found).To(HaveLen(1))
+
+			// when
+			preview, err := app.PreviewInstalled(installer, found[0])
+
+			// then
+			Expect(err).NotTo(HaveOccurred())
+			Expect(preview.Skill.Name).To(Equal("handmade"))
+			Expect(preview.Files).To(HaveLen(2))
+			Expect(preview.Origin).To(Equal(found[0].Dirs[0]))
+		})
+
+		It("previews installed skills", func() {
+			// given
+			checkout, other, err := application.FindSkill(context.Background(), repo, "", "other", false)
+			Expect(err).NotTo(HaveOccurred())
+			claude, ok := application.Agents.Get("claude-code")
+			Expect(ok).To(BeTrue())
+			entry, err := installer.Install(install.Request{Checkout: checkout, Skill: other, Agents: []agent.Agent{claude}, Tracking: lock.TrackHash})
+			Expect(err).NotTo(HaveOccurred())
+
+			// when
+			preview, err := app.PreviewInstalled(installer, entry)
+
+			// then
+			Expect(err).NotTo(HaveOccurred())
+			Expect(preview.Skill.Name).To(Equal("other"))
+			Expect(preview.Files).To(HaveLen(1))
+		})
 	})
 })
