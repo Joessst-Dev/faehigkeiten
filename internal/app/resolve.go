@@ -30,7 +30,7 @@ type Resolver struct {
 	app *App
 
 	idx    memo[indexed]
-	loads  memo[loaded]
+	src    *sourceCache
 	hashes memo[string]
 }
 
@@ -46,7 +46,7 @@ type loaded struct {
 
 // NewResolver returns a Resolver for one adopt run.
 func (a *App) NewResolver() *Resolver {
-	return &Resolver{app: a}
+	return &Resolver{app: a, src: a.newSourceCache(false)}
 }
 
 // memo computes a value once per key, even when asked concurrently, and
@@ -125,16 +125,7 @@ func (r *Resolver) index(ctx context.Context) (*registry.Index, map[string]int, 
 // Load fetches a source and discovers its skills, like App.Load, once per
 // source and ref.
 func (r *Resolver) Load(ctx context.Context, src, ref string) (*source.Checkout, []skill.Skill, error) {
-	key := src
-	if n, err := source.Normalize(src); err == nil {
-		key = n
-	}
-	// NUL cannot appear in a URL or ref, so keys cannot collide.
-	l, err := r.loads.get(ctx, key+"\x00"+ref, func() (loaded, error) {
-		co, skills, err := r.app.Load(ctx, src, ref, false)
-		return loaded{co, skills}, err
-	})
-	return l.co, l.skills, err
+	return r.src.load(ctx, src, ref)
 }
 
 // hash returns skill.Hash of dir, once per directory.

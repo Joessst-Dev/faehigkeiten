@@ -96,6 +96,11 @@ var _ = Describe("Bundle inheritance", func() {
 		Expect(ex.From).To(Equal([]string{"core", "core"}))
 	})
 
+	It("keys fetched sources ignoring the case of remote URLs only", func() {
+		Expect(app.SourceKeyOf("Owner/Repo")).To(Equal(app.SourceKeyOf("https://github.com/owner/repo")))
+		Expect(app.SourceKeyOf(one)).NotTo(Equal(app.SourceKeyOf(filepath.Join(base, "ONE"))), "paths may differ in case")
+	})
+
 	It("reports missing parents", func() {
 		put(config.Bundle{Name: "mid", Extends: []config.BundleRef{{Bundle: "nope"}}})
 		_, _, err := a.LoadBundle(ctx, config.Bundle{Name: "go", Extends: []config.BundleRef{{Bundle: "mid"}}}, false)

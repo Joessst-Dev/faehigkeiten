@@ -3,7 +3,7 @@ package app
 import "context"
 
 // Counts reports how many repositories r loaded and directories it hashed.
-func (r *Resolver) Counts() (loads, hashes int) { return r.loads.len(), r.hashes.len() }
+func (r *Resolver) Counts() (loads, hashes int) { return r.src.loads.len(), r.hashes.len() }
 
 func (c *memo[V]) len() int {
 	c.mu.Lock()
@@ -24,3 +24,6 @@ func (a *App) CheckBundleDirFetches(ctx context.Context, d *BundleDir, offline b
 	_, problems, src, err := a.checkBundleDir(ctx, d, offline)
 	return problems, int(src.fetched.Load()), err
 }
+
+// SourceKeyOf exposes the key of a source in a sourceCache.
+var SourceKeyOf = sourceKeyOf

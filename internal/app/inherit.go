@@ -68,17 +68,27 @@ func (a *App) newSourceCache(refresh bool) *sourceCache {
 // load fetches src at the branch or tag ref and discovers its skills, like
 // App.Load, once per source and ref.
 func (c *sourceCache) load(ctx context.Context, src, ref string) (*source.Checkout, []skill.Skill, error) {
-	key := src
-	if n, err := source.Normalize(src); err == nil {
-		key = n
-	}
-	// NUL cannot appear in a URL or ref, so keys cannot collide.
-	l, err := c.loads.get(ctx, key+"\x00"+ref, func() (loaded, error) {
+	l, err := c.loads.get(ctx, sourceKeyOf(src)+"\x00"+ref, func() (loaded, error) {
 		c.fetched.Add(1)
 		co, skills, err := c.a.Load(ctx, src, ref, c.refresh)
 		return loaded{co, skills}, err
 	})
 	return l.co, l.skills, err
+}
+
+// sourceKeyOf is the normalized source src as sourceCache keys it: remote URLs
+// ignoring case, as repoKey does, and paths on this machine as they are, since
+// file systems may tell case apart. NUL cannot appear in a URL or ref, so keys
+// joined with it cannot collide.
+func sourceKeyOf(src string) string {
+	n, err := source.Normalize(src)
+	if err != nil {
+		return src
+	}
+	if source.IsLocal(n) || source.IsFileURL(n) {
+		return n
+	}
+	return strings.ToLower(n)
 }
 
 // fetchConcurrency bounds how many sources sourceCache.prefetch fetches at
