@@ -690,7 +690,7 @@ func runBundleInstall(cmd *cobra.Command, arg string, options *bundleInstallOpti
 	if err != nil {
 		return err
 	}
-	chosen, items, err := bundleInstallItems(cmd, application, chosen)
+	loaded, err := bundleInstallItems(cmd, application, chosen)
 	if err != nil {
 		return err
 	}
@@ -700,28 +700,28 @@ func runBundleInstall(cmd *cobra.Command, arg string, options *bundleInstallOpti
 		agents:      agents,
 		tracking:    tracking,
 		force:       options.force,
-		bundleName:  chosen.Name,
+		bundleName:  loaded.Bundle.Name,
 		refresher:   app.HistoryRefresher{},
 	}
-	return runner.installAll(cmd, items)
+	return runner.installAll(cmd, loaded.Items)
 }
 
-// bundleInstallItems loads the skills of chosen that it does not exclude, and
+// bundleInstallItems loads chosen with the skills it does not exclude, and
 // fails when there are none.
-func bundleInstallItems(cmd *cobra.Command, application *app.App, chosen config.Bundle) (config.Bundle, []app.BundleItem, error) {
-	loadedBundle, err := application.LoadBundle(cmd.Context(), chosen, true)
-	loaded, items := loadedBundle.Bundle, loadedBundle.Items
+func bundleInstallItems(cmd *cobra.Command, application *app.App, chosen config.Bundle) (app.LoadedBundle, error) {
+	loaded, err := application.LoadBundle(cmd.Context(), chosen, true)
 	if err != nil {
-		return loaded, nil, err
+		return app.LoadedBundle{Bundle: loaded.Bundle}, err
 	}
-	items = slices.DeleteFunc(items, func(item app.BundleItem) bool { return item.Excluded })
+	loaded.Items = slices.DeleteFunc(loaded.Items, func(item app.BundleItem) bool { return item.Excluded })
+	bundle := loaded.Bundle
 	switch {
-	case len(items) > 0:
-		return loaded, items, nil
-	case loaded.Linked():
-		return loaded, nil, fmt.Errorf("bundle %s has no skills; add some to its bundle file in %s", loaded.Name, app.LinkedFrom(loaded))
+	case len(loaded.Items) > 0:
+		return loaded, nil
+	case bundle.Linked():
+		return app.LoadedBundle{Bundle: bundle}, fmt.Errorf("bundle %s has no skills; add some to its bundle file in %s", bundle.Name, app.LinkedFrom(bundle))
 	default:
-		return loaded, nil, fmt.Errorf("bundle %s has no skills: the bundles it extends have none it does not exclude", loaded.Name)
+		return app.LoadedBundle{Bundle: bundle}, fmt.Errorf("bundle %s has no skills: the bundles it extends have none it does not exclude", bundle.Name)
 	}
 }
 

@@ -87,38 +87,45 @@ func bundleRepoExtend(out io.Writer, bundleDir *app.BundleDir, name string, pare
 	normalized, _ := file.Find(name)
 	var added []string
 	for _, parent := range parents {
-		written, isNew, err := bundleRepoAddParent(bundleDir, &raw, &normalized, parent)
+		addition, err := bundleRepoAddParent(bundleDir, &raw, &normalized, parent)
 		if err != nil {
 			return nil, err
 		}
-		if !isNew {
+		if !addition.isNew {
 			fmt.Fprintf(out, "%s already extends %s\n", name, parent)
 			continue
 		}
-		added = append(added, written.String())
+		added = append(added, addition.written.String())
 	}
 	return added, bundleDir.File.SetExtends(name, raw.Extends)
+}
+
+// parentAddition is a parent as the bundle file writes it, and whether it was
+// added.
+type parentAddition struct {
+	written config.BundleRef
+	isNew   bool
 }
 
 // bundleRepoAddParent adds parent to raw, a bundle as the file of bundleDir
 // writes it, and to normalized, the same bundle as others read it, unless
 // normalized extends it already. It returns parent as the file writes it and
 // whether it was added.
-func bundleRepoAddParent(bundleDir *app.BundleDir, raw, normalized *config.Bundle, parent config.BundleRef) (config.BundleRef, bool, error) {
+func bundleRepoAddParent(bundleDir *app.BundleDir, raw, normalized *config.Bundle, parent config.BundleRef) (parentAddition, error) {
 	written, err := bundleDir.WriteRef(parent)
 	if err != nil {
-		return config.BundleRef{}, false, err
+		return parentAddition{}, err
 	}
 	read := parent
 	if read.Local() || bundleDir.Own(read.Source, read.Ref) {
 		read = written
 	}
 	if slices.ContainsFunc(normalized.Extends, read.Same) {
-		return written, false, nil
+		return parentAddition{written: written}, nil
 	}
 	raw.Extends = append(raw.Extends, written)
 	normalized.Extends = append(normalized.Extends, read)
-	return written, true, nil
+	return parentAddition{written: written, isNew: true}, nil
 }
 
 func newBundleRepoUnextendCommand(dir *string) *cobra.Command {
@@ -150,12 +157,12 @@ func runBundleRepoUnextend(cmd *cobra.Command, args []string, dir string, flags 
 			return err
 		}
 		matches := func(parent config.BundleRef, arg string) bool { return bundleRepoMatchesParent(bundleDir, parent, arg) }
-		var parents []config.BundleRef
-		parents, removed, err = bundleRemoveParents(name, raw.Extends, args, matches)
+		removal, err := bundleRemoveParents(name, raw.Extends, args, matches)
+		removed = removal.removed
 		if err != nil {
 			return err
 		}
-		return bundleDir.File.SetExtends(name, parents)
+		return bundleDir.File.SetExtends(name, removal.left)
 	})
 	if err != nil {
 		return err
@@ -283,16 +290,22 @@ func newBundleRepoIncludeCommand(dir *string) *cobra.Command {
 // bundles named names once it is published. A saved parent becomes the
 // bundle of the file with its name, or the bundle repository it is linked
 // to.
-func publishedInheritance(bundleDir *app.BundleDir, appConfig *config.Config, saved config.Bundle, names []string) ([]config.BundleRef, []config.BundleExclude, error) {
+func publishedInheritance(bundleDir *app.BundleDir, appConfig *config.Config, saved config.Bundle, names []string) (inheritance, error) {
 	refs, err := bundlePublishedParents(bundleDir, appConfig, saved, names)
 	if err != nil {
-		return nil, nil, err
+		return inheritance{}, err
 	}
 	excludes, err := bundlePublishedExcludes(bundleDir, saved)
 	if err != nil {
-		return nil, nil, err
+		return inheritance{}, err
 	}
-	return refs, excludes, nil
+	return inheritance{extends: refs, exclude: excludes}, nil
+}
+
+// inheritance is what a bundle inherits: its parents and its exclusions.
+type inheritance struct {
+	extends []config.BundleRef
+	exclude []config.BundleExclude
 }
 
 // bundlePublishedParents returns the parents of the saved bundle as the
@@ -300,11 +313,12 @@ func publishedInheritance(bundleDir *app.BundleDir, appConfig *config.Config, sa
 func bundlePublishedParents(bundleDir *app.BundleDir, appConfig *config.Config, saved config.Bundle, names []string) ([]config.BundleRef, error) {
 	var refs []config.BundleRef
 	for _, parent := range saved.Extends {
-		resolved, inFile, err := bundlePublishedParent(appConfig, saved.Name, parent, names)
+		published, err := bundlePublishedParent(appConfig, saved.Name, parent, names)
 		if err != nil {
 			return nil, err
 		}
-		if inFile {
+		resolved := published.ref
+		if published.inFile {
 			refs = append(refs, resolved)
 			continue
 		}
@@ -317,22 +331,29 @@ func bundlePublishedParents(bundleDir *app.BundleDir, appConfig *config.Config, 
 	return refs, nil
 }
 
+// publishedParent is a parent of a saved bundle as it is published, and
+// whether the bundle file defines it.
+type publishedParent struct {
+	ref    config.BundleRef
+	inFile bool
+}
+
 // bundlePublishedParent resolves parent, a parent of the saved bundle named
 // bundleName: a saved parent becomes the bundle repository it is linked to,
 // or stays as it is when the bundle file defines it among names (then inFile
 // is true).
-func bundlePublishedParent(appConfig *config.Config, bundleName string, parent config.BundleRef, names []string) (resolved config.BundleRef, inFile bool, err error) {
+func bundlePublishedParent(appConfig *config.Config, bundleName string, parent config.BundleRef, names []string) (publishedParent, error) {
 	if !parent.Local() {
-		return parent, false, nil
+		return publishedParent{ref: parent}, nil
 	}
 	savedParent, ok := appConfig.Bundle(parent.Bundle)
 	switch {
 	case ok && savedParent.Linked():
-		return config.BundleRef{Source: savedParent.Source, Ref: savedParent.Ref, Bundle: savedParent.RepoBundle}, false, nil
+		return publishedParent{ref: config.BundleRef{Source: savedParent.Source, Ref: savedParent.Ref, Bundle: savedParent.RepoBundle}}, nil
 	case slices.ContainsFunc(names, func(name string) bool { return strings.EqualFold(name, parent.Bundle) }):
-		return parent, true, nil
+		return publishedParent{ref: parent, inFile: true}, nil
 	}
-	return config.BundleRef{}, false, fmt.Errorf("%s extends the saved bundle %s, which the bundle file does not define: publish %s to it first", bundleName, parent.Bundle, parent.Bundle)
+	return publishedParent{}, fmt.Errorf("%s extends the saved bundle %s, which the bundle file does not define: publish %s to it first", bundleName, parent.Bundle, parent.Bundle)
 }
 
 // bundlePublishedExcludes returns the exclusions of the saved bundle as the
