@@ -19,19 +19,19 @@ const staleLock = 5 * time.Second
 // process, as the skills CLI does. Tests shorten it.
 var AcquireTimeout = 10 * time.Second
 
-// withFileLock runs fn while holding the exclusive companion file <p>.lock,
-// the mutex the skills CLI uses for its lockfiles.
-func withFileLock(p string, fn func() error) error {
-	abs, err := filepath.Abs(p)
+// withFileLock runs locked while holding the exclusive companion file
+// <lockfilePath>.lock, the mutex the skills CLI uses for its lockfiles.
+func withFileLock(lockfilePath string, locked func() error) error {
+	abs, err := filepath.Abs(lockfilePath)
 	if err != nil {
 		return err
 	}
 	mutex := abs + ".lock"
 	deadline := time.Now().Add(AcquireTimeout)
 	for {
-		f, err := os.OpenFile(mutex, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0o644)
+		mutexFile, err := os.OpenFile(mutex, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0o644)
 		if err == nil {
-			f.Close()
+			mutexFile.Close()
 			break
 		}
 		// On Windows, creating the mutex while its previous holder deletes
@@ -39,8 +39,8 @@ func withFileLock(p string, fn func() error) error {
 		if !errors.Is(err, fs.ErrExist) && (runtime.GOOS != "windows" || !errors.Is(err, fs.ErrPermission)) {
 			return err
 		}
-		if fi, err := os.Stat(mutex); err == nil && time.Since(fi.ModTime()) > staleLock {
-			breakStale(mutex, fi)
+		if fileInfo, err := os.Stat(mutex); err == nil && time.Since(fileInfo.ModTime()) > staleLock {
+			breakStale(mutex, fileInfo)
 			continue
 		}
 		if time.Now().After(deadline) {
@@ -49,7 +49,7 @@ func withFileLock(p string, fn func() error) error {
 		time.Sleep(time.Duration(10+rand.IntN(15)) * time.Millisecond)
 	}
 	defer os.Remove(mutex)
-	return fn()
+	return locked()
 }
 
 // breakStale removes a stale mutex without removing a live one: only one
@@ -60,7 +60,7 @@ func breakStale(mutex string, stale fs.FileInfo) {
 	if err := os.Rename(mutex, claimed); err != nil {
 		return
 	}
-	if fi, err := os.Stat(claimed); err == nil && !fi.ModTime().Equal(stale.ModTime()) {
+	if fileInfo, err := os.Stat(claimed); err == nil && !fileInfo.ModTime().Equal(stale.ModTime()) {
 		_ = os.Link(claimed, mutex)
 	}
 	os.Remove(claimed)
