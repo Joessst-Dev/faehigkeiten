@@ -41,12 +41,12 @@ const (
 )
 
 // ParseTracking validates a tracking mode string.
-func ParseTracking(s string) (Tracking, error) {
-	switch t := Tracking(strings.ToLower(s)); t {
+func ParseTracking(mode string) (Tracking, error) {
+	switch tracking := Tracking(strings.ToLower(mode)); tracking {
 	case TrackVersion, TrackHash, TrackNone:
-		return t, nil
+		return tracking, nil
 	}
-	return "", fmt.Errorf("invalid tracking mode %q (want version, hash or none)", s)
+	return "", fmt.Errorf("invalid tracking mode %q (want version, hash or none)", mode)
 }
 
 // Entry describes one installed skill.
@@ -107,7 +107,7 @@ type File struct {
 	// OnSave, if set, is called by Save before the lockfile is written,
 	// with the names of the skills upserted or removed since the last
 	// successful call. It may change entries, e.g. to record fingerprints.
-	OnSave  func(f *File, changed []string) error `yaml:"-"`
+	OnSave  func(lockfile *File, changed []string) error `yaml:"-"`
 	changed map[string]bool
 }
 
@@ -129,36 +129,36 @@ func PathFor(scope agent.Scope, projectRoot, configDir string) (string, error) {
 	return "", fmt.Errorf("unknown scope %q", scope)
 }
 
-// Load reads the lockfile at p; a missing file yields an empty lockfile.
-func Load(p string) (*File, error) {
-	f := &File{Version: currentVersion, path: p}
-	data, err := os.ReadFile(p)
+// Load reads the lockfile at lockPath; a missing file yields an empty lockfile.
+func Load(lockPath string) (*File, error) {
+	lockfile := &File{Version: currentVersion, path: lockPath}
+	data, err := os.ReadFile(lockPath)
 	if errors.Is(err, fs.ErrNotExist) {
-		return f, nil
+		return lockfile, nil
 	}
 	if err != nil {
 		return nil, err
 	}
-	if err := yaml.Unmarshal(data, f); err != nil {
-		return nil, fmt.Errorf("parse %s: %w", p, err)
+	if err := yaml.Unmarshal(data, lockfile); err != nil {
+		return nil, fmt.Errorf("parse %s: %w", lockPath, err)
 	}
-	f.exists = true
-	if f.Version > currentVersion {
-		return nil, fmt.Errorf("%s has lockfile version %d; please upgrade faehigkeiten", p, f.Version)
+	lockfile.exists = true
+	if lockfile.Version > currentVersion {
+		return nil, fmt.Errorf("%s has lockfile version %d; please upgrade faehigkeiten", lockPath, lockfile.Version)
 	}
-	f.Version = currentVersion
-	for _, e := range f.Skills {
-		if err := e.validate(); err != nil {
-			return nil, fmt.Errorf("%s: %w", p, err)
+	lockfile.Version = currentVersion
+	for _, entry := range lockfile.Skills {
+		if err := entry.validate(); err != nil {
+			return nil, fmt.Errorf("%s: %w", lockPath, err)
 		}
 	}
-	for _, name := range f.Unshared {
+	for _, name := range lockfile.Unshared {
 		if err := ValidateName(name); err != nil {
-			return nil, fmt.Errorf("%s: unshared: %w", p, err)
+			return nil, fmt.Errorf("%s: unshared: %w", lockPath, err)
 		}
-		f.MarkChanged(name)
+		lockfile.MarkChanged(name)
 	}
-	return f, nil
+	return lockfile, nil
 }
 
 // ValidateName rejects skill directory names that could escape or hide in an
@@ -188,19 +188,19 @@ func (e Entry) validate() error {
 	}
 	// License files are read below the skill or source directory, so their
 	// path must be canonical: "skills/pdf/../../x" would pass a prefix check.
-	if f := e.LicenseFile; f != "" && (path.Clean(f) != f || !filepath.IsLocal(filepath.FromSlash(f))) {
-		return fmt.Errorf("skill %s: invalid license file %q", e.Name, f)
+	if licenseFile := e.LicenseFile; licenseFile != "" && (path.Clean(licenseFile) != licenseFile || !filepath.IsLocal(filepath.FromSlash(licenseFile))) {
+		return fmt.Errorf("skill %s: invalid license file %q", e.Name, licenseFile)
 	}
-	for _, v := range append([]string{e.Source, e.Path, e.Ref, e.Commit, e.Version, e.Hash, string(e.Tracking), e.License, e.LicenseFile, e.SkillsLock}, e.Agents...) {
-		if hasControl(v) {
-			return fmt.Errorf("skill %s: invalid value %q", e.Name, v)
+	for _, value := range append([]string{e.Source, e.Path, e.Ref, e.Commit, e.Version, e.Hash, string(e.Tracking), e.License, e.LicenseFile, e.SkillsLock}, e.Agents...) {
+		if hasControl(value) {
+			return fmt.Errorf("skill %s: invalid value %q", e.Name, value)
 		}
 	}
 	return nil
 }
 
-func hasControl(s string) bool {
-	return skill.Clean(s) != s
+func hasControl(value string) bool {
+	return skill.Clean(value) != value
 }
 
 // Path returns where the lockfile is stored.
@@ -225,8 +225,8 @@ func (f *File) Init() error {
 		return err
 	}
 	_, err = out.Write(data)
-	if cerr := out.Close(); err == nil {
-		err = cerr
+	if closeErr := out.Close(); err == nil {
+		err = closeErr
 	}
 	if err != nil {
 		// Do not leave a partial file that later runs would refuse to
@@ -286,7 +286,7 @@ func (f *File) encode() ([]byte, error) {
 	if f.Skills == nil {
 		f.Skills = []Entry{} // "skills: []" rather than "skills: null"
 	}
-	slices.SortFunc(f.Skills, func(a, b Entry) int { return strings.Compare(a.Name, b.Name) })
+	slices.SortFunc(f.Skills, func(left, right Entry) int { return strings.Compare(left.Name, right.Name) })
 	data, err := marshal(f)
 	if err != nil {
 		return nil, err
@@ -300,9 +300,9 @@ func (f *File) encode() ([]byte, error) {
 
 // Get returns the entry for the named skill.
 func (f *File) Get(name string) (Entry, bool) {
-	for _, e := range f.Skills {
-		if e.Name == name {
-			return e, true
+	for _, entry := range f.Skills {
+		if entry.Name == name {
+			return entry, true
 		}
 	}
 	return Entry{}, false
@@ -312,8 +312,8 @@ func (f *File) Get(name string) (Entry, bool) {
 // last succeeded, sorted.
 func (f *File) Changed() []string {
 	names := make([]string, 0, len(f.changed))
-	for n := range f.changed {
-		names = append(names, n)
+	for name := range f.changed {
+		names = append(names, name)
 	}
 	slices.Sort(names)
 	return names
@@ -329,33 +329,33 @@ func (f *File) MarkChanged(name string) {
 
 // GetForeign returns the foreign skill of that name.
 func (f *File) GetForeign(name string) (Foreign, bool) {
-	for _, x := range f.Foreign {
-		if x.Name == name {
-			return x, true
+	for _, foreign := range f.Foreign {
+		if foreign.Name == name {
+			return foreign, true
 		}
 	}
 	return Foreign{}, false
 }
 
 // Upsert inserts or replaces the entry with the same name.
-func (f *File) Upsert(e Entry) {
-	f.MarkChanged(e.Name)
+func (f *File) Upsert(entry Entry) {
+	f.MarkChanged(entry.Name)
 	for i := range f.Skills {
-		if f.Skills[i].Name == e.Name {
-			f.Skills[i] = e
+		if f.Skills[i].Name == entry.Name {
+			f.Skills[i] = entry
 			return
 		}
 	}
-	f.Skills = append(f.Skills, e)
+	f.Skills = append(f.Skills, entry)
 }
 
 // Put inserts or replaces an entry without recording it as changed, for
 // entries taken from a shared lockfile that already records them.
-func (f *File) Put(e Entry) {
-	changed := f.changed[e.Name]
-	f.Upsert(e)
+func (f *File) Put(entry Entry) {
+	changed := f.changed[entry.Name]
+	f.Upsert(entry)
 	if !changed {
-		delete(f.changed, e.Name)
+		delete(f.changed, entry.Name)
 	}
 }
 
@@ -371,21 +371,21 @@ func (f *File) Forget(name string) {
 
 // Remove deletes the named entry and reports whether it existed.
 func (f *File) Remove(name string) bool {
-	n := len(f.Skills)
+	countBefore := len(f.Skills)
 	f.MarkChanged(name)
-	f.Skills = slices.DeleteFunc(f.Skills, func(e Entry) bool { return e.Name == name })
-	return len(f.Skills) != n
+	f.Skills = slices.DeleteFunc(f.Skills, func(entry Entry) bool { return entry.Name == name })
+	return len(f.Skills) != countBefore
 }
 
-func marshal(v any) ([]byte, error) {
-	var buf bytes.Buffer
-	enc := yaml.NewEncoder(&buf)
-	enc.SetIndent(2)
-	if err := enc.Encode(v); err != nil {
+func marshal(value any) ([]byte, error) {
+	var buffer bytes.Buffer
+	encoder := yaml.NewEncoder(&buffer)
+	encoder.SetIndent(2)
+	if err := encoder.Encode(value); err != nil {
 		return nil, err
 	}
-	if err := enc.Close(); err != nil {
+	if err := encoder.Close(); err != nil {
 		return nil, err
 	}
-	return buf.Bytes(), nil
+	return buffer.Bytes(), nil
 }

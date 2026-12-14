@@ -9,21 +9,29 @@ import (
 
 var _ = Describe("parseRefs", func() {
 	It("reads parents as refsText writes them", func() {
+		// given
 		refs := []config.BundleRef{
 			{Bundle: "base"},
 			{Source: "https://github.com/owner/repo", Ref: "v2", Bundle: "lint"},
 			{Source: "https://github.com/owner/repo", Bundle: "go"},
 		}
-		got, err := parseRefs(refsText(refs), nil)
+
+		// when
+		parsed, err := parseRefs(refsText(refs), nil)
+
+		// then
 		Expect(err).NotTo(HaveOccurred())
-		Expect(got).To(Equal(refs))
+		Expect(parsed).To(Equal(refs))
 	})
 
 	DescribeTable("splits a branch or tag off the source",
 		func(text string, want config.BundleRef) {
-			got, err := parseRefs(text, nil)
+			// when
+			parsed, err := parseRefs(text, nil)
+
+			// then
 			Expect(err).NotTo(HaveOccurred())
-			Expect(got).To(Equal([]config.BundleRef{want}))
+			Expect(parsed).To(Equal([]config.BundleRef{want}))
 		},
 		Entry("owner/repo", "owner/repo@v2#lint", config.BundleRef{Source: "https://github.com/owner/repo", Ref: "v2", Bundle: "lint"}),
 		Entry("a branch with a slash", "owner/repo@release/v2", config.BundleRef{Source: "https://github.com/owner/repo", Ref: "release/v2"}),

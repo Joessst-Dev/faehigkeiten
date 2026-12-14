@@ -48,8 +48,8 @@ var licenseFiles = []string{
 
 // IsLicenseFile reports whether name is a recognised license file name.
 func IsLicenseFile(name string) bool {
-	for _, n := range licenseFiles {
-		if strings.EqualFold(name, n) {
+	for _, candidate := range licenseFiles {
+		if strings.EqualFold(name, candidate) {
 			return true
 		}
 	}
@@ -58,20 +58,20 @@ func IsLicenseFile(name string) bool {
 
 // LoadDir reads the skill in dir and resolves its license against root.
 func LoadDir(dir, root string) (Skill, error) {
-	s, err := ParseFile(filepath.Join(dir, FileName))
+	loaded, err := ParseFile(filepath.Join(dir, FileName))
 	if err != nil {
 		return Skill{}, err
 	}
-	s.Dir = dir
-	s.resolveLicense(root, licenseFinder{})
-	return s, nil
+	loaded.Dir = dir
+	loaded.resolveLicense(root, licenseFinder{})
+	return loaded, nil
 }
 
 // resolveLicense determines the license of the skill in s.Dir: the license
 // field of its frontmatter, a license file in the skill directory, or one in
 // root (the repository the skill was found in).
-func (s *Skill) resolveLicense(root string, lf licenseFinder) {
-	s.License = lf.detect(s.Dir, root, s.License.ID)
+func (s *Skill) resolveLicense(root string, finder licenseFinder) {
+	s.License = finder.detect(s.Dir, root, s.License.ID)
 }
 
 // foundLicense is a license file and the license identified in it.
@@ -84,39 +84,61 @@ type foundLicense struct {
 type licenseFinder map[string]foundLicense
 
 func (lf licenseFinder) find(dir string) foundLicense {
-	if f, ok := lf[dir]; ok {
-		return f
+	if cached, ok := lf[dir]; ok {
+		return cached
 	}
-	f := identifyFile(findLicenseFile(dir))
-	lf[dir] = f
-	return f
+	found := identifyFile(findLicenseFile(dir))
+	lf[dir] = found
+	return found
 }
 
 func identifyFile(file string) foundLicense {
-	f := foundLicense{file: file}
-	if file != "" {
-		if data, err := readLimited(file, maxLicenseSize); err == nil {
-			f.id = Identify(string(data))
-		}
+	found := foundLicense{file: file}
+	if file == "" {
+		return found
 	}
-	return f
+	if data, err := readLimited(file, maxLicenseSize); err == nil {
+		found.id = Identify(string(data))
+	}
+	return found
 }
 
-// detect determines a license from the frontmatter license field fm
+// detect determines a license from the frontmatter license field
 // and the license files in dir and root. A field naming a license wins, with
 // the first license file that does not contradict it; otherwise the first
 // license file found is identified, so fields like "Complete terms in
 // LICENSE.txt" resolve to the license of that file.
-func (lf licenseFinder) detect(dir, root, fm string) License {
-	fm = strings.TrimSpace(Clean(fm))
+func (lf licenseFinder) detect(dir, root, field string) License {
+	field = strings.TrimSpace(Clean(field))
 	if root == "" {
 		root = dir
 	}
+	candidates, named := lf.candidates(dir, root, field)
+	if declared, ok := spdxID(field); ok && named == "" && !IsLicenseFile(field) {
+		return License{ID: declared, File: declaredLicenseFile(candidates, root, declared)}
+	}
+	detected := License{ID: field}
+	for _, candidate := range candidates {
+		if candidate.file == "" {
+			continue
+		}
+		detected.File = relativeLicenseFile(root, candidate.file)
+		if candidate.id != "" {
+			detected.ID = candidate.id
+		}
+		break
+	}
+	return detected
+}
+
+// candidates returns the license files that may hold the license of the
+// skill in dir, most specific first: the file the license field names, then
+// the license files of dir and root. named is the file the field names, or "".
+func (lf licenseFinder) candidates(dir, root, field string) (candidates []foundLicense, named string) {
 	separateRoot := filepath.Clean(root) != filepath.Clean(dir)
-	var candidates []foundLicense
-	named := namedFile(dir, fm)
+	named = namedFile(dir, field)
 	if named == "" && separateRoot {
-		named = namedFile(root, fm)
+		named = namedFile(root, field)
 	}
 	if named != "" {
 		candidates = append(candidates, identifyFile(named))
@@ -125,55 +147,49 @@ func (lf licenseFinder) detect(dir, root, fm string) License {
 	if separateRoot {
 		candidates = append(candidates, lf.find(root))
 	}
-
-	var l License
-	use := func(f foundLicense) {
-		if rel, err := filepath.Rel(root, f.file); err == nil && filepath.IsLocal(rel) {
-			l.File = filepath.ToSlash(rel)
-		}
-	}
-	if id, ok := spdxID(fm); ok && named == "" && !IsLicenseFile(fm) {
-		l.ID = id
-		for _, f := range candidates {
-			// A file with another well-known license is not the declared one.
-			if f.file != "" && (f.id == "" || mentions(id, f.id)) {
-				use(f)
-				break
-			}
-		}
-		return l
-	}
-	for _, f := range candidates {
-		if f.file != "" {
-			use(f)
-			l.ID = f.id
-			break
-		}
-	}
-	if l.ID == "" {
-		l.ID = fm
-	}
-	return l
+	return candidates, named
 }
 
-// namedFile returns the file in dir that the license field fm names, as in
+// declaredLicenseFile returns the first candidate file, relative to root,
+// that does not contradict the declared license, or "" when there is none.
+func declaredLicenseFile(candidates []foundLicense, root, declared string) string {
+	for _, candidate := range candidates {
+		// A file with another well-known license is not the declared one.
+		if candidate.file != "" && (candidate.id == "" || mentions(declared, candidate.id)) {
+			return relativeLicenseFile(root, candidate.file)
+		}
+	}
+	return ""
+}
+
+// relativeLicenseFile returns file slash-separated and relative to root, or ""
+// when it is not below root.
+func relativeLicenseFile(root, file string) string {
+	relativePath, err := filepath.Rel(root, file)
+	if err != nil || !filepath.IsLocal(relativePath) {
+		return ""
+	}
+	return filepath.ToSlash(relativePath)
+}
+
+// namedFile returns the file in dir that the license field names, as in
 // "license: LICENSE-MIT", or "" when there is none.
-func namedFile(dir, fm string) string {
-	if dir == "" || fm == "" || !filepath.IsLocal(fm) || strings.ContainsAny(fm, `/\ `) {
+func namedFile(dir, field string) string {
+	if dir == "" || field == "" || !filepath.IsLocal(field) || strings.ContainsAny(field, `/\ `) {
 		return ""
 	}
-	p := filepath.Join(dir, fm)
-	if fi, err := os.Lstat(p); err != nil || !fi.Mode().IsRegular() {
+	filePath := filepath.Join(dir, field)
+	if fileInfo, err := os.Lstat(filePath); err != nil || !fileInfo.Mode().IsRegular() {
 		return ""
 	}
-	return p
+	return filePath
 }
 
-// mentions reports whether the SPDX expression expr includes the license
-// id, ignoring suffixes such as "-only" and "-or-later".
-func mentions(expr, id string) bool {
-	for _, f := range strings.Fields(strings.NewReplacer("(", " ", ")", " ").Replace(expr)) {
-		if strings.HasPrefix(strings.ToLower(f), strings.ToLower(id)) {
+// mentions reports whether the SPDX expression includes the license
+// licenseID, ignoring suffixes such as "-only" and "-or-later".
+func mentions(expression, licenseID string) bool {
+	for _, term := range strings.Fields(strings.NewReplacer("(", " ", ")", " ").Replace(expression)) {
+		if strings.HasPrefix(strings.ToLower(term), strings.ToLower(licenseID)) {
 			return true
 		}
 	}
@@ -189,11 +205,20 @@ func findLicenseFile(dir string) string {
 		return ""
 	}
 	for _, want := range licenseFiles {
-		for _, e := range entries {
-			// Symlinks in untrusted repositories could point anywhere on disk.
-			if e.Type().IsRegular() && strings.EqualFold(e.Name(), want) {
-				return filepath.Join(dir, e.Name())
-			}
+		if name := regularFileNamed(entries, want); name != "" {
+			return filepath.Join(dir, name)
+		}
+	}
+	return ""
+}
+
+// regularFileNamed returns the name of the regular file among entries whose
+// name is want, ignoring case, or "" when there is none.
+func regularFileNamed(entries []os.DirEntry, want string) string {
+	for _, entry := range entries {
+		// Symlinks in untrusted repositories could point anywhere on disk.
+		if entry.Type().IsRegular() && strings.EqualFold(entry.Name(), want) {
+			return entry.Name()
 		}
 	}
 	return ""
@@ -213,31 +238,31 @@ func ReadLicenseText(file string) (string, error) {
 // line: carriage returns are dropped, tabs expanded and other control
 // characters replaced as by Clean.
 func cleanText(data []byte) string {
-	var b strings.Builder
+	var cleaned strings.Builder
 	for line := range strings.SplitSeq(string(data), "\n") {
 		line = strings.ReplaceAll(strings.TrimRight(line, "\r"), "\t", "    ")
-		b.WriteString(strings.TrimRight(Clean(line), " "))
-		b.WriteByte('\n')
+		cleaned.WriteString(strings.TrimRight(Clean(line), " "))
+		cleaned.WriteByte('\n')
 	}
-	return strings.TrimRight(b.String(), "\n") + "\n"
+	return strings.TrimRight(cleaned.String(), "\n") + "\n"
 }
 
 // readLimited reads at most limit bytes of file, refusing anything but a
 // regular file.
 func readLimited(file string, limit int64) ([]byte, error) {
-	fi, err := os.Lstat(file)
+	fileInfo, err := os.Lstat(file)
 	if err != nil {
 		return nil, err
 	}
-	if !fi.Mode().IsRegular() {
+	if !fileInfo.Mode().IsRegular() {
 		return nil, fmt.Errorf("%s is not a regular file", file)
 	}
-	f, err := os.Open(file)
+	opened, err := os.Open(file)
 	if err != nil {
 		return nil, err
 	}
-	defer f.Close()
-	return io.ReadAll(io.LimitReader(f, limit))
+	defer opened.Close()
+	return io.ReadAll(io.LimitReader(opened, limit))
 }
 
 // knownIDs are the SPDX identifiers Identify can recognise, keyed by their
@@ -245,7 +270,7 @@ func readLimited(file string, limit int64) ([]byte, error) {
 var knownIDs = map[string]string{}
 
 func init() {
-	for _, id := range []string{
+	for _, identifier := range []string{
 		"MIT", "Apache-2.0", "BSD-2-Clause", "BSD-3-Clause", "ISC", "MPL-2.0",
 		"GPL-2.0", "GPL-3.0", "LGPL-2.1", "LGPL-3.0", "AGPL-3.0",
 		"GPL-2.0-only", "GPL-2.0-or-later", "GPL-3.0-only", "GPL-3.0-or-later",
@@ -253,86 +278,93 @@ func init() {
 		"AGPL-3.0-only", "AGPL-3.0-or-later",
 		"Unlicense", "CC0-1.0", "CC-BY-4.0", "CC-BY-SA-4.0", "0BSD",
 	} {
-		knownIDs[strings.ToLower(id)] = id
+		knownIDs[strings.ToLower(identifier)] = identifier
 	}
-	for alias, id := range map[string]string{
+	for alias, identifier := range map[string]string{
 		"apache-2": "Apache-2.0", "apache2": "Apache-2.0", "apache-2.0-license": "Apache-2.0",
 		"apache-license-2.0": "Apache-2.0", "mit-license": "MIT",
 		"gplv2": "GPL-2.0", "gplv3": "GPL-3.0", "agplv3": "AGPL-3.0",
 	} {
-		knownIDs[alias] = id
+		knownIDs[alias] = identifier
 	}
 }
 
 var spdxLike = regexp.MustCompile(`^[A-Za-z0-9.+-]+$`)
 
-// spdxID reports whether fm names a license instead of describing one, and
+// spdxID reports whether field names a license instead of describing one, and
 // returns it with known identifiers in their canonical spelling.
-func spdxID(fm string) (string, bool) {
-	if fm == "" || len(fm) > 64 {
+func spdxID(field string) (string, bool) {
+	if field == "" || len(field) > 64 {
 		return "", false
 	}
-	if id, ok := knownIDs[strings.ToLower(strings.Join(strings.Fields(fm), "-"))]; ok {
-		return id, true
+	if known, ok := knownIDs[strings.ToLower(strings.Join(strings.Fields(field), "-"))]; ok {
+		return known, true
 	}
 	// Single identifiers or SPDX expressions such as "MIT OR Apache-2.0":
 	// identifiers alternating with operators, starting and ending with an
 	// identifier.
-	fields := strings.Fields(strings.NewReplacer("(", " ( ", ")", " ) ").Replace(fm))
-	var out []string
-	n := 0 // identifiers and operators, without parentheses
-	for _, f := range fields {
-		if f == "(" || f == ")" {
-			out = append(out, f)
+	words := strings.Fields(strings.NewReplacer("(", " ( ", ")", " ) ").Replace(field))
+	var tokens []string
+	termCount := 0 // identifiers and operators, without parentheses
+	for _, word := range words {
+		if word == "(" || word == ")" {
+			tokens = append(tokens, word)
 			continue
 		}
-		op := strings.ToUpper(f)
-		isOp := isSPDXOperator(op)
-		if n%2 == 1 != isOp {
+		operator := strings.ToUpper(word)
+		isOperator := isSPDXOperator(operator)
+		if termCount%2 == 1 != isOperator {
 			return "", false
 		}
-		n++
+		termCount++
 		switch {
-		case isOp:
-			out = append(out, op)
-		case !spdxLike.MatchString(f):
+		case isOperator:
+			tokens = append(tokens, operator)
+		case !spdxLike.MatchString(word):
 			return "", false
 		default:
-			out = append(out, canonicalID(f))
+			tokens = append(tokens, canonicalID(word))
 		}
 	}
-	if n%2 == 0 {
+	if termCount%2 == 0 {
 		return "", false
 	}
-	if n > 1 {
-		// Words such as "MIT or later" are not an expression: every operand
-		// must look like a license identifier.
-		for _, f := range out {
-			if f != "(" && f != ")" && !isSPDXOperator(f) && !idLike(f) {
-				return "", false
-			}
+	// Words such as "MIT or later" are not an expression: every operand
+	// must look like a license identifier.
+	if termCount > 1 && !operandsIDLike(tokens) {
+		return "", false
+	}
+	return strings.NewReplacer("( ", "(", " )", ")").Replace(strings.Join(tokens, " ")), true
+}
+
+// operandsIDLike reports whether every token of an SPDX expression that is
+// neither a parenthesis nor an operator looks like a license identifier.
+func operandsIDLike(tokens []string) bool {
+	for _, token := range tokens {
+		if token != "(" && token != ")" && !isSPDXOperator(token) && !idLike(token) {
+			return false
 		}
 	}
-	return strings.NewReplacer("( ", "(", " )", ")").Replace(strings.Join(out, " ")), true
+	return true
 }
 
-// isSPDXOperator reports whether s is an upper-case SPDX expression operator.
-func isSPDXOperator(s string) bool {
-	return s == "OR" || s == "AND" || s == "WITH"
+// isSPDXOperator reports whether token is an upper-case SPDX expression operator.
+func isSPDXOperator(token string) bool {
+	return token == "OR" || token == "AND" || token == "WITH"
 }
 
-func canonicalID(f string) string {
-	if id, ok := knownIDs[strings.ToLower(f)]; ok {
-		return id
+func canonicalID(identifier string) string {
+	if known, ok := knownIDs[strings.ToLower(identifier)]; ok {
+		return known
 	}
-	return f
+	return identifier
 }
 
-// idLike reports whether f looks like an SPDX identifier: a known one, a
+// idLike reports whether identifier looks like an SPDX identifier: a known one, a
 // LicenseRef or exception, or a name with a version.
-func idLike(f string) bool {
-	_, known := knownIDs[strings.ToLower(f)]
-	return known || strings.HasPrefix(f, "LicenseRef-") || strings.ContainsAny(f, "0123456789")
+func idLike(identifier string) bool {
+	_, known := knownIDs[strings.ToLower(identifier)]
+	return known || strings.HasPrefix(identifier, "LicenseRef-") || strings.ContainsAny(identifier, "0123456789")
 }
 
 type licenseRule struct {
@@ -365,28 +397,28 @@ func Identify(text string) string {
 	text = strings.ToLower(strings.Join(strings.Fields(text), " "))
 	// The license that starts first is the file's own; later ones are
 	// usually notices of bundled third-party code.
-	id, at := identifyGNU(text)
-	for _, r := range licenseRules {
-		i := strings.Index(text, r.all[0])
-		if i >= 0 && (id == "" || i < at) && containsAll(text, r.all) && !containsAny(text, r.not) {
-			id, at = r.id, i
+	identified, start := identifyGNU(text)
+	for _, rule := range licenseRules {
+		position := strings.Index(text, rule.all[0])
+		if position >= 0 && (identified == "" || position < start) && containsAll(text, rule.all) && !containsAny(text, rule.not) {
+			identified, start = rule.id, position
 		}
 	}
-	return id
+	return identified
 }
 
-func containsAll(s string, subs []string) bool {
-	for _, sub := range subs {
-		if !strings.Contains(s, sub) {
+func containsAll(text string, phrases []string) bool {
+	for _, phrase := range phrases {
+		if !strings.Contains(text, phrase) {
 			return false
 		}
 	}
 	return true
 }
 
-func containsAny(s string, subs []string) bool {
-	for _, sub := range subs {
-		if strings.Contains(s, sub) {
+func containsAny(text string, phrases []string) bool {
+	for _, phrase := range phrases {
+		if strings.Contains(text, phrase) {
 			return true
 		}
 	}
@@ -410,10 +442,10 @@ var gnuVersion = regexp.MustCompile(`version (\d(?:\.\d)?)`)
 // returns where it starts: each of them mentions the others further down, as
 // the GPL does the AGPL.
 func identifyGNU(text string) (string, int) {
-	best, at := -1, len(text)
-	for i, l := range gnuLicenses {
-		if j := strings.Index(text, l.title); j >= 0 && j < at {
-			best, at = i, j
+	best, start := -1, len(text)
+	for i, license := range gnuLicenses {
+		if position := strings.Index(text, license.title); position >= 0 && position < start {
+			best, start = i, position
 		}
 	}
 	if best < 0 {
@@ -422,10 +454,10 @@ func identifyGNU(text string) (string, int) {
 	// The version follows the title, also in notices such as "the GNU
 	// General Public License as published by the Free Software Foundation,
 	// either version 3".
-	window := text[at:min(len(text), at+160)]
-	if m := gnuVersion.FindStringSubmatch(window); m != nil {
-		if id := gnuLicenses[best].versions[m[1]]; id != "" {
-			return id, at
+	window := text[start:min(len(text), start+160)]
+	if match := gnuVersion.FindStringSubmatch(window); match != nil {
+		if identified := gnuLicenses[best].versions[match[1]]; identified != "" {
+			return identified, start
 		}
 	}
 	return "", -1

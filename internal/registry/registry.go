@@ -55,23 +55,34 @@ var builtin = sync.OnceValue(func() []Repo {
 
 // Repos returns the user's repositories followed by the builtin ones,
 // deduplicated by URL.
-func Repos(cfg *config.Config) []Repo {
+func Repos(appConfig *config.Config) []Repo {
 	var out []Repo
 	seen := map[string]bool{}
-	if cfg != nil {
-		for _, r := range cfg.RepoList() {
-			name := r.Name
-			if name == "" {
-				name = source.DisplayName(r.URL)
-			}
-			out = append(out, Repo{Name: name, URL: r.URL, Ref: r.Ref, Custom: true})
-			seen[r.URL] = true
+	for _, userRepo := range userRepos(appConfig) {
+		out = append(out, userRepo)
+		seen[userRepo.URL] = true
+	}
+	for _, repo := range builtin() {
+		if !seen[repo.URL] {
+			out = append(out, repo)
 		}
 	}
-	for _, r := range builtin() {
-		if !seen[r.URL] {
-			out = append(out, r)
+	return out
+}
+
+// userRepos returns the repositories configured in appConfig, named after
+// their source when they have no name.
+func userRepos(appConfig *config.Config) []Repo {
+	if appConfig == nil {
+		return nil
+	}
+	var out []Repo
+	for _, configured := range appConfig.RepoList() {
+		name := configured.Name
+		if name == "" {
+			name = source.DisplayName(configured.URL)
 		}
+		out = append(out, Repo{Name: name, URL: configured.URL, Ref: configured.Ref, Custom: true})
 	}
 	return out
 }
@@ -120,16 +131,16 @@ func (r Repo) key() string {
 // unless they already are. idx is not modified.
 func (idx *Index) WithScanned(repos ...Repo) *Index {
 	out := idx.Clone()
-	for _, r := range repos {
-		out.markScanned(r)
+	for _, repo := range repos {
+		out.markScanned(repo)
 	}
 	return out
 }
 
-// markScanned records r as indexed at BuiltAt unless it already is.
-func (idx *Index) markScanned(r Repo) {
-	if _, ok := idx.Scanned[r.key()]; !ok {
-		idx.Scanned[r.key()] = idx.BuiltAt
+// markScanned records repo as indexed at BuiltAt unless it already is.
+func (idx *Index) markScanned(repo Repo) {
+	if _, ok := idx.Scanned[repo.key()]; !ok {
+		idx.Scanned[repo.key()] = idx.BuiltAt
 	}
 }
 
@@ -142,14 +153,14 @@ func (idx *Index) markScanned(r Repo) {
 // from another ref.
 func (idx *Index) finishLegacy(repos []Repo) {
 	indexed := map[string]bool{}
-	for _, e := range idx.Entries {
-		indexed[e.Repo.URL] = true
+	for _, entry := range idx.Entries {
+		indexed[entry.Repo.URL] = true
 	}
-	for _, r := range repos {
-		if _, failed := idx.Errors[r.URL]; !failed || indexed[r.URL] {
+	for _, repo := range repos {
+		if _, failed := idx.Errors[repo.URL]; !failed || indexed[repo.URL] {
 			continue
 		}
-		idx.markScanned(r)
+		idx.markScanned(repo)
 	}
 	idx.legacy = false
 }
@@ -171,7 +182,7 @@ func (idx *Index) initMaps() {
 
 // Fetcher makes a source available on disk.
 type Fetcher interface {
-	Fetch(ctx context.Context, src, ref string, refresh bool) (*source.Checkout, error)
+	Fetch(ctx context.Context, sourceURL, ref string, refresh bool) (*source.Checkout, error)
 }
 
 // Progress is called after each repository was indexed with the entries
@@ -183,76 +194,76 @@ const buildConcurrency = 8
 
 // Build indexes all repos concurrently. Failing repos are recorded in
 // Index.Errors and do not abort the build. Progress calls are serialized.
-func Build(ctx context.Context, f Fetcher, repos []Repo, refresh bool, progress Progress) *Index {
-	idx := NewIndex()
+func Build(ctx context.Context, fetcher Fetcher, repos []Repo, refresh bool, progress Progress) *Index {
+	index := NewIndex()
 	done := 0
-	scanAll(ctx, f, repos, refresh, func(r Repo, entries []Entry, err error) {
+	scanAll(ctx, fetcher, repos, refresh, func(repo Repo, entries []Entry, err error) {
 		done++
-		idx.merge(r, entries, err)
+		index.merge(repo, entries, err)
 		if progress != nil {
-			progress(done, len(repos), r, entries, err)
+			progress(done, len(repos), repo, entries, err)
 		}
 	})
-	idx.sort()
-	return idx
+	index.sort()
+	return index
 }
 
-// scanAll scans repos with limited concurrency and calls fn for each result.
-// Calls to fn are serialized.
-func scanAll(ctx context.Context, f Fetcher, repos []Repo, refresh bool, fn func(Repo, []Entry, error)) {
+// scanAll scans repos with limited concurrency and calls handle for each
+// result. Calls to handle are serialized.
+func scanAll(ctx context.Context, fetcher Fetcher, repos []Repo, refresh bool, handle func(Repo, []Entry, error)) {
 	var (
-		mu  sync.Mutex
-		wg  sync.WaitGroup
-		sem = make(chan struct{}, buildConcurrency)
+		handleMu  sync.Mutex
+		scanners  sync.WaitGroup
+		semaphore = make(chan struct{}, buildConcurrency)
 	)
-	for _, r := range repos {
-		wg.Go(func() {
-			sem <- struct{}{}
-			defer func() { <-sem }()
-			entries, err := scan(ctx, f, r, refresh)
-			mu.Lock()
-			defer mu.Unlock()
-			fn(r, entries, err)
+	for _, repo := range repos {
+		scanners.Go(func() {
+			semaphore <- struct{}{}
+			defer func() { <-semaphore }()
+			entries, err := scan(ctx, fetcher, repo, refresh)
+			handleMu.Lock()
+			defer handleMu.Unlock()
+			handle(repo, entries, err)
 		})
 	}
-	wg.Wait()
+	scanners.Wait()
 }
 
 // scan fetches a single repository and lists its skills.
-func scan(ctx context.Context, f Fetcher, r Repo, refresh bool) ([]Entry, error) {
-	co, err := f.Fetch(ctx, r.URL, r.Ref, refresh)
+func scan(ctx context.Context, fetcher Fetcher, repo Repo, refresh bool) ([]Entry, error) {
+	checkout, err := fetcher.Fetch(ctx, repo.URL, repo.Ref, refresh)
 	if err != nil {
 		return nil, err
 	}
-	skills, err := skill.Discover(co.Dir)
+	skills, err := skill.Discover(checkout.Dir)
 	if err != nil {
 		return nil, err
 	}
 	entries := make([]Entry, 0, len(skills))
-	for _, s := range skills {
-		entries = append(entries, Entry{Name: s.Name, Description: s.Description, Version: s.Version, License: s.License.Label(), Path: s.Path, Repo: r})
+	for _, found := range skills {
+		entries = append(entries, Entry{Name: found.Name, Description: found.Description, Version: found.Version, License: found.License.Label(), Path: found.Path, Repo: repo})
 	}
 	return entries, nil
 }
 
-// Merge returns a copy of idx with the result of indexing r. On success the
+// Merge returns a copy of idx with the result of indexing repo. On success the
 // repository's entries are replaced; on failure its previous entries are kept
 // and the error is recorded.
-func (idx *Index) Merge(r Repo, entries []Entry, err error) *Index {
+func (idx *Index) Merge(repo Repo, entries []Entry, err error) *Index {
 	out := idx.Clone()
-	out.merge(r, entries, err)
+	out.merge(repo, entries, err)
 	out.sort()
 	return out
 }
 
-func (idx *Index) merge(r Repo, entries []Entry, err error) {
-	idx.Scanned[r.key()] = time.Now().UTC()
+func (idx *Index) merge(repo Repo, entries []Entry, err error) {
+	idx.Scanned[repo.key()] = time.Now().UTC()
 	if err != nil {
-		idx.Errors[r.URL] = err.Error()
+		idx.Errors[repo.URL] = err.Error()
 		return
 	}
-	delete(idx.Errors, r.URL)
-	idx.Entries = slices.DeleteFunc(idx.Entries, func(e Entry) bool { return e.Repo.URL == r.URL })
+	delete(idx.Errors, repo.URL)
+	idx.Entries = slices.DeleteFunc(idx.Entries, func(entry Entry) bool { return entry.Repo.URL == repo.URL })
 	idx.Entries = append(idx.Entries, entries...)
 }
 
@@ -269,21 +280,21 @@ func (idx *Index) Clone() *Index {
 // nothing changes.
 func (idx *Index) Retain(repos []Repo) *Index {
 	keep, current := map[string]bool{}, map[string]Repo{}
-	for _, r := range repos {
-		keep[r.URL], current[r.key()] = true, r
+	for _, repo := range repos {
+		keep[repo.URL], current[repo.key()] = true, repo
 	}
 	if !idx.hasOther(keep, current) {
 		return idx // nothing to change: avoid copying
 	}
 	out := idx.Clone()
-	out.Entries = slices.DeleteFunc(out.Entries, func(e Entry) bool { return !keep[e.Repo.URL] })
-	for i, e := range out.Entries {
-		if r, ok := current[e.Repo.key()]; ok {
-			out.Entries[i].Repo = r
+	out.Entries = slices.DeleteFunc(out.Entries, func(entry Entry) bool { return !keep[entry.Repo.URL] })
+	for i, entry := range out.Entries {
+		if repo, ok := current[entry.Repo.key()]; ok {
+			out.Entries[i].Repo = repo
 		}
 	}
-	maps.DeleteFunc(out.Errors, func(u, _ string) bool { return !keep[u] })
-	maps.DeleteFunc(out.Scanned, func(k string, _ time.Time) bool { _, ok := current[k]; return !ok })
+	maps.DeleteFunc(out.Errors, func(repoURL, _ string) bool { return !keep[repoURL] })
+	maps.DeleteFunc(out.Scanned, func(key string, _ time.Time) bool { _, ok := current[key]; return !ok })
 	return out
 }
 
@@ -291,21 +302,21 @@ func (idx *Index) Retain(repos []Repo) *Index {
 // current (by Repo.key), or entries whose repository details differ from
 // current.
 func (idx *Index) hasOther(keep map[string]bool, current map[string]Repo) bool {
-	for _, e := range idx.Entries {
-		if !keep[e.Repo.URL] {
+	for _, entry := range idx.Entries {
+		if !keep[entry.Repo.URL] {
 			return true
 		}
-		if r, ok := current[e.Repo.key()]; ok && r != e.Repo {
-			return true
-		}
-	}
-	for u := range idx.Errors {
-		if !keep[u] {
+		if repo, ok := current[entry.Repo.key()]; ok && repo != entry.Repo {
 			return true
 		}
 	}
-	for k := range idx.Scanned {
-		if _, ok := current[k]; !ok {
+	for repoURL := range idx.Errors {
+		if !keep[repoURL] {
+			return true
+		}
+	}
+	for key := range idx.Scanned {
+		if _, ok := current[key]; !ok {
 			return true
 		}
 	}
@@ -320,22 +331,22 @@ const ErrorRetry = time.Hour
 // than ErrorRetry ago.
 func (idx *Index) Missing(repos []Repo) []Repo {
 	var out []Repo
-	for _, r := range repos {
-		at, ok := idx.Scanned[r.key()]
-		_, failed := idx.Errors[r.URL]
-		if !ok || failed && time.Since(at) > ErrorRetry {
-			out = append(out, r)
+	for _, repo := range repos {
+		scannedAt, ok := idx.Scanned[repo.key()]
+		_, failed := idx.Errors[repo.URL]
+		if !ok || failed && time.Since(scannedAt) > ErrorRetry {
+			out = append(out, repo)
 		}
 	}
 	return out
 }
 
 func (idx *Index) sort() {
-	slices.SortStableFunc(idx.Entries, func(a, b Entry) int {
-		if c := strings.Compare(a.Repo.Name, b.Repo.Name); c != 0 {
-			return c
+	slices.SortStableFunc(idx.Entries, func(left, right Entry) int {
+		if order := strings.Compare(left.Repo.Name, right.Repo.Name); order != 0 {
+			return order
 		}
-		return strings.Compare(a.Path, b.Path)
+		return strings.Compare(left.Path, right.Path)
 	})
 }
 
@@ -347,37 +358,37 @@ func (idx *Index) Search(query string) []Entry {
 		return slices.Clone(idx.Entries)
 	}
 	type scored struct {
-		e     Entry
+		entry Entry
 		score int
 	}
 	var hits []scored
-	for _, e := range idx.Entries {
-		if score, ok := matchScore(e, terms); ok {
-			hits = append(hits, scored{e, score})
+	for _, entry := range idx.Entries {
+		if score, ok := matchScore(entry, terms); ok {
+			hits = append(hits, scored{entry, score})
 		}
 	}
 	sort.SliceStable(hits, func(i, j int) bool { return hits[i].score > hits[j].score })
 	out := make([]Entry, len(hits))
-	for i, h := range hits {
-		out[i] = h.e
+	for i, hit := range hits {
+		out[i] = hit.entry
 	}
 	return out
 }
 
-// matchScore scores e against the lowercase search terms. ok is false unless
-// every term matches.
-func matchScore(e Entry, terms []string) (score int, ok bool) {
-	name := strings.ToLower(e.Name)
-	hay := name + "\n" + strings.ToLower(e.Description) + "\n" + strings.ToLower(e.Repo.Name)
-	for _, t := range terms {
+// matchScore scores entry against the lowercase search terms. ok is false
+// unless every term matches.
+func matchScore(entry Entry, terms []string) (score int, ok bool) {
+	name := strings.ToLower(entry.Name)
+	haystack := name + "\n" + strings.ToLower(entry.Description) + "\n" + strings.ToLower(entry.Repo.Name)
+	for _, term := range terms {
 		switch {
-		case name == t:
+		case name == term:
 			score += 100
-		case strings.HasPrefix(name, t):
+		case strings.HasPrefix(name, term):
 			score += 50
-		case strings.Contains(name, t):
+		case strings.Contains(name, term):
 			score += 20
-		case strings.Contains(hay, t), licenseMatches(e.License, t):
+		case strings.Contains(haystack, term), licenseMatches(entry.License, term):
 			score++
 		default:
 			return 0, false
@@ -386,12 +397,12 @@ func matchScore(e Entry, terms []string) (score int, ok bool) {
 	return score, true
 }
 
-// licenseMatches reports whether the search term t names license: the whole
+// licenseMatches reports whether the search term names license: the whole
 // label, or its family without the version ("apache" for Apache-2.0, but
 // not "gpl" for LGPL-3.0).
-func licenseMatches(license, t string) bool {
-	l := strings.ToLower(license)
-	return l != "" && (l == t || strings.HasPrefix(l, t+"-"))
+func licenseMatches(license, term string) bool {
+	lower := strings.ToLower(license)
+	return lower != "" && (lower == term || strings.HasPrefix(lower, term+"-"))
 }
 
 // DefaultTTL is how long a cached index is considered fresh.
@@ -402,60 +413,60 @@ func IndexPath(cacheDir string) string { return filepath.Join(cacheDir, "index.j
 
 // LoadIndexAny reads a cached index regardless of its age and reports whether
 // it is younger than ttl. It returns a nil index when no usable cache exists.
-func LoadIndexAny(p string, ttl time.Duration) (idx *Index, fresh bool, err error) {
-	data, err := os.ReadFile(p)
+func LoadIndexAny(indexPath string, ttl time.Duration) (index *Index, fresh bool, err error) {
+	data, err := os.ReadFile(indexPath)
 	if errors.Is(err, fs.ErrNotExist) {
 		return nil, false, nil
 	}
 	if err != nil {
 		return nil, false, err
 	}
-	idx = &Index{}
-	if err := json.Unmarshal(data, idx); err != nil {
+	index = &Index{}
+	if err := json.Unmarshal(data, index); err != nil {
 		return nil, false, nil // corrupt cache: rebuild
 	}
 	// Caches written before Scanned existed: repositories with entries were
 	// indexed at build time. Errors are keyed by URL without the ref, so the
 	// Indexer marks failed repositories once it knows the configured refs;
 	// see finishLegacy.
-	idx.legacy = idx.Scanned == nil
-	idx.initMaps()
-	if idx.legacy {
-		for _, e := range idx.Entries {
-			idx.Scanned[e.Repo.key()] = idx.BuiltAt
+	index.legacy = index.Scanned == nil
+	index.initMaps()
+	if index.legacy {
+		for _, entry := range index.Entries {
+			index.Scanned[entry.Repo.key()] = index.BuiltAt
 		}
 	}
-	if idx.Format < IndexFormat {
+	if index.Format < IndexFormat {
 		// Served as is until the rebuild this triggers replaces it.
-		idx.Format, idx.BuiltAt = IndexFormat, time.Time{}
+		index.Format, index.BuiltAt = IndexFormat, time.Time{}
 	}
-	return idx, ttl <= 0 || time.Since(idx.BuiltAt) <= ttl, nil
+	return index, ttl <= 0 || time.Since(index.BuiltAt) <= ttl, nil
 }
 
 // Save writes the index cache atomically.
-func (idx *Index) Save(p string) error {
+func (idx *Index) Save(indexPath string) error {
 	data, err := json.Marshal(idx)
 	if err != nil {
 		return err
 	}
-	if err := os.MkdirAll(filepath.Dir(p), 0o755); err != nil {
+	if err := os.MkdirAll(filepath.Dir(indexPath), 0o755); err != nil {
 		return err
 	}
-	tmp, err := os.CreateTemp(filepath.Dir(p), ".index-*.json")
+	tempFile, err := os.CreateTemp(filepath.Dir(indexPath), ".index-*.json")
 	if err != nil {
 		return err
 	}
-	defer os.Remove(tmp.Name())
-	if _, err := tmp.Write(data); err != nil {
-		tmp.Close()
+	defer os.Remove(tempFile.Name())
+	if _, err := tempFile.Write(data); err != nil {
+		tempFile.Close()
 		return err
 	}
-	if err := tmp.Chmod(0o644); err != nil {
-		tmp.Close()
+	if err := tempFile.Chmod(0o644); err != nil {
+		tempFile.Close()
 		return err
 	}
-	if err := tmp.Close(); err != nil {
+	if err := tempFile.Close(); err != nil {
 		return err
 	}
-	return os.Rename(tmp.Name(), p)
+	return os.Rename(tempFile.Name(), indexPath)
 }

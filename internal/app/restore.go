@@ -12,90 +12,99 @@ import (
 	"github.com/Joessst-Dev/faehigkeiten/internal/source"
 )
 
-// Missing returns the managed skills of in that have no copy on disk, e.g.
-// after cloning a project whose skill directories are not committed.
-func Missing(in *install.Installer) []lock.Entry {
-	var out []lock.Entry
-	for _, e := range in.Lock.Skills {
-		if in.Missing(e) {
-			out = append(out, e)
+// Missing returns the managed skills of installer that have no copy on disk,
+// e.g. after cloning a project whose skill directories are not committed.
+func Missing(installer *install.Installer) []lock.Entry {
+	var missing []lock.Entry
+	for _, entry := range installer.Lock.Skills {
+		if installer.Missing(entry) {
+			missing = append(missing, entry)
 		}
 	}
-	return out
+	return missing
 }
 
-// Restore installs the missing skill e again as its lockfile entry records
-// it: from its source at its recorded commit (or the tip of its ref when it
+// Restore installs the missing skill entry again as its lockfile entry
+// records it: from its source at its recorded commit (or the tip of its ref when it
 // has none), for its agents, keeping its tracking mode and pin. With frozen,
 // it fails instead when the fetched skill differs from the recorded content.
 // The lockfile is not saved.
-func (a *App) Restore(ctx context.Context, in *install.Installer, e lock.Entry, frozen bool) (lock.Entry, error) {
-	if e.Source == "" {
-		return lock.Entry{}, fmt.Errorf("%s is managed without a source and cannot be restored", e.Name)
+func (a *App) Restore(ctx context.Context, installer *install.Installer, entry lock.Entry, frozen bool) (lock.Entry, error) {
+	if entry.Source == "" {
+		return lock.Entry{}, fmt.Errorf("%s is managed without a source and cannot be restored", entry.Name)
 	}
-	co, s, err := a.restoreSource(ctx, e)
+	checkout, restored, err := a.restoreSource(ctx, entry)
 	if err != nil {
-		return lock.Entry{}, fmt.Errorf("%s: %w", e.Name, err)
+		return lock.Entry{}, fmt.Errorf("%s: %w", entry.Name, err)
 	}
 	if frozen {
-		if err := checkFrozen(in, e, s); err != nil {
+		if err := checkFrozen(installer, entry, restored); err != nil {
 			return lock.Entry{}, err
 		}
 	}
-	var agents []agent.Agent
-	for _, id := range e.Agents {
-		if ag, ok := in.Registry.Get(id); ok {
-			agents = append(agents, ag)
-		}
+	agents, err := a.restoreAgents(installer, entry)
+	if err != nil {
+		return lock.Entry{}, err
 	}
-	if len(agents) == 0 {
-		if agents, err = a.Agents.Lookup(a.DefaultAgents(in.Target)); err != nil {
-			return lock.Entry{}, err
-		}
-	}
-	got, err := in.Install(install.Request{
-		Skill: s, Checkout: co, Agents: agents, Name: e.Name,
-		Tracking: install.RestoreTracking(e, s), Pinned: e.Pinned,
+	got, err := installer.Install(install.Request{
+		Skill: restored, Checkout: checkout, Agents: agents, Name: entry.Name,
+		Tracking: install.RestoreTracking(entry, restored), Pinned: entry.Pinned,
 	})
 	if err != nil {
 		return lock.Entry{}, err
 	}
-	if !e.InstalledAt.IsZero() {
-		got.InstalledAt = e.InstalledAt
-		in.Lock.Upsert(got)
+	if !entry.InstalledAt.IsZero() {
+		got.InstalledAt = entry.InstalledAt
+		installer.Lock.Upsert(got)
 	}
 	return got, nil
 }
 
-func (a *App) restoreSource(ctx context.Context, e lock.Entry) (*source.Checkout, skill.Skill, error) {
-	if e.Commit != "" {
-		return a.LoadCommit(ctx, e.Source, e.Ref, e.Path, e.Commit)
+// restoreAgents returns the agents entry is recorded for that installer
+// knows, or else the default agents of its target.
+func (a *App) restoreAgents(installer *install.Installer, entry lock.Entry) ([]agent.Agent, error) {
+	var agents []agent.Agent
+	for _, agentID := range entry.Agents {
+		if known, ok := installer.Registry.Get(agentID); ok {
+			agents = append(agents, known)
+		}
 	}
-	co, skills, err := a.Load(ctx, e.Source, e.Ref, false)
+	if len(agents) > 0 {
+		return agents, nil
+	}
+	return a.Agents.Lookup(a.DefaultAgents(installer.Target))
+}
+
+func (a *App) restoreSource(ctx context.Context, entry lock.Entry) (*source.Checkout, skill.Skill, error) {
+	if entry.Commit != "" {
+		return a.LoadCommit(ctx, entry.Source, entry.Ref, entry.Path, entry.Commit)
+	}
+	checkout, skills, err := a.Load(ctx, entry.Source, entry.Ref, false)
 	if err != nil {
 		return nil, skill.Skill{}, err
 	}
-	for _, s := range skills {
-		if e.Path != "" && s.Path == e.Path || e.Path == "" && install.DirName(s.Name) == e.Name {
-			return co, s, nil
+	for _, candidate := range skills {
+		if entry.Path != "" && candidate.Path == entry.Path || entry.Path == "" && install.DirName(candidate.Name) == entry.Name {
+			return checkout, candidate, nil
 		}
 	}
-	return nil, skill.Skill{}, fmt.Errorf("skill %q not found in %s", e.Path, source.DisplayName(co.URL))
+	return nil, skill.Skill{}, fmt.Errorf("skill %q not found in %s", entry.Path, source.DisplayName(checkout.URL))
 }
 
-// checkFrozen fails when s differs from what the lockfiles record for e.
-func checkFrozen(in *install.Installer, e lock.Entry, s skill.Skill) error {
-	if matches, recorded := in.Shared.MatchesRecorded(e.Name, s.Dir); recorded {
+// checkFrozen fails when restored differs from what the lockfiles record for
+// entry.
+func checkFrozen(installer *install.Installer, entry lock.Entry, restored skill.Skill) error {
+	if matches, recorded := installer.Shared.MatchesRecorded(entry.Name, restored.Dir); recorded {
 		if !matches {
-			return fmt.Errorf("%s differs from the content recorded in %s", e.Name, skillslock.ProjectFileName)
+			return fmt.Errorf("%s differs from the content recorded in %s", entry.Name, skillslock.ProjectFileName)
 		}
 		return nil
 	}
-	if e.Hash == "" {
-		return fmt.Errorf("%s has no recorded content hash to verify", e.Name)
+	if entry.Hash == "" {
+		return fmt.Errorf("%s has no recorded content hash to verify", entry.Name)
 	}
-	if got, err := skill.Hash(s.Dir); err != nil || got != e.Hash {
-		return fmt.Errorf("%s differs from the content recorded in %s", e.Name, lock.FileName)
+	if got, err := skill.Hash(restored.Dir); err != nil || got != entry.Hash {
+		return fmt.Errorf("%s differs from the content recorded in %s", entry.Name, lock.FileName)
 	}
 	return nil
 }

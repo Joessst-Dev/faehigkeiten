@@ -62,8 +62,8 @@ func (k Kind) String() string {
 // $XDG_STATE_HOME/skills/.skill-lock.json when XDG_STATE_HOME is set,
 // otherwise ~/.agents/.skill-lock.json.
 func GlobalPath(home string) string {
-	if d := os.Getenv("XDG_STATE_HOME"); d != "" {
-		return filepath.Join(d, "skills", GlobalFileName)
+	if stateHome := os.Getenv("XDG_STATE_HOME"); stateHome != "" {
+		return filepath.Join(stateHome, "skills", GlobalFileName)
 	}
 	return filepath.Join(home, ".agents", GlobalFileName)
 }
@@ -107,18 +107,18 @@ type Entry struct {
 
 // field names of the entries.
 const (
-	fSource            = "source"
-	fSourceType        = "sourceType"
-	fSourceURL         = "sourceUrl"
-	fRef               = "ref"
-	fCommit            = "commit"
-	fSkillPath         = "skillPath"
-	fSkillName         = "skillName"
-	fComputedHash      = "computedHash"
-	fComputedHashScope = "computedHashScope"
-	fSkillFolderHash   = "skillFolderHash"
-	fInstalledAt       = "installedAt"
-	fUpdatedAt         = "updatedAt"
+	fieldSource            = "source"
+	fieldSourceType        = "sourceType"
+	fieldSourceURL         = "sourceUrl"
+	fieldRef               = "ref"
+	fieldCommit            = "commit"
+	fieldSkillPath         = "skillPath"
+	fieldSkillName         = "skillName"
+	fieldComputedHash      = "computedHash"
+	fieldComputedHashScope = "computedHashScope"
+	fieldSkillFolderHash   = "skillFolderHash"
+	fieldInstalledAt       = "installedAt"
+	fieldUpdatedAt         = "updatedAt"
 )
 
 // ScopeSkillFile is the ComputedHashScope of a hash over the SKILL.md only.
@@ -132,67 +132,67 @@ func decodeEntry(data json.RawMessage) (Entry, error) {
 	if raw == nil {
 		return Entry{}, errors.New("entry is not an object")
 	}
-	e := Entry{raw: raw}
-	for name, dst := range map[string]*string{
-		fSource: &e.Source, fSourceType: &e.SourceType, fSourceURL: &e.SourceURL,
-		fRef: &e.Ref, fCommit: &e.Commit, fSkillPath: &e.SkillPath, fSkillName: &e.SkillName,
-		fComputedHash: &e.ComputedHash, fComputedHashScope: &e.ComputedHashScope,
-		fSkillFolderHash: &e.SkillFolderHash, fInstalledAt: &e.InstalledAt, fUpdatedAt: &e.UpdatedAt,
+	entry := Entry{raw: raw}
+	for name, target := range map[string]*string{
+		fieldSource: &entry.Source, fieldSourceType: &entry.SourceType, fieldSourceURL: &entry.SourceURL,
+		fieldRef: &entry.Ref, fieldCommit: &entry.Commit, fieldSkillPath: &entry.SkillPath, fieldSkillName: &entry.SkillName,
+		fieldComputedHash: &entry.ComputedHash, fieldComputedHashScope: &entry.ComputedHashScope,
+		fieldSkillFolderHash: &entry.SkillFolderHash, fieldInstalledAt: &entry.InstalledAt, fieldUpdatedAt: &entry.UpdatedAt,
 	} {
-		v, ok := raw[name]
+		value, ok := raw[name]
 		if !ok {
 			continue
 		}
 		// Fields of another type are kept as they are but not used.
-		_ = json.Unmarshal(v, dst)
+		_ = json.Unmarshal(value, target)
 	}
-	return e, nil
+	return entry, nil
 }
 
 // encode returns the entry's fields: those read, with the known ones set from
 // e. Required fields are always written, optional ones only when set.
-func (e Entry) encode(k Kind) map[string]json.RawMessage {
+func (e Entry) encode(kind Kind) map[string]json.RawMessage {
 	out := make(map[string]json.RawMessage, len(e.raw)+8)
-	for name, v := range e.raw {
-		out[name] = v
+	for name, value := range e.raw {
+		out[name] = value
 	}
-	set := func(name, v string, required bool) {
-		if v == "" && !required {
+	set := func(name, value string, required bool) {
+		if value == "" && !required {
 			delete(out, name)
 			return
 		}
-		out[name] = mustString(v)
+		out[name] = mustString(value)
 	}
-	set(fSource, e.Source, true)
-	set(fSourceType, e.SourceType, true)
-	set(fSourceURL, e.SourceURL, k == Global)
-	set(fRef, e.Ref, false)
-	set(fCommit, e.Commit, false)
-	set(fSkillPath, e.SkillPath, false)
-	set(fSkillName, e.SkillName, false)
-	if k == Project {
-		set(fComputedHash, e.ComputedHash, true)
-		set(fComputedHashScope, e.ComputedHashScope, false)
+	set(fieldSource, e.Source, true)
+	set(fieldSourceType, e.SourceType, true)
+	set(fieldSourceURL, e.SourceURL, kind == Global)
+	set(fieldRef, e.Ref, false)
+	set(fieldCommit, e.Commit, false)
+	set(fieldSkillPath, e.SkillPath, false)
+	set(fieldSkillName, e.SkillName, false)
+	if kind == Project {
+		set(fieldComputedHash, e.ComputedHash, true)
+		set(fieldComputedHashScope, e.ComputedHashScope, false)
 	} else {
-		set(fSkillFolderHash, e.SkillFolderHash, true)
-		set(fInstalledAt, e.InstalledAt, true)
-		set(fUpdatedAt, e.UpdatedAt, true)
+		set(fieldSkillFolderHash, e.SkillFolderHash, true)
+		set(fieldInstalledAt, e.InstalledAt, true)
+		set(fieldUpdatedAt, e.UpdatedAt, true)
 	}
 	return out
 }
 
-func mustString(s string) json.RawMessage {
-	var buf bytes.Buffer
-	enc := json.NewEncoder(&buf)
-	enc.SetEscapeHTML(false)
-	_ = enc.Encode(s) // strings always encode
-	return bytes.TrimRight(buf.Bytes(), "\n")
+func mustString(value string) json.RawMessage {
+	var encoded bytes.Buffer
+	encoder := json.NewEncoder(&encoded)
+	encoder.SetEscapeHTML(false)
+	_ = encoder.Encode(value) // strings always encode
+	return bytes.TrimRight(encoded.Bytes(), "\n")
 }
 
 // Fingerprint identifies the content of the entry as it is written to a
-// lockfile of kind k, so a change by another tool can be noticed.
-func (e Entry) Fingerprint(k Kind) string {
-	data, err := marshalCompact(e.encode(k))
+// lockfile of the given kind, so a change by another tool can be noticed.
+func (e Entry) Fingerprint(kind Kind) string {
+	data, err := marshalCompact(e.encode(kind))
 	if err != nil {
 		return ""
 	}
@@ -200,10 +200,10 @@ func (e Entry) Fingerprint(k Kind) string {
 	return hex.EncodeToString(sum[:16])
 }
 
-// Timestamp formats t like JavaScript's Date.toISOString, as the global
+// Timestamp formats instant like JavaScript's Date.toISOString, as the global
 // lockfile stores it.
-func Timestamp(t time.Time) string {
-	return t.UTC().Format("2006-01-02T15:04:05.000Z")
+func Timestamp(instant time.Time) string {
+	return instant.UTC().Format("2006-01-02T15:04:05.000Z")
 }
 
 // File is the content of a lockfile.
@@ -226,7 +226,7 @@ var ErrUnsupportedVersion = errors.New("unsupported lockfile version")
 
 // Parse decodes a lockfile. Entries that are not objects are kept but left
 // out of Skills.
-func Parse(data []byte, k Kind) (*File, error) {
+func Parse(data []byte, kind Kind) (*File, error) {
 	var top map[string]json.RawMessage
 	if err := json.Unmarshal(data, &top); err != nil {
 		return nil, err
@@ -239,46 +239,46 @@ func Parse(data []byte, k Kind) (*File, error) {
 	if err := json.Unmarshal(top["skills"], &skills); err != nil || skills == nil {
 		return nil, errors.New(`expected an object with "version" and "skills"`)
 	}
-	if version > k.version() {
-		return nil, fmt.Errorf("%w %d (expected %d)", ErrUnsupportedVersion, version, k.version())
+	if version > kind.version() {
+		return nil, fmt.Errorf("%w %d (expected %d)", ErrUnsupportedVersion, version, kind.version())
 	}
 	delete(top, "version")
 	delete(top, "skills")
-	f := &File{Kind: k, Version: version, Skills: map[string]Entry{}, skills: skills, top: top, dirty: map[string]bool{}}
-	for name, data := range skills {
-		if e, err := decodeEntry(data); err == nil {
-			f.Skills[name] = e
+	file := &File{Kind: kind, Version: version, Skills: map[string]Entry{}, skills: skills, top: top, dirty: map[string]bool{}}
+	for name, entryData := range skills {
+		if entry, err := decodeEntry(entryData); err == nil {
+			file.Skills[name] = entry
 		}
 	}
-	return f, nil
+	return file, nil
 }
 
-// New returns an empty lockfile of kind k.
-func New(k Kind) *File {
-	f := &File{Kind: k, Version: k.version(), Skills: map[string]Entry{}, skills: map[string]json.RawMessage{}, dirty: map[string]bool{}}
-	if k == Global {
-		f.top = map[string]json.RawMessage{"dismissed": json.RawMessage("{}")}
+// New returns an empty lockfile of the given kind.
+func New(kind Kind) *File {
+	file := &File{Kind: kind, Version: kind.version(), Skills: map[string]Entry{}, skills: map[string]json.RawMessage{}, dirty: map[string]bool{}}
+	if kind == Global {
+		file.top = map[string]json.RawMessage{"dismissed": json.RawMessage("{}")}
 	}
-	return f
+	return file
 }
 
-// Load reads the lockfile at p. It fails with an error wrapping
+// Load reads the lockfile at lockfilePath. It fails with an error wrapping
 // fs.ErrNotExist when there is none.
-func Load(p string, k Kind) (*File, error) {
-	data, err := os.ReadFile(p)
+func Load(lockfilePath string, kind Kind) (*File, error) {
+	data, err := os.ReadFile(lockfilePath)
 	if err != nil {
 		return nil, err
 	}
-	f, err := Parse(data, k)
+	file, err := Parse(data, kind)
 	if err != nil {
-		return nil, fmt.Errorf("parse %s: %w", p, err)
+		return nil, fmt.Errorf("parse %s: %w", lockfilePath, err)
 	}
-	return f, nil
+	return file, nil
 }
 
 // Set replaces the entry of name.
-func (f *File) Set(name string, e Entry) {
-	f.Skills[name] = e
+func (f *File) Set(name string, entry Entry) {
+	f.Skills[name] = entry
 	f.skills[name] = nil // encoded from Skills
 	f.dirty[name] = true
 }
@@ -296,8 +296,8 @@ func (f *File) Delete(name string) bool {
 // decoded, sorted.
 func (f *File) Names() []string {
 	names := make([]string, 0, len(f.skills))
-	for n := range f.skills {
-		names = append(names, n)
+	for name := range f.skills {
+		names = append(names, name)
 	}
 	sort.Strings(names)
 	return names
@@ -314,8 +314,8 @@ func (f *File) Has(name string) bool {
 func (f *File) Marshal() ([]byte, error) {
 	skills := make(map[string]json.RawMessage, len(f.skills))
 	for name, raw := range f.skills {
-		if e, ok := f.Skills[name]; ok && f.dirty[name] {
-			data, err := marshalCompact(e.encode(f.Kind))
+		if entry, ok := f.Skills[name]; ok && f.dirty[name] {
+			data, err := marshalCompact(entry.encode(f.Kind))
 			if err != nil {
 				return nil, err
 			}
@@ -324,8 +324,8 @@ func (f *File) Marshal() ([]byte, error) {
 		skills[name] = raw
 	}
 	top := make(map[string]any, len(f.top)+2)
-	for k, v := range f.top {
-		top[k] = v
+	for key, value := range f.top {
+		top[key] = value
 	}
 	top["version"] = f.Kind.version()
 	top["skills"] = skills
@@ -339,158 +339,170 @@ func (f *File) Marshal() ([]byte, error) {
 	if err != nil {
 		return nil, err
 	}
-	var buf bytes.Buffer
-	if err := json.Indent(&buf, data, "", "  "); err != nil {
+	var indented bytes.Buffer
+	if err := json.Indent(&indented, data, "", "  "); err != nil {
 		return nil, err
 	}
-	buf.WriteByte('\n')
-	return buf.Bytes(), nil
+	indented.WriteByte('\n')
+	return indented.Bytes(), nil
 }
 
-func marshalCompact(v any) ([]byte, error) {
-	var buf bytes.Buffer
-	enc := json.NewEncoder(&buf)
-	enc.SetEscapeHTML(false)
-	if err := enc.Encode(v); err != nil {
+func marshalCompact(value any) ([]byte, error) {
+	var encoded bytes.Buffer
+	encoder := json.NewEncoder(&encoded)
+	encoder.SetEscapeHTML(false)
+	if err := encoder.Encode(value); err != nil {
 		return nil, err
 	}
-	return bytes.TrimRight(buf.Bytes(), "\n"), nil
+	return bytes.TrimRight(encoded.Bytes(), "\n"), nil
 }
 
 // sortKeys re-encodes data with the keys of every object sorted, keeping
 // numbers as written.
 func sortKeys(data []byte) ([]byte, error) {
-	dec := json.NewDecoder(bytes.NewReader(data))
-	dec.UseNumber()
-	var v any
-	if err := dec.Decode(&v); err != nil {
+	decoder := json.NewDecoder(bytes.NewReader(data))
+	decoder.UseNumber()
+	var document any
+	if err := decoder.Decode(&document); err != nil {
 		return nil, err
 	}
-	var buf bytes.Buffer
-	if err := writeSorted(&buf, v); err != nil {
+	var sorted bytes.Buffer
+	if err := writeSorted(&sorted, document); err != nil {
 		return nil, err
 	}
-	return buf.Bytes(), nil
+	return sorted.Bytes(), nil
 }
 
-func writeSorted(buf *bytes.Buffer, v any) error {
-	switch v := v.(type) {
+func writeSorted(out *bytes.Buffer, value any) error {
+	switch typed := value.(type) {
 	case map[string]any:
-		keys := make([]string, 0, len(v))
-		for k := range v {
-			keys = append(keys, k)
-		}
-		// JavaScript compares UTF-16 code units, Go bytes; they agree
-		// outside the supplementary planes, which keys do not use.
-		sort.Strings(keys)
-		buf.WriteByte('{')
-		for i, k := range keys {
-			if i > 0 {
-				buf.WriteByte(',')
-			}
-			buf.Write(mustString(k))
-			buf.WriteByte(':')
-			if err := writeSorted(buf, v[k]); err != nil {
-				return err
-			}
-		}
-		buf.WriteByte('}')
+		return writeSortedObject(out, typed)
 	case []any:
-		buf.WriteByte('[')
-		for i, x := range v {
-			if i > 0 {
-				buf.WriteByte(',')
-			}
-			if err := writeSorted(buf, x); err != nil {
-				return err
-			}
-		}
-		buf.WriteByte(']')
+		return writeSortedArray(out, typed)
 	default:
-		data, err := marshalCompact(v)
+		data, err := marshalCompact(typed)
 		if err != nil {
 			return err
 		}
-		buf.Write(data)
+		out.Write(data)
 	}
 	return nil
 }
 
-// Create writes an empty lockfile of kind k at p. It fails with fs.ErrExist
-// when the file exists.
-func Create(p string, k Kind) error {
-	data, err := New(k).Marshal()
+// writeSortedObject writes object with its keys sorted.
+func writeSortedObject(out *bytes.Buffer, object map[string]any) error {
+	keys := make([]string, 0, len(object))
+	for key := range object {
+		keys = append(keys, key)
+	}
+	// JavaScript compares UTF-16 code units, Go bytes; they agree
+	// outside the supplementary planes, which keys do not use.
+	sort.Strings(keys)
+	out.WriteByte('{')
+	for i, key := range keys {
+		if i > 0 {
+			out.WriteByte(',')
+		}
+		out.Write(mustString(key))
+		out.WriteByte(':')
+		if err := writeSorted(out, object[key]); err != nil {
+			return err
+		}
+	}
+	out.WriteByte('}')
+	return nil
+}
+
+// writeSortedArray writes array with the keys of its objects sorted.
+func writeSortedArray(out *bytes.Buffer, array []any) error {
+	out.WriteByte('[')
+	for i, element := range array {
+		if i > 0 {
+			out.WriteByte(',')
+		}
+		if err := writeSorted(out, element); err != nil {
+			return err
+		}
+	}
+	out.WriteByte(']')
+	return nil
+}
+
+// Create writes an empty lockfile of the given kind at lockfilePath. It
+// fails with fs.ErrExist when the file exists.
+func Create(lockfilePath string, kind Kind) error {
+	data, err := New(kind).Marshal()
 	if err != nil {
 		return err
 	}
-	if err := os.MkdirAll(filepath.Dir(p), 0o755); err != nil {
+	if err := os.MkdirAll(filepath.Dir(lockfilePath), 0o755); err != nil {
 		return err
 	}
-	out, err := os.OpenFile(p, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0o644)
+	out, err := os.OpenFile(lockfilePath, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0o644)
 	if err != nil {
 		return err
 	}
 	_, err = out.Write(data)
-	if cerr := out.Close(); err == nil {
-		err = cerr
+	if closeErr := out.Close(); err == nil {
+		err = closeErr
 	}
 	if err != nil {
-		os.Remove(p)
+		os.Remove(lockfilePath)
 	}
 	return err
 }
 
-// Update reads the lockfile at p, applies change and writes it back, holding
-// the skills CLI's mutex so that neither tool loses the other's changes. A
-// missing file is created empty.
-func Update(p string, k Kind, change func(*File) error) error {
-	if err := os.MkdirAll(filepath.Dir(p), 0o755); err != nil {
+// Update reads the lockfile at lockfilePath, applies change and writes it
+// back, holding the skills CLI's mutex so that neither tool loses the other's
+// changes. A missing file is created empty.
+func Update(lockfilePath string, kind Kind, change func(*File) error) error {
+	if err := os.MkdirAll(filepath.Dir(lockfilePath), 0o755); err != nil {
 		return err
 	}
-	return withFileLock(p, func() error {
-		f, err := Load(p, k)
+	return withFileLock(lockfilePath, func() error {
+		file, err := Load(lockfilePath, kind)
 		if errors.Is(err, fs.ErrNotExist) {
-			f, err = New(k), nil
+			file, err = New(kind), nil
 		}
 		if err != nil {
 			return err
 		}
-		if err := change(f); err != nil {
+		if err := change(file); err != nil {
 			return err
 		}
-		data, err := f.Marshal()
+		data, err := file.Marshal()
 		if err != nil {
 			return err
 		}
-		return writeAtomic(p, data)
+		return writeAtomic(lockfilePath, data)
 	})
 }
 
-// writeAtomic replaces p with data through a temporary sibling. A symlinked
-// lockfile has its target replaced, not the link.
-func writeAtomic(p string, data []byte) error {
-	target := p
-	if t, err := filepath.EvalSymlinks(p); err == nil {
-		target = t
+// writeAtomic replaces lockfilePath with data through a temporary sibling. A
+// symlinked lockfile has its target replaced, not the link.
+func writeAtomic(lockfilePath string, data []byte) error {
+	target := lockfilePath
+	if resolved, err := filepath.EvalSymlinks(lockfilePath); err == nil {
+		target = resolved
 	}
-	perm := fs.FileMode(0o644)
-	if fi, err := os.Stat(target); err == nil {
-		perm = fi.Mode().Perm()
+	mode := fs.FileMode(0o644)
+	if fileInfo, err := os.Stat(target); err == nil {
+		mode = fileInfo.Mode().Perm()
 	}
-	tmp, err := os.CreateTemp(filepath.Dir(target), filepath.Base(target)+".*.tmp")
+	tempFile, err := os.CreateTemp(filepath.Dir(target), filepath.Base(target)+".*.tmp")
 	if err != nil {
 		return err
 	}
-	defer os.Remove(tmp.Name())
-	_, err = tmp.Write(data)
-	if cerr := tmp.Close(); err == nil {
-		err = cerr
+	defer os.Remove(tempFile.Name())
+	_, err = tempFile.Write(data)
+	if closeErr := tempFile.Close(); err == nil {
+		err = closeErr
 	}
 	if err != nil {
 		return err
 	}
-	if err := os.Chmod(tmp.Name(), perm); err != nil {
+	if err := os.Chmod(tempFile.Name(), mode); err != nil {
 		return err
 	}
-	return rename(tmp.Name(), target)
+	return rename(tempFile.Name(), target)
 }

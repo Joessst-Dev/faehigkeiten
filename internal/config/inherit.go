@@ -23,18 +23,18 @@ type BundleRef struct {
 
 // ParseBundleRef reads a bundle ref as it is written in short form: a bundle
 // name, or a source with an optional #bundle. The source is not normalized.
-func ParseBundleRef(s string) (BundleRef, error) {
-	s = strings.TrimSpace(s)
+func ParseBundleRef(text string) (BundleRef, error) {
+	text = strings.TrimSpace(text)
 	switch {
-	case s == "":
+	case text == "":
 		return BundleRef{}, errors.New("empty bundle reference")
-	case ValidateBundleName(s) == nil:
-		return BundleRef{Bundle: s}, nil
+	case ValidateBundleName(text) == nil:
+		return BundleRef{Bundle: text}, nil
 	}
-	if i := strings.LastIndex(s, "#"); i > 0 && ValidateBundleName(s[i+1:]) == nil {
-		return BundleRef{Source: s[:i], Bundle: s[i+1:]}, nil
+	if hashIndex := strings.LastIndex(text, "#"); hashIndex > 0 && ValidateBundleName(text[hashIndex+1:]) == nil {
+		return BundleRef{Source: text[:hashIndex], Bundle: text[hashIndex+1:]}, nil
 	}
-	return BundleRef{Source: s}, nil
+	return BundleRef{Source: text}, nil
 }
 
 // Local reports whether r names a saved bundle, or a bundle of the same bundle
@@ -46,14 +46,14 @@ func (r BundleRef) String() string {
 	if r.Local() {
 		return r.Bundle
 	}
-	s := source.DisplayName(r.Source)
+	description := source.DisplayName(r.Source)
 	if r.Ref != "" {
-		s += "@" + r.Ref
+		description += "@" + r.Ref
 	}
 	if r.Bundle != "" {
-		s += "#" + r.Bundle
+		description += "#" + r.Bundle
 	}
-	return s
+	return description
 }
 
 // key identifies r, ignoring case where names and sources do.
@@ -61,27 +61,27 @@ func (r BundleRef) key() string {
 	return strings.ToLower(r.Source) + "\x00" + r.Ref + "\x00" + strings.ToLower(r.Bundle)
 }
 
-// Same reports whether r and o name the same bundle.
-func (r BundleRef) Same(o BundleRef) bool { return r.key() == o.key() }
+// Same reports whether r and other name the same bundle.
+func (r BundleRef) Same(other BundleRef) bool { return r.key() == other.key() }
 
 // UnmarshalYAML reads the short form (see ParseBundleRef) or a mapping.
-func (r *BundleRef) UnmarshalYAML(n *yaml.Node) error {
-	if n.Kind == yaml.ScalarNode {
-		ref, err := ParseBundleRef(n.Value)
+func (r *BundleRef) UnmarshalYAML(node *yaml.Node) error {
+	if node.Kind == yaml.ScalarNode {
+		ref, err := ParseBundleRef(node.Value)
 		if err != nil {
-			return fmt.Errorf("line %d: %w", n.Line, err)
+			return fmt.Errorf("line %d: %w", node.Line, err)
 		}
 		*r = ref
 		return nil
 	}
 	type plain BundleRef
-	return n.Decode((*plain)(r))
+	return node.Decode((*plain)(r))
 }
 
 // MarshalYAML writes the short form when it reads back the same.
 func (r BundleRef) MarshalYAML() (any, error) {
-	if s := r.short(); s != "" {
-		return s, nil
+	if short := r.short(); short != "" {
+		return short, nil
 	}
 	type plain BundleRef
 	return plain(r), nil
@@ -92,17 +92,17 @@ func (r BundleRef) short() string {
 	if r.Ref != "" || strings.Contains(r.Source, "#") {
 		return ""
 	}
-	s := r.Source
+	short := r.Source
 	if r.Bundle != "" {
-		if s != "" {
-			s += "#"
+		if short != "" {
+			short += "#"
 		}
-		s += r.Bundle
+		short += r.Bundle
 	}
-	if got, err := ParseBundleRef(s); err != nil || got != r {
+	if parsed, err := ParseBundleRef(short); err != nil || parsed != r {
 		return ""
 	}
-	return s
+	return short
 }
 
 // BundleExclude drops inherited skills from a bundle: those with its name, and
@@ -115,26 +115,26 @@ type BundleExclude struct {
 
 // UnmarshalYAML reads a skill name, or a mapping that may name the source as
 // "source" in place of "url".
-func (e *BundleExclude) UnmarshalYAML(n *yaml.Node) error {
-	if n.Kind == yaml.ScalarNode {
-		*e = BundleExclude{Name: n.Value}
+func (e *BundleExclude) UnmarshalYAML(node *yaml.Node) error {
+	if node.Kind == yaml.ScalarNode {
+		*e = BundleExclude{Name: node.Value}
 		return nil
 	}
 	type plain BundleExclude
-	var v struct {
+	var decoded struct {
 		plain  `yaml:",inline"`
 		Source string `yaml:"source"`
 	}
-	if err := n.Decode(&v); err != nil {
+	if err := node.Decode(&decoded); err != nil {
 		return err
 	}
-	*e = BundleExclude(v.plain)
+	*e = BundleExclude(decoded.plain)
 	switch {
-	case v.Source == "":
+	case decoded.Source == "":
 	case e.URL != "":
-		return fmt.Errorf("line %d: excluded skill %s has both url and source", n.Line, e.Name)
+		return fmt.Errorf("line %d: excluded skill %s has both url and source", node.Line, e.Name)
 	default:
-		e.URL = v.Source
+		e.URL = decoded.Source
 	}
 	return nil
 }
@@ -148,41 +148,41 @@ func (e BundleExclude) MarshalYAML() (any, error) {
 	return plain(e), nil
 }
 
-// Matches reports whether s is excluded by e.
-func (e BundleExclude) Matches(s BundleSkill) bool {
-	return (e.Name == "" || strings.EqualFold(e.Name, s.Name)) &&
-		(e.URL == "" || strings.EqualFold(e.URL, s.URL)) &&
-		(e.Path == "" || cleanSkillPath(e.Path) == s.Path)
+// Matches reports whether skill is excluded by e.
+func (e BundleExclude) Matches(skill BundleSkill) bool {
+	return (e.Name == "" || strings.EqualFold(e.Name, skill.Name)) &&
+		(e.URL == "" || strings.EqualFold(e.URL, skill.URL)) &&
+		(e.Path == "" || cleanSkillPath(e.Path) == skill.Path)
 }
 
 // String describes e for messages.
 func (e BundleExclude) String() string {
-	s := e.Name
+	description := e.Name
 	if e.Path != "" {
-		if s != "" {
-			s += " "
+		if description != "" {
+			description += " "
 		}
-		s += "at " + cleanSkillPath(e.Path)
+		description += "at " + cleanSkillPath(e.Path)
 	}
 	if e.URL != "" {
-		s += " from " + source.DisplayName(e.URL)
+		description += " from " + source.DisplayName(e.URL)
 	}
-	return s
+	return description
 }
 
-// ExcludeFor returns an exclusion of the skill s: by its name, and by its
-// source and path too when the bundle has other skills of that name.
-func ExcludeFor(s BundleSkill, all []BundleSkill) BundleExclude {
-	n := 0
-	for _, x := range all {
-		if strings.EqualFold(x.Name, s.Name) {
-			n++
+// ExcludeFor returns an exclusion of skill: by its name, and by its source
+// and path too when the bundle has other skills of that name.
+func ExcludeFor(skill BundleSkill, all []BundleSkill) BundleExclude {
+	sameNameCount := 0
+	for _, other := range all {
+		if strings.EqualFold(other.Name, skill.Name) {
+			sameNameCount++
 		}
 	}
-	if n > 1 {
-		return BundleExclude{Name: s.Name, URL: s.URL, Path: s.Path}
+	if sameNameCount > 1 {
+		return BundleExclude{Name: skill.Name, URL: skill.URL, Path: skill.Path}
 	}
-	return BundleExclude{Name: s.Name}
+	return BundleExclude{Name: skill.Name}
 }
 
 // Inherits reports whether b extends other bundles.
@@ -197,36 +197,37 @@ func CycleError(chain []string) error {
 	return fmt.Errorf("%w: %s", ErrBundleCycle, strings.Join(chain, " → "))
 }
 
-// checkExtends checks the parents and exclusions of b, and normalizes the
+// checkExtends checks the parents and exclusions of bundle, and normalizes the
 // paths of its exclusions.
-func checkExtends(b *Bundle) error {
-	for i, r := range b.Extends {
+func checkExtends(bundle *Bundle) error {
+	for i, parent := range bundle.Extends {
 		switch {
-		case r.Bundle == "" && r.Source == "":
-			return fmt.Errorf("bundle %s: parent %d names no bundle", b.Name, i+1)
-		case r.Local() && r.Ref != "":
-			return fmt.Errorf("bundle %s: parent %s has a ref but no source", b.Name, r)
-		case r.Local() && strings.EqualFold(r.Bundle, b.Name):
-			return fmt.Errorf("bundle %s cannot extend itself", b.Name)
-		case slices.ContainsFunc(b.Extends[:i], r.Same):
-			return fmt.Errorf("bundle %s extends %s twice", b.Name, r)
+		case parent.Bundle == "" && parent.Source == "":
+			return fmt.Errorf("bundle %s: parent %d names no bundle", bundle.Name, i+1)
+		case parent.Local() && parent.Ref != "":
+			return fmt.Errorf("bundle %s: parent %s has a ref but no source", bundle.Name, parent)
+		case parent.Local() && strings.EqualFold(parent.Bundle, bundle.Name):
+			return fmt.Errorf("bundle %s cannot extend itself", bundle.Name)
+		case slices.ContainsFunc(bundle.Extends[:i], parent.Same):
+			return fmt.Errorf("bundle %s extends %s twice", bundle.Name, parent)
 		}
-		if r.Bundle != "" {
-			if err := ValidateBundleName(r.Bundle); err != nil {
-				return fmt.Errorf("bundle %s: parent %s: %w", b.Name, r, err)
-			}
+		if parent.Bundle == "" {
+			continue
+		}
+		if err := ValidateBundleName(parent.Bundle); err != nil {
+			return fmt.Errorf("bundle %s: parent %s: %w", bundle.Name, parent, err)
 		}
 	}
-	for i := range b.Exclude {
-		e := &b.Exclude[i]
-		if e.Path != "" {
-			e.Path = cleanSkillPath(e.Path)
+	for i := range bundle.Exclude {
+		exclusion := &bundle.Exclude[i]
+		if exclusion.Path != "" {
+			exclusion.Path = cleanSkillPath(exclusion.Path)
 		}
 		switch {
-		case e.Name == "" && e.Path == "":
-			return fmt.Errorf("bundle %s: excluded skill %d has neither a name nor a path", b.Name, i+1)
-		case slices.Contains(b.Exclude[:i], *e):
-			return fmt.Errorf("bundle %s excludes %s twice", b.Name, e)
+		case exclusion.Name == "" && exclusion.Path == "":
+			return fmt.Errorf("bundle %s: excluded skill %d has neither a name nor a path", bundle.Name, i+1)
+		case slices.Contains(bundle.Exclude[:i], *exclusion):
+			return fmt.Errorf("bundle %s excludes %s twice", bundle.Name, exclusion)
 		}
 	}
 	return nil
@@ -236,49 +237,53 @@ func checkExtends(b *Bundle) error {
 // bundles find returns, and returns the chain of names back to a bundle it
 // already passed, or nil. Parents that are not found end a branch.
 func findCycle(start string, find func(name string) (Bundle, bool)) []string {
-	var walk func(chain []string) []string
-	walk = func(chain []string) []string {
-		b, ok := find(chain[len(chain)-1])
-		if !ok {
-			return nil
-		}
-		for _, r := range b.Extends {
-			if !r.Local() {
-				continue
-			}
-			p, ok := find(r.Bundle)
-			if !ok {
-				continue
-			}
-			next := append(slices.Clone(chain), p.Name)
-			if slices.ContainsFunc(chain, func(n string) bool { return strings.EqualFold(n, p.Name) }) {
-				return next[slices.IndexFunc(chain, func(n string) bool { return strings.EqualFold(n, p.Name) }):]
-			}
-			if c := walk(next); c != nil {
-				return c
-			}
-		}
+	first, ok := find(start)
+	if !ok {
 		return nil
 	}
-	if b, ok := find(start); ok {
-		return walk([]string{b.Name})
+	return walkCycleChain([]string{first.Name}, find)
+}
+
+// walkCycleChain follows the local parents of the last bundle of chain, the
+// names findCycle passed so far, and returns the part of the chain that leads
+// back to a bundle it already passed, or nil.
+func walkCycleChain(chain []string, find func(name string) (Bundle, bool)) []string {
+	bundle, ok := find(chain[len(chain)-1])
+	if !ok {
+		return nil
+	}
+	for _, parentRef := range bundle.Extends {
+		if !parentRef.Local() {
+			continue
+		}
+		parent, ok := find(parentRef.Bundle)
+		if !ok {
+			continue
+		}
+		next := append(slices.Clone(chain), parent.Name)
+		if seen := slices.IndexFunc(chain, func(name string) bool { return strings.EqualFold(name, parent.Name) }); seen >= 0 {
+			return next[seen:]
+		}
+		if cycle := walkCycleChain(next, find); cycle != nil {
+			return cycle
+		}
 	}
 	return nil
 }
 
-// checkCycle rejects b, as it would replace the saved bundle of its name, if
-// it closes a cycle of local parents. The caller holds c.mu.
-func (c *Config) checkCycle(b Bundle) error {
+// checkCycle rejects bundle, as it would replace the saved bundle of its name,
+// if it closes a cycle of local parents. The caller holds c.mu.
+func (c *Config) checkCycle(bundle Bundle) error {
 	find := func(name string) (Bundle, bool) {
-		if strings.EqualFold(name, b.Name) {
-			return b, true
+		if strings.EqualFold(name, bundle.Name) {
+			return bundle, true
 		}
-		if i := c.bundleIndex(name); i >= 0 {
-			return c.bundles[i], true
+		if index := c.bundleIndex(name); index >= 0 {
+			return c.bundles[index], true
 		}
 		return Bundle{}, false
 	}
-	if chain := findCycle(b.Name, find); chain != nil {
+	if chain := findCycle(bundle.Name, find); chain != nil {
 		return CycleError(chain)
 	}
 	return nil
@@ -289,42 +294,42 @@ func (c *Config) checkCycle(b Bundle) error {
 func (c *Config) SetBundleExtends(name string, refs []BundleRef) error {
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	i := c.bundleIndex(name)
-	if i < 0 {
+	index := c.bundleIndex(name)
+	if index < 0 {
 		return fmt.Errorf("%w: %s", ErrBundleNotFound, name)
 	}
-	b := c.bundles[i].clone()
-	if b.Linked() {
-		return LinkedError(b)
+	bundle := c.bundles[index].clone()
+	if bundle.Linked() {
+		return LinkedError(bundle)
 	}
-	b.Extends = slices.Clone(refs)
-	if err := checkExtends(&b); err != nil {
+	bundle.Extends = slices.Clone(refs)
+	if err := checkExtends(&bundle); err != nil {
 		return err
 	}
-	if err := c.checkCycle(b); err != nil {
+	if err := c.checkCycle(bundle); err != nil {
 		return err
 	}
-	c.bundles[i] = b
+	c.bundles[index] = bundle
 	return nil
 }
 
 // SetBundleExclude replaces the exclusions of the bundle named name.
-func (c *Config) SetBundleExclude(name string, ex []BundleExclude) error {
+func (c *Config) SetBundleExclude(name string, exclusions []BundleExclude) error {
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	i := c.bundleIndex(name)
-	if i < 0 {
+	index := c.bundleIndex(name)
+	if index < 0 {
 		return fmt.Errorf("%w: %s", ErrBundleNotFound, name)
 	}
-	b := c.bundles[i].clone()
-	if b.Linked() {
-		return LinkedError(b)
+	bundle := c.bundles[index].clone()
+	if bundle.Linked() {
+		return LinkedError(bundle)
 	}
-	b.Exclude = slices.Clone(ex)
-	if err := checkExtends(&b); err != nil {
+	bundle.Exclude = slices.Clone(exclusions)
+	if err := checkExtends(&bundle); err != nil {
 		return err
 	}
-	c.bundles[i] = b
+	c.bundles[index] = bundle
 	return nil
 }
 
@@ -333,44 +338,60 @@ func (c *Config) SetBundleExclude(name string, ex []BundleExclude) error {
 func (c *Config) Extenders(name string) []string {
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	var out []string
-	for _, b := range c.bundles {
-		if slices.ContainsFunc(b.Extends, func(r BundleRef) bool { return r.Local() && strings.EqualFold(r.Bundle, name) }) {
-			out = append(out, b.Name)
+	var extenders []string
+	for _, bundle := range c.bundles {
+		if slices.ContainsFunc(bundle.Extends, func(parent BundleRef) bool { return parent.Local() && strings.EqualFold(parent.Bundle, name) }) {
+			extenders = append(extenders, bundle.Name)
 		}
 	}
-	return out
+	return extenders
 }
 
-// renameRefs changes local parents named old to name in bs.
-func renameRefs(bs []Bundle, old, name string) {
-	for i := range bs {
-		for j, r := range bs[i].Extends {
-			if r.Local() && strings.EqualFold(r.Bundle, old) {
-				bs[i].Extends[j].Bundle = name
-			}
-		}
+// renameRefs changes local parents named oldName to newName in bundles.
+func renameRefs(bundles []Bundle, oldName, newName string) {
+	for i := range bundles {
+		renameLocalParents(bundles[i].Extends, oldName, newName)
 	}
 }
 
-// checkFileExtends checks that the local parents of the bundles of f are
-// bundles of f, and that none extend each other.
-func checkFileExtends(f BundleFile) error {
-	for _, b := range f.Bundles {
-		for _, r := range b.Extends {
-			if !r.Local() {
-				continue
-			}
-			if _, ok := f.Find(r.Bundle); !ok {
-				if !f.Multi {
-					return fmt.Errorf("bundle %s extends %s, but the bundle file defines no other bundle: name a bundle repository, as <repository>#<bundle>", b.Name, r.Bundle)
-				}
-				return fmt.Errorf("bundle %s extends %s, which the bundle file does not define (it has %s)", b.Name, r.Bundle, strings.Join(f.Names(), ", "))
-			}
+// renameLocalParents changes the local parents named oldName to newName in
+// parents, in place.
+func renameLocalParents(parents []BundleRef, oldName, newName string) {
+	for i, parent := range parents {
+		if parent.Local() && strings.EqualFold(parent.Bundle, oldName) {
+			parents[i].Bundle = newName
 		}
-		if chain := findCycle(b.Name, f.Find); chain != nil {
+	}
+}
+
+// checkFileExtends checks that the local parents of the bundles of file are
+// bundles of file, and that none extend each other.
+func checkFileExtends(file BundleFile) error {
+	for _, bundle := range file.Bundles {
+		if err := checkFileParents(file, bundle); err != nil {
+			return err
+		}
+		if chain := findCycle(bundle.Name, file.Find); chain != nil {
 			return CycleError(chain)
 		}
+	}
+	return nil
+}
+
+// checkFileParents checks that the local parents of bundle are bundles of
+// file.
+func checkFileParents(file BundleFile, bundle Bundle) error {
+	for _, parent := range bundle.Extends {
+		if !parent.Local() {
+			continue
+		}
+		if _, ok := file.Find(parent.Bundle); ok {
+			continue
+		}
+		if !file.Multi {
+			return fmt.Errorf("bundle %s extends %s, but the bundle file defines no other bundle: name a bundle repository, as <repository>#<bundle>", bundle.Name, parent.Bundle)
+		}
+		return fmt.Errorf("bundle %s extends %s, which the bundle file does not define (it has %s)", bundle.Name, parent.Bundle, strings.Join(file.Names(), ", "))
 	}
 	return nil
 }

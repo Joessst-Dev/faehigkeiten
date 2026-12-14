@@ -1,17 +1,44 @@
 version: "2"
 
+# Sections 2 and 4 of the go-conventions skill (.claude/skills/go-conventions/SKILL.md):
+# functions under 80 lines, at most 2 levels of nesting, low cognitive complexity.
 linters:
   default: standard
   enable:
+    - funlen
+    - gocognit
     - misspell
+    - nestif
+    - revive
     - unconvert
+  settings:
+    funlen:
+      lines: 80
+      statements: -1
+      ignore-comments: true
+    gocognit:
+      min-complexity: 20
+    revive:
+      rules:
+        - name: max-control-nesting
+          arguments: [2]
   exclusions:
     presets:
       - std-error-handling
+    paths:
+      - \.claude/
     rules:
       - path: _test\.go
-        linters: [errcheck]
+        linters: [errcheck, funlen]
 
 formatters:
   enable:
     - gofmt
+    - goimports
+  settings:
+    goimports:
+      local-prefixes:
+        - github.com/Joessst-Dev/faehigkeiten
+  exclusions:
+    paths:
+      - \.claude/

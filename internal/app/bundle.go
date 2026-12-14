@@ -37,61 +37,61 @@ type BundleItem struct {
 // pin, like installing a skill without a version does.
 func (it BundleItem) Selector() Selector { return Selector{Version: it.Entry.Version} }
 
-// LoadBundle fetches the sources of the skills of b, each source and ref only
-// once, and finds every skill in its source: by path, or by name when the
-// skill moved. The items are in the order of b's skills; failures are
+// LoadBundle fetches the sources of the skills of bundle, each source and ref
+// only once, and finds every skill in its source: by path, or by name when the
+// skill moved. The items are in the order of the bundle's skills; failures are
 // reported per item.
 //
 // The bundle is expanded first (see ExpandBundle): it is returned resolved,
 // with the skills it installs, and the items include its inherited skills and,
 // after the others, those it excludes. The error reports a bundle repository,
 // bundle file or parent that could not be read.
-func (a *App) LoadBundle(ctx context.Context, b config.Bundle, refresh bool) (config.Bundle, []BundleItem, error) {
-	return a.loadBundle(a.newExpander(ctx, refresh, false), b)
+func (a *App) LoadBundle(ctx context.Context, bundle config.Bundle, refresh bool) (config.Bundle, []BundleItem, error) {
+	return a.loadBundle(a.newExpander(ctx, refresh, false), bundle)
 }
 
-// loadBundle is LoadBundle with the expander x, whose sources it shares.
-func (a *App) loadBundle(x *expander, b config.Bundle) (config.Bundle, []BundleItem, error) {
-	ex, err := x.root(b)
+// loadBundle is LoadBundle with bundleExpander, whose sources it shares.
+func (a *App) loadBundle(bundleExpander *expander, bundle config.Bundle) (config.Bundle, []BundleItem, error) {
+	expanded, err := bundleExpander.root(bundle)
 	if err != nil {
-		if ex != nil {
-			b = ex.Bundle
+		if expanded != nil {
+			bundle = expanded.Bundle
 		}
-		return b, nil, err
+		return bundle, nil, err
 	}
-	entries := make([]ExpandedSkill, 0, len(ex.Bundle.Skills)+len(ex.Excluded))
-	for i, s := range ex.Bundle.Skills {
-		entries = append(entries, ExpandedSkill{Skill: s, From: ex.From[i]})
+	entries := make([]ExpandedSkill, 0, len(expanded.Bundle.Skills)+len(expanded.Excluded))
+	for i, bundleSkill := range expanded.Bundle.Skills {
+		entries = append(entries, ExpandedSkill{Skill: bundleSkill, From: expanded.From[i]})
 	}
-	entries = append(entries, ex.Excluded...)
+	entries = append(entries, expanded.Excluded...)
 	items := make([]BundleItem, len(entries))
-	for i, e := range entries {
-		bs := e.Skill
-		items[i].Entry, items[i].From, items[i].Excluded = bs, e.From, i >= len(ex.Bundle.Skills)
+	for i, entry := range entries {
+		bundleSkill := entry.Skill
+		items[i].Entry, items[i].From, items[i].Excluded = bundleSkill, entry.From, i >= len(expanded.Bundle.Skills)
 		// The skills of a bundle repository itself come from its checkout,
-		// which x loaded with the same source and ref.
-		co, skills, err := x.src.load(x.ctx, bs.URL, bs.Ref)
+		// which the expander loaded with the same source and ref.
+		checkout, skills, err := bundleExpander.sources.load(bundleExpander.ctx, bundleSkill.URL, bundleSkill.Ref)
 		if err != nil {
 			items[i].Err = err
 			continue
 		}
-		items[i].Checkout = co
-		items[i].Skill, items[i].Err = findBundleSkill(skills, bs)
+		items[i].Checkout = checkout
+		items[i].Skill, items[i].Err = findBundleSkill(skills, bundleSkill)
 	}
-	return ex.Bundle, items, nil
+	return expanded.Bundle, items, nil
 }
 
-// ResolveBundle returns b expanded (see ExpandBundle): a linked bundle with the
+// ResolveBundle returns bundle expanded (see ExpandBundle): a linked bundle with the
 // skills of the bundle file of its source, fetched again when refresh is set,
 // and a bundle that extends others with their skills. A local description of
 // a linked bundle takes precedence over the one in the file, and a bundle
 // without a name gets the file's.
-func (a *App) ResolveBundle(ctx context.Context, b config.Bundle, refresh bool) (config.Bundle, error) {
-	ex, err := a.ExpandBundle(ctx, b, refresh)
+func (a *App) ResolveBundle(ctx context.Context, bundle config.Bundle, refresh bool) (config.Bundle, error) {
+	expanded, err := a.ExpandBundle(ctx, bundle, refresh)
 	if err != nil {
-		return b, err
+		return bundle, err
 	}
-	return ex.Bundle, nil
+	return expanded.Bundle, nil
 }
 
 // BundleRepo is a bundle repository with the bundles of its bundle file.
@@ -105,25 +105,25 @@ type BundleRepo struct {
 	File config.BundleFile
 }
 
-// ReadBundleRepo fetches the bundle repository src at the branch or tag ref
-// ("" for the default branch), updating a cached clone when refresh is set,
+// ReadBundleRepo fetches the bundle repository sourceURL at the branch or tag
+// ref ("" for the default branch), updating a cached clone when refresh is set,
 // and reads its bundle file.
-func (a *App) ReadBundleRepo(ctx context.Context, src, ref string, refresh bool) (*BundleRepo, error) {
-	co, _, err := a.Load(ctx, src, ref, refresh)
+func (a *App) ReadBundleRepo(ctx context.Context, sourceURL, ref string, refresh bool) (*BundleRepo, error) {
+	checkout, _, err := a.Load(ctx, sourceURL, ref, refresh)
 	if err != nil {
 		return nil, err
 	}
-	return newBundleRepo(src, ref, co)
+	return newBundleRepo(sourceURL, ref, checkout)
 }
 
-// newBundleRepo reads the bundle file of the checkout co of src, fetched with
-// the branch or tag ref.
-func newBundleRepo(src, ref string, co *source.Checkout) (*BundleRepo, error) {
-	file, err := ReadBundleFile(co, ref)
+// newBundleRepo reads the bundle file of checkout, the checkout of sourceURL
+// fetched with the branch or tag ref.
+func newBundleRepo(sourceURL, ref string, checkout *source.Checkout) (*BundleRepo, error) {
+	file, err := ReadBundleFile(checkout, ref)
 	if err != nil {
 		return nil, err
 	}
-	return &BundleRepo{Src: src, Checkout: co, Ref: ref, File: file}, nil
+	return &BundleRepo{Src: sourceURL, Checkout: checkout, Ref: ref, File: file}, nil
 }
 
 // Name describes the repository, as owner/repo.
@@ -138,46 +138,48 @@ func (r *BundleRepo) Bundle(name string) (config.Bundle, error) {
 		}
 		return config.Bundle{}, fmt.Errorf("%s defines several bundles (%s): name one as %s#<bundle>", r.Name(), strings.Join(r.File.Names(), ", "), r.Src)
 	}
-	if b, ok := r.File.Find(name); ok {
-		return b, nil
+	if bundle, ok := r.File.Find(name); ok {
+		return bundle, nil
 	}
 	return config.Bundle{}, fmt.Errorf("%s defines no bundle %s (it has %s)", r.Name(), name, strings.Join(r.File.Names(), ", "))
 }
 
-// Link returns the bundle linked to b of the repository, named name or else
-// as b is.
-func (r *BundleRepo) Link(b config.Bundle, name string) (config.Bundle, error) {
-	name = cmp.Or(name, b.Name)
+// Link returns the bundle linked to bundle of the repository, named name or
+// else as bundle is.
+func (r *BundleRepo) Link(bundle config.Bundle, name string) (config.Bundle, error) {
+	name = cmp.Or(name, bundle.Name)
 	if err := config.ValidateBundleName(name); err != nil {
 		return config.Bundle{}, err
 	}
-	l := config.Bundle{Name: name, Source: r.Checkout.URL, Ref: r.Ref}
+	linked := config.Bundle{Name: name, Source: r.Checkout.URL, Ref: r.Ref}
 	if r.File.Multi {
-		l.RepoBundle = b.Name
+		linked.RepoBundle = bundle.Name
 	}
-	return l, nil
+	return linked, nil
 }
 
-// Resolve returns the bundle b linked to the repository with the skills,
-// parents and exclusions of its bundle in the bundle file, not expanded. A local description of b takes precedence
-// over the one in the file, and a bundle without a name gets the file's.
-func (r *BundleRepo) Resolve(b config.Bundle) (config.Bundle, error) {
-	fb, err := r.Bundle(b.RepoBundle)
+// Resolve returns bundle, linked to the repository, with the skills, parents
+// and exclusions of its bundle in the bundle file, not expanded. A local
+// description of bundle takes precedence over the one in the file, and a
+// bundle without a name gets the file's.
+func (r *BundleRepo) Resolve(bundle config.Bundle) (config.Bundle, error) {
+	fileBundle, err := r.Bundle(bundle.RepoBundle)
 	if err != nil {
-		return b, err
+		return bundle, err
 	}
-	b.Skills, b.Extends, b.Exclude = fb.Skills, fb.Extends, fb.Exclude
-	b.Description = cmp.Or(b.Description, fb.Description)
-	b.Name = cmp.Or(b.Name, fb.Name)
-	return b, nil
+	bundle.Skills, bundle.Extends, bundle.Exclude = fileBundle.Skills, fileBundle.Extends, fileBundle.Exclude
+	bundle.Description = cmp.Or(bundle.Description, fileBundle.Description)
+	bundle.Name = cmp.Or(bundle.Name, fileBundle.Name)
+	return bundle, nil
 }
 
-// ReadBundleFile reads the bundle file of the bundle repository co, fetched
-// with the branch or tag ref ("" for the default branch). Skills without a
-// url become skills of co at ref; other urls are normalized, and in a local
-// bundle directory paths starting with ./ or ../ are relative to it.
-func ReadBundleFile(co *source.Checkout, ref string) (config.BundleFile, error) {
-	return readBundleFile(co, ref, rulesOf(co.URL))
+// ReadBundleFile reads the bundle file of the bundle repository checkout,
+// fetched with the branch or tag ref ("" for the default branch). Skills
+// without a url become skills of the checkout at ref; other urls are
+// normalized, and in a local bundle directory paths starting with ./ or ../
+// are relative to it.
+func ReadBundleFile(checkout *source.Checkout, ref string) (config.BundleFile, error) {
+	return readBundleFile(checkout, ref, rulesOf(checkout.URL))
 }
 
 // sourceRules are the sources the bundle file of a bundle repository may
@@ -195,20 +197,21 @@ const (
 	rulesDir
 )
 
-// rulesOf returns the rules for the bundle file of the bundle repository src.
-func rulesOf(src string) sourceRules {
+// rulesOf returns the rules for the bundle file of the bundle repository
+// sourceURL.
+func rulesOf(sourceURL string) sourceRules {
 	switch {
-	case source.IsLocal(src):
+	case source.IsLocal(sourceURL):
 		return rulesDir
-	case source.IsFileURL(src):
+	case source.IsFileURL(sourceURL):
 		return rulesFileURL
 	}
 	return rulesRemote
 }
 
-func readBundleFile(co *source.Checkout, ref string, rules sourceRules) (config.BundleFile, error) {
-	repo := source.DisplayName(co.URL)
-	found := config.BundleFilesIn(co.Dir)
+func readBundleFile(checkout *source.Checkout, ref string, rules sourceRules) (config.BundleFile, error) {
+	repo := source.DisplayName(checkout.URL)
+	found := config.BundleFilesIn(checkout.Dir)
 	switch len(found) {
 	case 0:
 		return config.BundleFile{}, fmt.Errorf("%s is not a bundle repository: it has no %s", repo, strings.Join(config.BundleFileNames, ", "))
@@ -216,69 +219,104 @@ func readBundleFile(co *source.Checkout, ref string, rules sourceRules) (config.
 	default:
 		return config.BundleFile{}, fmt.Errorf("%s has several bundle files (%s): keep one", repo, strings.Join(found, ", "))
 	}
-	data, err := os.ReadFile(filepath.Join(co.Dir, found[0]))
+	data, err := os.ReadFile(filepath.Join(checkout.Dir, found[0]))
 	if err != nil {
 		return config.BundleFile{}, err
 	}
-	f, err := config.ParseBundleFile(data, filepath.Base(filepath.FromSlash(repo)))
+	file, err := config.ParseBundleFile(data, filepath.Base(filepath.FromSlash(repo)))
 	if err != nil {
 		return config.BundleFile{}, fmt.Errorf("%s of %s: %w", found[0], repo, err)
 	}
-	for _, b := range f.Bundles {
-		for i := range b.Extends {
-			r := &b.Extends[i]
-			if r.Local() {
-				continue
-			}
-			if r.Source, err = bundleSkillSource(co, r.Source, rules); err != nil {
-				return config.BundleFile{}, fmt.Errorf("%s of %s: bundle %s extends %s: %w", found[0], repo, b.Name, r, err)
-			}
-		}
-		for i := range b.Exclude {
-			e := &b.Exclude[i]
-			if e.URL == "" {
-				// Like a skill without a url, an exclusion by path
-				// means this repository; one by name alone matches
-				// the skill from any source.
-				if e.Path != "" {
-					e.URL = co.URL
-				}
-				continue
-			}
-			if e.URL, err = bundleSkillSource(co, e.URL, rules); err != nil {
-				return config.BundleFile{}, fmt.Errorf("%s of %s: bundle %s excludes %s: %w", found[0], repo, b.Name, e.Name, err)
-			}
-		}
-		for i := range b.Skills {
-			s := &b.Skills[i]
-			if s.URL == "" {
-				s.URL, s.Ref = co.URL, ref
-				continue
-			}
-			if s.URL, err = bundleSkillSource(co, s.URL, rules); err != nil {
-				return config.BundleFile{}, fmt.Errorf("%s of %s: skill %s: %w", found[0], repo, s.Name, err)
-			}
+	for _, bundle := range file.Bundles {
+		if err := normalizeBundleSources(checkout, ref, rules, bundle); err != nil {
+			return config.BundleFile{}, fmt.Errorf("%s of %s: %w", found[0], repo, err)
 		}
 	}
-	return f, nil
+	return file, nil
 }
 
-// bundleSkillSource normalizes the url of a skill in the bundle file of co,
-// read with rules. The working directory never matters. A bundle fetched from
+// normalizeBundleSources normalizes, in place, the sources of the parents,
+// exclusions and skills of bundle, a bundle of the bundle file of checkout
+// read with rules, as readBundleFile describes.
+func normalizeBundleSources(checkout *source.Checkout, ref string, rules sourceRules, bundle config.Bundle) error {
+	if err := normalizeBundleExtends(checkout, rules, bundle); err != nil {
+		return err
+	}
+	if err := normalizeBundleExcludes(checkout, rules, bundle); err != nil {
+		return err
+	}
+	return normalizeBundleSkills(checkout, ref, rules, bundle)
+}
+
+// normalizeBundleExtends normalizes the sources of the parents of bundle.
+func normalizeBundleExtends(checkout *source.Checkout, rules sourceRules, bundle config.Bundle) error {
+	var err error
+	for i := range bundle.Extends {
+		parent := &bundle.Extends[i]
+		if parent.Local() {
+			continue
+		}
+		if parent.Source, err = bundleSkillSource(checkout, parent.Source, rules); err != nil {
+			return fmt.Errorf("bundle %s extends %s: %w", bundle.Name, parent, err)
+		}
+	}
+	return nil
+}
+
+// normalizeBundleExcludes normalizes the sources of the exclusions of bundle.
+func normalizeBundleExcludes(checkout *source.Checkout, rules sourceRules, bundle config.Bundle) error {
+	var err error
+	for i := range bundle.Exclude {
+		exclude := &bundle.Exclude[i]
+		if exclude.URL == "" {
+			// Like a skill without a url, an exclusion by path means this
+			// repository; one by name alone matches the skill from any
+			// source.
+			if exclude.Path != "" {
+				exclude.URL = checkout.URL
+			}
+			continue
+		}
+		if exclude.URL, err = bundleSkillSource(checkout, exclude.URL, rules); err != nil {
+			return fmt.Errorf("bundle %s excludes %s: %w", bundle.Name, exclude.Name, err)
+		}
+	}
+	return nil
+}
+
+// normalizeBundleSkills normalizes the sources of the skills of bundle; those
+// without one become skills of checkout at ref.
+func normalizeBundleSkills(checkout *source.Checkout, ref string, rules sourceRules, bundle config.Bundle) error {
+	var err error
+	for i := range bundle.Skills {
+		bundleSkill := &bundle.Skills[i]
+		if bundleSkill.URL == "" {
+			bundleSkill.URL, bundleSkill.Ref = checkout.URL, ref
+			continue
+		}
+		if bundleSkill.URL, err = bundleSkillSource(checkout, bundleSkill.URL, rules); err != nil {
+			return fmt.Errorf("skill %s: %w", bundleSkill.Name, err)
+		}
+	}
+	return nil
+}
+
+// bundleSkillSource normalizes the url of a skill in the bundle file of
+// checkout, read with rules. The working directory never matters. A bundle fetched from
 // elsewhere can only name git URLs and owner/repo: it must not point at
 // directories of the machine it is installed on. Bundles on this machine (a
 // directory, or a repository given as a file:// URL) can also name local
 // sources; in a bundle directory, relative paths are relative to it.
-func bundleSkillSource(co *source.Checkout, url string, rules sourceRules) (string, error) {
-	rel := filepath.FromSlash(url)
-	explicit := rel == "." || rel == ".." || strings.HasPrefix(rel, "."+string(filepath.Separator)) || strings.HasPrefix(rel, ".."+string(filepath.Separator))
+func bundleSkillSource(checkout *source.Checkout, url string, rules sourceRules) (string, error) {
+	relativePath := filepath.FromSlash(url)
+	explicit := relativePath == "." || relativePath == ".." || strings.HasPrefix(relativePath, "."+string(filepath.Separator)) || strings.HasPrefix(relativePath, ".."+string(filepath.Separator))
 	switch {
 	case rules == rulesDir:
-		if filepath.IsAbs(rel) || source.IsFileURL(url) {
+		if filepath.IsAbs(relativePath) || source.IsFileURL(url) {
 			return source.Normalize(url)
 		}
-		dir := filepath.Join(co.Dir, rel)
-		if fi, err := os.Stat(dir); err == nil && fi.IsDir() {
+		dir := filepath.Join(checkout.Dir, relativePath)
+		if fileInfo, err := os.Stat(dir); err == nil && fileInfo.IsDir() {
 			return dir, nil
 		}
 		if explicit {
@@ -287,7 +325,7 @@ func bundleSkillSource(co *source.Checkout, url string, rules sourceRules) (stri
 	case explicit:
 		return "", fmt.Errorf("the relative source %s only works in a bundle directory, not in a git repository", url)
 	case rules == rulesFileURL:
-		if filepath.IsAbs(rel) || source.IsFileURL(url) {
+		if filepath.IsAbs(relativePath) || source.IsFileURL(url) {
 			return source.Normalize(url)
 		}
 	}
@@ -318,7 +356,7 @@ func CheckImportPath(arg string) error {
 	}
 	// owner/repo looks like a path in a directory owner, which may exist.
 	if dir := filepath.Dir(arg); dir != "." && !source.IsShorthand(arg) {
-		if fi, err := os.Stat(dir); err == nil && fi.IsDir() {
+		if fileInfo, err := os.Stat(dir); err == nil && fileInfo.IsDir() {
 			file = true
 		}
 	}
@@ -328,17 +366,17 @@ func CheckImportPath(arg string) error {
 	return nil
 }
 
-// LinkedFrom describes the bundle repository of the linked bundle b, as
+// LinkedFrom describes the bundle repository of the linked bundle, as
 // owner/repo@ref#bundle.
-func LinkedFrom(b config.Bundle) string {
-	s := source.DisplayName(b.Source)
-	if b.Ref != "" {
-		s += "@" + b.Ref
+func LinkedFrom(bundle config.Bundle) string {
+	description := source.DisplayName(bundle.Source)
+	if bundle.Ref != "" {
+		description += "@" + bundle.Ref
 	}
-	if b.RepoBundle != "" {
-		s += "#" + b.RepoBundle
+	if bundle.RepoBundle != "" {
+		description += "#" + bundle.RepoBundle
 	}
-	return s
+	return description
 }
 
 // SplitBundleSource splits a bundle repository given as repo#bundle into the
@@ -348,11 +386,11 @@ func SplitBundleSource(arg string) (repo, bundle string) {
 	if _, err := os.Stat(arg); err == nil {
 		return arg, ""
 	}
-	i := strings.LastIndex(arg, "#")
-	if i <= 0 || config.ValidateBundleName(arg[i+1:]) != nil {
+	hashIndex := strings.LastIndex(arg, "#")
+	if hashIndex <= 0 || config.ValidateBundleName(arg[hashIndex+1:]) != nil {
 		return arg, ""
 	}
-	return arg[:i], arg[i+1:]
+	return arg[:hashIndex], arg[hashIndex+1:]
 }
 
 // IsBundleSource reports whether arg names a bundle repository (or one of its
@@ -366,65 +404,66 @@ func IsBundleSource(arg string) bool {
 		_, err := source.Normalize(arg)
 		return err == nil
 	}
-	for _, n := range config.BundleFileNames {
-		if fi, err := os.Stat(filepath.Join(arg, n)); err == nil && fi.Mode().IsRegular() {
+	for _, fileName := range config.BundleFileNames {
+		if fileInfo, err := os.Stat(filepath.Join(arg, fileName)); err == nil && fileInfo.Mode().IsRegular() {
 			return true
 		}
 	}
 	return false
 }
 
-// findBundleSkill finds bs among skills by its path, or else by its name if
-// exactly one skill has it.
-func findBundleSkill(skills []skill.Skill, bs config.BundleSkill) (skill.Skill, error) {
+// findBundleSkill finds bundleSkill among skills by its path, or else by its
+// name if exactly one skill has it.
+func findBundleSkill(skills []skill.Skill, bundleSkill config.BundleSkill) (skill.Skill, error) {
 	var named []skill.Skill
-	for _, s := range skills {
-		if s.Path == bs.Path {
-			return s, nil
+	for _, candidate := range skills {
+		if candidate.Path == bundleSkill.Path {
+			return candidate, nil
 		}
-		if strings.EqualFold(s.Name, bs.Name) {
-			named = append(named, s)
+		if strings.EqualFold(candidate.Name, bundleSkill.Name) {
+			named = append(named, candidate)
 		}
 	}
 	if len(named) == 1 {
 		return named[0], nil
 	}
-	return skill.Skill{}, fmt.Errorf("skill %s not found in %s", bs.Name, source.DisplayName(bs.URL))
+	return skill.Skill{}, fmt.Errorf("skill %s not found in %s", bundleSkill.Name, source.DisplayName(bundleSkill.URL))
 }
 
-// NewBundleSkill describes s of the checkout co, fetched with the branch or
+// NewBundleSkill describes candidate of checkout, fetched with the branch or
 // tag ref ("" for the default branch), as a bundle skill. A version other
 // than "" or Latest is installed pinned.
-func NewBundleSkill(co *source.Checkout, ref string, s skill.Skill, version string) config.BundleSkill {
+func NewBundleSkill(checkout *source.Checkout, ref string, candidate skill.Skill, version string) config.BundleSkill {
 	if version == Latest {
 		version = ""
 	}
-	return config.BundleSkill{Name: s.Name, URL: co.URL, Ref: ref, Path: s.Path, Version: version}
+	return config.BundleSkill{Name: candidate.Name, URL: checkout.URL, Ref: ref, Path: candidate.Path, Version: version}
 }
 
 // BundleSkillFromEntry describes an installed skill as a bundle skill;
 // pinned skills keep their version. Skills without a source (local only)
 // cannot be part of a bundle.
-func BundleSkillFromEntry(e lock.Entry) (config.BundleSkill, bool) {
-	if e.Source == "" {
+func BundleSkillFromEntry(entry lock.Entry) (config.BundleSkill, bool) {
+	if entry.Source == "" {
 		return config.BundleSkill{}, false
 	}
-	bs := config.BundleSkill{Name: e.Name, URL: e.Source, Ref: e.Ref, Path: e.Path}
-	if e.Pinned {
-		bs.Version = e.Version
+	bundleSkill := config.BundleSkill{Name: entry.Name, URL: entry.Source, Ref: entry.Ref, Path: entry.Path}
+	if entry.Pinned {
+		bundleSkill.Version = entry.Version
 	}
-	return bs, true
+	return bundleSkill, true
 }
 
 // BundleSkillsFromInstalled describes the installed skills of entries as
 // bundle skills, and returns the names of the local-only ones it left out.
 func BundleSkillsFromInstalled(entries []lock.Entry) (skills []config.BundleSkill, skipped []string) {
-	for _, e := range entries {
-		if bs, ok := BundleSkillFromEntry(e); ok {
-			skills = append(skills, bs)
-		} else {
-			skipped = append(skipped, e.Name)
+	for _, entry := range entries {
+		bundleSkill, ok := BundleSkillFromEntry(entry)
+		if !ok {
+			skipped = append(skipped, entry.Name)
+			continue
 		}
+		skills = append(skills, bundleSkill)
 	}
 	return skills, skipped
 }
@@ -433,13 +472,14 @@ func BundleSkillsFromInstalled(entries []lock.Entry) (skills []config.BundleSkil
 // update the cached history: once per source and ref.
 type HistoryRefresher map[string]bool
 
-// Refresh reports whether the history of co must be updated before looking up
-// the version of a skill installed with sel, and records that it was.
-func (r HistoryRefresher) Refresh(co *source.Checkout, sel Selector) bool {
-	if sel.Version == "" || sel.Version == Latest || sel.Commit != "" {
+// Refresh reports whether the history of checkout must be updated before
+// looking up the version of a skill installed with selector, and records that
+// it was.
+func (r HistoryRefresher) Refresh(checkout *source.Checkout, selector Selector) bool {
+	if selector.Version == "" || selector.Version == Latest || selector.Commit != "" {
 		return false
 	}
-	key := strings.ToLower(co.URL) + "\x00" + co.Ref
+	key := strings.ToLower(checkout.URL) + "\x00" + checkout.Ref
 	if r[key] {
 		return false
 	}

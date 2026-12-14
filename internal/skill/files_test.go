@@ -29,21 +29,35 @@ var _ = Describe("Files", func() {
 	})
 
 	paths := func(files []skill.File) []string {
-		out := make([]string, len(files))
-		for i, f := range files {
-			out[i] = f.Path
+		filePaths := make([]string, len(files))
+		for i, file := range files {
+			filePaths[i] = file.Path
 		}
-		return out
+		return filePaths
+	}
+
+	unprintableDisplays := func(files []skill.File) []string {
+		var shown []string
+		for _, file := range files {
+			if file.Unprintable() {
+				shown = append(shown, file.Display())
+			}
+		}
+		return shown
 	}
 
 	It("lists the files an install copies, SKILL.md first", func() {
+		// when
 		files, err := skill.Files(dir)
+
+		// then
 		Expect(err).NotTo(HaveOccurred())
 		Expect(paths(files)).To(Equal([]string{"SKILL.md", "README.md", "a.txt", "node_modules/dep/index.js", "scripts/run.sh"}))
 		Expect(files[2].Size).To(Equal(int64(5)))
 	})
 
 	It("keeps files with unprintable names and shows them escaped", func() {
+		// given
 		if runtime.GOOS == "windows" {
 			Skip("Windows does not allow control characters in file names")
 		}
@@ -51,24 +65,37 @@ var _ = Describe("Files", func() {
 			"scripts/\x01run.sh":  "hidden",
 			"scripts/a\u202eb.sh": "bidi",
 		})).To(Succeed())
+
+		// when
 		files, err := skill.Files(dir)
+
+		// then
 		Expect(err).NotTo(HaveOccurred())
-		var shown []string
-		for _, f := range files {
-			if f.Unprintable() {
-				shown = append(shown, f.Display())
-			}
-		}
-		Expect(shown).To(ConsistOf(`"scripts/\x01run.sh"`, "\"scripts/a\\u202eb.sh\""))
-		Expect(skill.File{Path: "scripts/run.sh"}.Display()).To(Equal("scripts/run.sh"))
+		Expect(unprintableDisplays(files)).To(ConsistOf(`"scripts/\x01run.sh"`, "\"scripts/a\\u202eb.sh\""))
+	})
+
+	It("shows printable names as they are", func() {
+		// given
+		file := skill.File{Path: "scripts/run.sh"}
+
+		// when
+		shown := file.Display()
+
+		// then
+		Expect(shown).To(Equal("scripts/run.sh"))
 	})
 
 	It("leaves out symlinks", func() {
+		// given
 		if runtime.GOOS == "windows" {
 			Skip("symlinks need privileges on Windows")
 		}
 		Expect(os.Symlink(filepath.Join(dir, "a.txt"), filepath.Join(dir, "link.txt"))).To(Succeed())
+
+		// when
 		files, err := skill.Files(dir)
+
+		// then
 		Expect(err).NotTo(HaveOccurred())
 		Expect(paths(files)).NotTo(ContainElement("link.txt"))
 	})
@@ -80,45 +107,68 @@ var _ = Describe("ReadText", func() {
 	BeforeEach(func() { dir = GinkgoT().TempDir() })
 
 	write := func(name string, data []byte) string {
-		p := filepath.Join(dir, name)
-		Expect(os.WriteFile(p, data, 0o644)).To(Succeed())
-		return p
+		filePath := filepath.Join(dir, name)
+		Expect(os.WriteFile(filePath, data, 0o644)).To(Succeed())
+		return filePath
 	}
 
 	It("cleans control characters and expands tabs", func() {
-		t, err := skill.ReadText(write("x.md", []byte("\xef\xbb\xbfa\x1b[2Jb\r\n\tc\u202ed\n")))
+		// given
+		file := write("x.md", []byte("\xef\xbb\xbfa\x1b[2Jb\r\n\tc\u202ed\n"))
+
+		// when
+		text, err := skill.ReadText(file)
+
+		// then
 		Expect(err).NotTo(HaveOccurred())
-		Expect(t.Text).To(Equal("a [2Jb\n    cd\n"))
-		Expect(t.Binary).To(BeFalse())
-		Expect(t.Truncated).To(BeFalse())
+		Expect(text.Text).To(Equal("a [2Jb\n    cd\n"))
+		Expect(text.Binary).To(BeFalse())
+		Expect(text.Truncated).To(BeFalse())
 	})
 
 	It("detects binary files", func() {
-		t, err := skill.ReadText(write("x.png", []byte("\x89PNG\r\n\x1a\n\x00\x00")))
+		// given
+		file := write("x.png", []byte("\x89PNG\r\n\x1a\n\x00\x00"))
+
+		// when
+		text, err := skill.ReadText(file)
+
+		// then
 		Expect(err).NotTo(HaveOccurred())
-		Expect(t.Binary).To(BeTrue())
-		Expect(t.Text).To(BeEmpty())
-		Expect(t.Size).To(Equal(int64(10)))
+		Expect(text.Binary).To(BeTrue())
+		Expect(text.Text).To(BeEmpty())
+		Expect(text.Size).To(Equal(int64(10)))
 	})
 
 	It("truncates large files", func() {
+		// given
 		big := strings.Repeat("é", skill.MaxPreviewSize) // two bytes each
-		t, err := skill.ReadText(write("big.txt", []byte(big)))
+		file := write("big.txt", []byte(big))
+
+		// when
+		text, err := skill.ReadText(file)
+
+		// then
 		Expect(err).NotTo(HaveOccurred())
-		Expect(t.Binary).To(BeFalse())
-		Expect(t.Truncated).To(BeTrue())
-		Expect(len(t.Text)).To(BeNumerically("<=", skill.MaxPreviewSize+1))
-		Expect(t.Size).To(Equal(int64(2 * skill.MaxPreviewSize)))
+		Expect(text.Binary).To(BeFalse())
+		Expect(text.Truncated).To(BeTrue())
+		Expect(len(text.Text)).To(BeNumerically("<=", skill.MaxPreviewSize+1))
+		Expect(text.Size).To(Equal(int64(2 * skill.MaxPreviewSize)))
 	})
 
 	It("refuses symlinks", func() {
+		// given
 		if runtime.GOOS == "windows" {
 			Skip("symlinks need privileges on Windows")
 		}
 		target := write("t.txt", []byte("secret"))
 		link := filepath.Join(dir, "l.txt")
 		Expect(os.Symlink(target, link)).To(Succeed())
+
+		// when
 		_, err := skill.ReadText(link)
+
+		// then
 		Expect(err).To(MatchError(ContainSubstring("not a regular file")))
 	})
 })

@@ -46,31 +46,31 @@ func NewRemoteSearch() *RemoteSearch {
 
 // Search returns up to limit skills matching query, most installed first.
 func (r *RemoteSearch) Search(ctx context.Context, query string, limit int) ([]RemoteSkill, error) {
-	q := url.Values{"q": {query}, "limit": {strconv.Itoa(limit)}}
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, r.BaseURL+"/api/search?"+q.Encode(), nil)
+	params := url.Values{"q": {query}, "limit": {strconv.Itoa(limit)}}
+	request, err := http.NewRequestWithContext(ctx, http.MethodGet, r.BaseURL+"/api/search?"+params.Encode(), nil)
 	if err != nil {
 		return nil, err
 	}
-	req.Header.Set("Accept", "application/json")
-	resp, err := r.Client.Do(req)
+	request.Header.Set("Accept", "application/json")
+	response, err := r.Client.Do(request)
 	if err != nil {
 		return nil, err
 	}
-	defer resp.Body.Close()
-	if resp.StatusCode != http.StatusOK {
-		return nil, fmt.Errorf("skills.sh search: %s", resp.Status)
+	defer response.Body.Close()
+	if response.StatusCode != http.StatusOK {
+		return nil, fmt.Errorf("skills.sh search: %s", response.Status)
 	}
 	var body struct {
 		Skills []RemoteSkill `json:"skills"`
 	}
-	if err := json.NewDecoder(resp.Body).Decode(&body); err != nil {
+	if err := json.NewDecoder(response.Body).Decode(&body); err != nil {
 		return nil, fmt.Errorf("skills.sh search: %w", err)
 	}
 	for i := range body.Skills {
-		s := &body.Skills[i]
-		s.ID = skill.Clean(s.ID)
-		s.Name = skill.Clean(s.Name)
-		s.Source = skill.Clean(s.Source)
+		remoteSkill := &body.Skills[i]
+		remoteSkill.ID = skill.Clean(remoteSkill.ID)
+		remoteSkill.Name = skill.Clean(remoteSkill.Name)
+		remoteSkill.Source = skill.Clean(remoteSkill.Source)
 	}
 	return body.Skills, nil
 }

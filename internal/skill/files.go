@@ -47,29 +47,29 @@ func Files(dir string) ([]File, error) {
 		return nil, err
 	}
 	var files []File
-	err = filepath.WalkDir(dir, func(p string, d fs.DirEntry, err error) error {
+	err = filepath.WalkDir(dir, func(walkedPath string, entry fs.DirEntry, err error) error {
 		if err != nil {
 			return err
 		}
-		if d.IsDir() {
-			if p != dir && d.Name() == ".git" {
+		if entry.IsDir() {
+			if walkedPath != dir && entry.Name() == ".git" {
 				return filepath.SkipDir
 			}
 			return nil
 		}
-		if !d.Type().IsRegular() {
+		if !entry.Type().IsRegular() {
 			return nil
 		}
-		rel, err := filepath.Rel(dir, p)
+		relativePath, err := filepath.Rel(dir, walkedPath)
 		if err != nil {
 			return err
 		}
-		rel = filepath.ToSlash(rel)
-		info, err := d.Info()
+		relativePath = filepath.ToSlash(relativePath)
+		info, err := entry.Info()
 		if err != nil {
 			return err
 		}
-		files = append(files, File{Path: rel, Size: info.Size()})
+		files = append(files, File{Path: relativePath, Size: info.Size()})
 		return nil
 	})
 	if err != nil {
@@ -107,16 +107,16 @@ func ReadText(file string) (Text, error) {
 	if err != nil {
 		return Text{}, err
 	}
-	t := Text{Size: info.Size()}
+	text := Text{Size: info.Size()}
 	if len(data) > MaxPreviewSize {
-		data, t.Truncated = data[:MaxPreviewSize], true
+		data, text.Truncated = data[:MaxPreviewSize], true
 	}
-	if isBinary(data, t.Truncated) {
-		t.Binary, t.Truncated = true, false
-		return t, nil
+	if isBinary(data, text.Truncated) {
+		text.Binary, text.Truncated = true, false
+		return text, nil
 	}
-	t.Text = cleanText(bytes.TrimPrefix(data, []byte("\xef\xbb\xbf")))
-	return t, nil
+	text.Text = cleanText(bytes.TrimPrefix(data, []byte("\xef\xbb\xbf")))
+	return text, nil
 }
 
 // isBinary reports whether data looks like a binary file: a NUL byte or

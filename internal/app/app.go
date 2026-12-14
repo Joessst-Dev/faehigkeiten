@@ -36,11 +36,11 @@ type App struct {
 
 // New loads configuration and resolves state directories.
 func New() (*App, error) {
-	cfg, err := config.Load()
+	appConfig, err := config.Load()
 	if err != nil {
 		return nil, fmt.Errorf("load config: %w", err)
 	}
-	cfgDir, err := config.Dir()
+	configDir, err := config.Dir()
 	if err != nil {
 		return nil, err
 	}
@@ -53,11 +53,11 @@ func New() (*App, error) {
 		return nil, err
 	}
 	return &App{
-		Config:    cfg,
-		Agents:    agent.NewRegistry(cfg),
+		Config:    appConfig,
+		Agents:    agent.NewRegistry(appConfig),
 		Sources:   source.NewManager(cacheDir),
 		Remote:    registry.NewRemoteSearch(),
-		ConfigDir: cfgDir,
+		ConfigDir: configDir,
 		CacheDir:  cacheDir,
 		Home:      home,
 	}, nil
@@ -66,45 +66,45 @@ func New() (*App, error) {
 // Target builds an install target. For project scope, projectDir defaults to
 // the git root of the working directory.
 func (a *App) Target(scope agent.Scope, projectDir string) (install.Target, error) {
-	t := install.Target{Scope: scope, Home: a.Home}
+	target := install.Target{Scope: scope, Home: a.Home}
 	if scope == agent.ScopeProject {
 		root, err := ProjectRoot(projectDir)
 		if err != nil {
-			return t, err
+			return target, err
 		}
-		t.ProjectRoot = root
+		target.ProjectRoot = root
 	}
-	return t, nil
+	return target, nil
 }
 
-// Installer loads the lockfile for t and returns an installer for it.
-func (a *App) Installer(t install.Target) (*install.Installer, error) {
-	p, err := lock.PathFor(t.Scope, t.ProjectRoot, a.ConfigDir)
+// Installer loads the lockfile for target and returns an installer for it.
+func (a *App) Installer(target install.Target) (*install.Installer, error) {
+	lockPath, err := lock.PathFor(target.Scope, target.ProjectRoot, a.ConfigDir)
 	if err != nil {
 		return nil, err
 	}
-	lf, err := lock.Load(p)
+	lockfile, err := lock.Load(lockPath)
 	if err != nil {
 		return nil, err
 	}
-	in := &install.Installer{Target: t, Lock: lf, Registry: a.Agents}
-	sh, err := in.AttachShared(install.SharedPath(t), a.DefaultAgents(t))
+	installer := &install.Installer{Target: target, Lock: lockfile, Registry: a.Agents}
+	shared, err := installer.AttachShared(install.SharedPath(target), a.DefaultAgents(target))
 	if err != nil {
 		return nil, err
 	}
-	if sh != nil {
-		sh.TreeHash = a.Sources.TreeHash
+	if shared != nil {
+		shared.TreeHash = a.Sources.TreeHash
 	}
-	return in, nil
+	return installer, nil
 }
 
 // DefaultAgents returns the agents to preselect: the configured defaults,
 // otherwise agents detected in the target, otherwise Claude Code.
-func (a *App) DefaultAgents(t install.Target) []string {
+func (a *App) DefaultAgents(target install.Target) []string {
 	if ids := a.Config.DefaultAgentList(); len(ids) > 0 {
 		return ids
 	}
-	if ids := a.Agents.Detect(t.Scope, t.ProjectRoot, t.Home); len(ids) > 0 {
+	if ids := a.Agents.Detect(target.Scope, target.ProjectRoot, target.Home); len(ids) > 0 {
 		return ids
 	}
 	return []string{"claude-code"}
@@ -134,81 +134,81 @@ func (a *App) Index(ctx context.Context, refresh bool, progress registry.Progres
 }
 
 // Load fetches a source and discovers its skills.
-func (a *App) Load(ctx context.Context, src, ref string, refresh bool) (*source.Checkout, []skill.Skill, error) {
-	co, err := a.Sources.Fetch(ctx, src, ref, refresh)
+func (a *App) Load(ctx context.Context, sourceURL, ref string, refresh bool) (*source.Checkout, []skill.Skill, error) {
+	checkout, err := a.Sources.Fetch(ctx, sourceURL, ref, refresh)
 	if err != nil {
 		return nil, nil, err
 	}
-	skills, err := skill.Discover(co.Dir)
+	skills, err := skill.Discover(checkout.Dir)
 	if err != nil {
 		return nil, nil, err
 	}
-	return co, skills, nil
+	return checkout, skills, nil
 }
 
 // Versions lists the versions of the skill at path in the branch or tag ref
-// of src, newest first. Refresh updates the cached history first.
-func (a *App) Versions(ctx context.Context, src, ref, path string, refresh bool) ([]source.Version, error) {
-	vs, err := a.Sources.Versions(ctx, src, ref, path, refresh)
+// of sourceURL, newest first. Refresh updates the cached history first.
+func (a *App) Versions(ctx context.Context, sourceURL, ref, path string, refresh bool) ([]source.Version, error) {
+	versions, err := a.Sources.Versions(ctx, sourceURL, ref, path, refresh)
 	if err != nil {
 		return nil, err
 	}
-	if len(vs) == 0 {
+	if len(versions) == 0 {
 		return nil, fmt.Errorf("skill at %s has no versions in its history", path)
 	}
-	return vs, nil
+	return versions, nil
 }
 
-// loadVersion fetches the skill at path of src as it was at version.
+// loadVersion fetches the skill at path of sourceURL as it was at version.
 // Refresh updates the cached history first; installing several versions from
 // one source only needs to do that once.
-func (a *App) loadVersion(ctx context.Context, src, ref, path, version string, refresh bool) (*source.Checkout, skill.Skill, error) {
-	vs, err := a.Versions(ctx, src, ref, path, refresh)
+func (a *App) loadVersion(ctx context.Context, sourceURL, ref, path, version string, refresh bool) (*source.Checkout, skill.Skill, error) {
+	versions, err := a.Versions(ctx, sourceURL, ref, path, refresh)
 	if err != nil {
 		return nil, skill.Skill{}, err
 	}
-	i := slices.IndexFunc(vs, func(v source.Version) bool { return v.Version == version })
-	if i < 0 {
-		known := make([]string, len(vs))
-		for i, v := range vs {
-			known[i] = v.Version
+	index := slices.IndexFunc(versions, func(candidate source.Version) bool { return candidate.Version == version })
+	if index < 0 {
+		known := make([]string, len(versions))
+		for i, available := range versions {
+			known[i] = available.Version
 		}
 		return nil, skill.Skill{}, fmt.Errorf("version %s of %s not found (available: %s)", version, path, strings.Join(known, ", "))
 	}
-	return a.LoadCommit(ctx, src, ref, path, vs[i].Commit)
+	return a.LoadCommit(ctx, sourceURL, ref, path, versions[index].Commit)
 }
 
-// LoadCommit fetches the skill at path of src as it was at commit.
-func (a *App) LoadCommit(ctx context.Context, src, ref, path, commit string) (*source.Checkout, skill.Skill, error) {
-	co, err := a.Sources.FetchCommit(ctx, src, ref, commit, path)
+// LoadCommit fetches the skill at path of sourceURL as it was at commit.
+func (a *App) LoadCommit(ctx context.Context, sourceURL, ref, path, commit string) (*source.Checkout, skill.Skill, error) {
+	checkout, err := a.Sources.FetchCommit(ctx, sourceURL, ref, commit, path)
 	if err != nil {
 		return nil, skill.Skill{}, err
 	}
-	dir, err := co.SkillDir(path)
+	dir, err := checkout.SkillDir(path)
 	if err != nil {
 		return nil, skill.Skill{}, err
 	}
-	s, err := skill.LoadDir(dir, co.Dir)
+	loadedSkill, err := skill.LoadDir(dir, checkout.Dir)
 	if err != nil {
 		return nil, skill.Skill{}, fmt.Errorf("skill %s at %s: %w", path, commit, err)
 	}
-	s.Path = path
-	return co, s, nil
+	loadedSkill.Path = path
+	return checkout, loadedSkill, nil
 }
 
-// keptPin returns the lockfile entry that keeps s pinned when it is installed
-// from co without a version: a pin of the same source, path and ref.
-// Installing from another ref replaces the pin. Without an installer (in
-// nil) no pin is kept.
-func keptPin(in *install.Installer, co *source.Checkout, s skill.Skill) (lock.Entry, bool) {
-	if in == nil {
+// keptPin returns the lockfile entry that keeps candidate pinned when it is
+// installed from checkout without a version: a pin of the same source, path
+// and ref. Installing from another ref replaces the pin. Without an installer
+// (installer nil) no pin is kept.
+func keptPin(installer *install.Installer, checkout *source.Checkout, candidate skill.Skill) (lock.Entry, bool) {
+	if installer == nil {
 		return lock.Entry{}, false
 	}
-	e, ok := in.Lock.Get(install.DirName(s.Name))
-	if !ok || !e.Pinned || e.Commit == "" || e.Source != co.URL || e.Path != s.Path || e.Ref != co.Ref {
+	entry, ok := installer.Lock.Get(install.DirName(candidate.Name))
+	if !ok || !entry.Pinned || entry.Commit == "" || entry.Source != checkout.URL || entry.Path != candidate.Path || entry.Ref != checkout.Ref {
 		return lock.Entry{}, false
 	}
-	return e, true
+	return entry, true
 }
 
 // Selector chooses the version of a skill to install.
@@ -228,60 +228,60 @@ type Pin struct {
 	Version, Commit string
 }
 
-// PinFor decides, without fetching anything, whether installing s from co
-// with sel pins it:
+// PinFor decides, without fetching anything, whether installing candidate
+// from checkout with selector pins it:
 //   - "": only if the skill is pinned already (see keptPin), which keeps it
 //     at its pinned commit;
 //   - Latest: never; a pin is removed;
 //   - anything else: always, at that version.
-func PinFor(in *install.Installer, co *source.Checkout, s skill.Skill, sel Selector) Pin {
-	switch sel.Version {
+func PinFor(installer *install.Installer, checkout *source.Checkout, candidate skill.Skill, selector Selector) Pin {
+	switch selector.Version {
 	case "":
-		if e, ok := keptPin(in, co, s); ok {
-			return Pin{Pinned: true, Version: e.Version, Commit: e.Commit}
+		if entry, ok := keptPin(installer, checkout, candidate); ok {
+			return Pin{Pinned: true, Version: entry.Version, Commit: entry.Commit}
 		}
 	case Latest:
 	default:
-		return Pin{Pinned: true, Version: sel.Version, Commit: sel.Commit}
+		return Pin{Pinned: true, Version: selector.Version, Commit: selector.Commit}
 	}
 	return Pin{}
 }
 
-// Prepare builds the request for installing s from co with sel, as PinFor
-// decides: unpinned skills are installed from co, pinned ones from the history
-// of co's ref. Refresh updates the cached history before looking up a version;
+// Prepare builds the request for installing candidate from checkout with
+// selector, as PinFor decides: unpinned skills are installed from checkout,
+// pinned ones from the history of its ref. Refresh updates the cached history before looking up a version;
 // installing several versions from one source only needs to do that once. The
 // returned request has Skill, Checkout and Pinned set.
-func (a *App) Prepare(ctx context.Context, in *install.Installer, co *source.Checkout, s skill.Skill, sel Selector, refresh bool) (install.Request, error) {
-	req := install.Request{Skill: s, Checkout: co}
-	pin := PinFor(in, co, s, sel)
+func (a *App) Prepare(ctx context.Context, installer *install.Installer, checkout *source.Checkout, candidate skill.Skill, selector Selector, refresh bool) (install.Request, error) {
+	request := install.Request{Skill: candidate, Checkout: checkout}
+	pin := PinFor(installer, checkout, candidate, selector)
 	if !pin.Pinned {
-		return req, nil
+		return request, nil
 	}
 	var err error
-	if req.Checkout, req.Skill, err = a.loadPin(ctx, co, s, pin, refresh); err != nil {
-		return req, err
+	if request.Checkout, request.Skill, err = a.loadPin(ctx, checkout, candidate, pin, refresh); err != nil {
+		return request, err
 	}
-	req.Pinned = true
-	return req, nil
+	request.Pinned = true
+	return request, nil
 }
 
-// loadPin fetches s, a skill of co, at the version of pin.
-func (a *App) loadPin(ctx context.Context, co *source.Checkout, s skill.Skill, pin Pin, refresh bool) (*source.Checkout, skill.Skill, error) {
+// loadPin fetches candidate, a skill of checkout, at the version of pin.
+func (a *App) loadPin(ctx context.Context, checkout *source.Checkout, candidate skill.Skill, pin Pin, refresh bool) (*source.Checkout, skill.Skill, error) {
 	var (
-		pco *source.Checkout
-		ps  skill.Skill
-		err error
+		pinnedCheckout *source.Checkout
+		pinnedSkill    skill.Skill
+		err            error
 	)
 	if pin.Commit != "" {
-		pco, ps, err = a.LoadCommit(ctx, co.URL, co.Ref, s.Path, pin.Commit)
+		pinnedCheckout, pinnedSkill, err = a.LoadCommit(ctx, checkout.URL, checkout.Ref, candidate.Path, pin.Commit)
 	} else {
-		pco, ps, err = a.loadVersion(ctx, co.URL, co.Ref, s.Path, pin.Version, refresh)
+		pinnedCheckout, pinnedSkill, err = a.loadVersion(ctx, checkout.URL, checkout.Ref, candidate.Path, pin.Version, refresh)
 	}
 	if err != nil {
-		return nil, skill.Skill{}, fmt.Errorf("%s at %s: %w", s.Name, pin.Version, err)
+		return nil, skill.Skill{}, fmt.Errorf("%s at %s: %w", candidate.Name, pin.Version, err)
 	}
-	return pco, ps, nil
+	return pinnedCheckout, pinnedSkill, nil
 }
 
 // Latest is the version selector for the newest, unpinned skill.
@@ -290,44 +290,45 @@ const Latest = "latest"
 // SplitVersion splits a "name@version" selector. Names without a version
 // return an empty version. Versions cannot contain "/", so paths with an "@"
 // in a directory name (e.g. "skills/@org/tool") are not split.
-func SplitVersion(sel string) (name, version string) {
-	if i := strings.LastIndex(sel, "@"); i > 0 && i < len(sel)-1 && !strings.Contains(sel[i+1:], "/") {
-		return sel[:i], sel[i+1:]
+func SplitVersion(selector string) (name, version string) {
+	atIndex := strings.LastIndex(selector, "@")
+	if atIndex > 0 && atIndex < len(selector)-1 && !strings.Contains(selector[atIndex+1:], "/") {
+		return selector[:atIndex], selector[atIndex+1:]
 	}
-	return sel, ""
+	return selector, ""
 }
 
 // Select picks skills by name or path. An empty selection is an error.
 func Select(skills []skill.Skill, names []string) ([]skill.Skill, error) {
-	var out []skill.Skill
-	for _, n := range names {
-		found := false
-		for _, s := range skills {
-			if strings.EqualFold(s.Name, n) || s.Path == strings.Trim(n, "/") {
-				out = append(out, s)
-				found = true
-				break
-			}
+	var selected []skill.Skill
+	for _, name := range names {
+		index := slices.IndexFunc(skills, func(candidate skill.Skill) bool { return selectMatches(candidate, name) })
+		if index < 0 {
+			return nil, fmt.Errorf("skill %q not found in source", name)
 		}
-		if !found {
-			return nil, fmt.Errorf("skill %q not found in source", n)
-		}
+		selected = append(selected, skills[index])
 	}
-	if len(out) == 0 {
+	if len(selected) == 0 {
 		return nil, fmt.Errorf("no skills selected")
 	}
-	return out, nil
+	return selected, nil
+}
+
+// selectMatches reports whether Select picks candidate for name: by its name,
+// ignoring case, or by its path.
+func selectMatches(candidate skill.Skill, name string) bool {
+	return strings.EqualFold(candidate.Name, name) || candidate.Path == strings.Trim(name, "/")
 }
 
 // ProjectRoot returns the git root containing dir, or dir itself when it is
 // not inside a repository. An empty dir means the working directory.
 func ProjectRoot(dir string) (string, error) {
 	if dir == "" {
-		wd, err := os.Getwd()
+		workDir, err := os.Getwd()
 		if err != nil {
 			return "", err
 		}
-		dir = wd
+		dir = workDir
 	}
 	// Only "~" and "~/..." refer to the user's home; "~other" is left alone.
 	if dir == "~" || strings.HasPrefix(dir, "~/") || strings.HasPrefix(dir, `~\`) {
@@ -337,26 +338,26 @@ func ProjectRoot(dir string) (string, error) {
 		}
 		dir = filepath.Join(home, dir[1:])
 	}
-	abs, err := filepath.Abs(dir)
+	absoluteDir, err := filepath.Abs(dir)
 	if err != nil {
 		return "", err
 	}
-	fi, err := os.Stat(abs)
+	fileInfo, err := os.Stat(absoluteDir)
 	if err != nil {
 		return "", err
 	}
-	if !fi.IsDir() {
-		return "", fmt.Errorf("%s is not a directory", abs)
+	if !fileInfo.IsDir() {
+		return "", fmt.Errorf("%s is not a directory", absoluteDir)
 	}
-	for d := abs; ; {
-		if _, err := os.Stat(filepath.Join(d, ".git")); err == nil {
-			return d, nil
+	for current := absoluteDir; ; {
+		if _, err := os.Stat(filepath.Join(current, ".git")); err == nil {
+			return current, nil
 		}
-		parent := filepath.Dir(d)
-		if parent == d {
-			return abs, nil
+		parent := filepath.Dir(current)
+		if parent == current {
+			return absoluteDir, nil
 		}
-		d = parent
+		current = parent
 	}
 }
 
@@ -399,13 +400,13 @@ func (e *NoSourceError) Error() string {
 }
 
 // FindUnmanaged returns the unmanaged skill with the given name.
-func FindUnmanaged(in *install.Installer, name string) (install.Found, error) {
-	for _, f := range in.Unmanaged() {
-		if f.Name == name {
-			return f, nil
+func FindUnmanaged(installer *install.Installer, name string) (install.Found, error) {
+	for _, found := range installer.Unmanaged() {
+		if found.Name == name {
+			return found, nil
 		}
 	}
-	if _, ok := in.Lock.Get(name); ok {
+	if _, ok := installer.Lock.Get(name); ok {
 		return install.Found{}, fmt.Errorf("%s is already managed", name)
 	}
 	return install.Found{}, fmt.Errorf("no unmanaged skill named %q in this target", name)
