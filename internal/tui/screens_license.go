@@ -20,14 +20,14 @@ import (
 // ---- license text of a skill ----
 
 type licenseLoadedMsg struct {
-	text, note string
-	err        error
+	license app.EntryLicense
+	err     error
 }
 
 type licenseScreen struct {
 	env     *env
 	name    string
-	load    func() (text, note string, err error)
+	load    func() (app.EntryLicense, error)
 	loading bool
 	spin    spinner.Model
 	view    viewport.Model
@@ -37,7 +37,7 @@ type licenseScreen struct {
 	err     error
 }
 
-func newLicenseScreen(screenEnv *env, name string, load func() (text, note string, err error)) *licenseScreen {
+func newLicenseScreen(screenEnv *env, name string, load func() (app.EntryLicense, error)) *licenseScreen {
 	return &licenseScreen{env: screenEnv, name: name, load: load, spin: newSpinner(), view: viewport.New(0, 0)}
 }
 
@@ -50,9 +50,8 @@ func licenseOfSkill(screenEnv *env, checkout *source.Checkout, found skill.Skill
 func licenseOfInstalled(screenEnv *env, installer *install.Installer, installed any) *licenseScreen {
 	switch installed := installed.(type) {
 	case lock.Entry:
-		return newLicenseScreen(screenEnv, installed.Name, func() (string, string, error) {
-			license, err := screenEnv.app.EntryLicenseText(screenEnv.ctx, installer, installed)
-			return license.Text, license.Note, err
+		return newLicenseScreen(screenEnv, installed.Name, func() (app.EntryLicense, error) {
+			return screenEnv.app.EntryLicenseText(screenEnv.ctx, installer, installed)
 		})
 	case install.Found:
 		return newLicenseScreen(screenEnv, installed.Name, noNote(func() (string, error) { return app.FoundLicenseText(installed) }))
@@ -77,10 +76,10 @@ func licenseOfHit(screenEnv *env, hit any) *licenseScreen {
 }
 
 // noNote adapts loaders of texts that always describe the shown version.
-func noNote(load func() (string, error)) func() (string, string, error) {
-	return func() (string, string, error) {
+func noNote(load func() (string, error)) func() (app.EntryLicense, error) {
+	return func() (app.EntryLicense, error) {
 		text, err := load()
-		return text, "", err
+		return app.EntryLicense{Text: text}, err
 	}
 }
 
@@ -96,8 +95,8 @@ func (s *licenseScreen) Init() tea.Cmd {
 	s.loading = true
 	load := s.load
 	return tea.Batch(s.spin.Tick, async(s, func() tea.Msg {
-		text, note, err := load()
-		return licenseLoadedMsg{text, note, err}
+		license, err := load()
+		return licenseLoadedMsg{license, err}
 	}))
 }
 
@@ -106,7 +105,7 @@ func (s *licenseScreen) Update(msg tea.Msg) tea.Cmd {
 	case spinner.TickMsg:
 		return tick(&s.spin, s.loading, msg)
 	case licenseLoadedMsg:
-		s.loading, s.text, s.note, s.err = false, msg.text, msg.note, msg.err
+		s.loading, s.text, s.note, s.err = false, msg.license.Text, msg.license.Note, msg.err
 		s.width = 0
 		return nil
 	case tea.KeyMsg:

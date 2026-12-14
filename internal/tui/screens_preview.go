@@ -25,6 +25,12 @@ type previewLoadedMsg struct {
 	err     error
 }
 
+// loadedPreview is a preview and a warning about it, if any.
+type loadedPreview struct {
+	preview app.Preview
+	warn    string
+}
+
 // fileText is a file read for the preview, or why it could not be read.
 type fileText struct {
 	text skill.Text
@@ -39,7 +45,7 @@ type previewScreen struct {
 	env  *env
 	name string
 	// load returns the preview and a warning about it, if any.
-	load    func() (app.Preview, string, error)
+	load    func() (loadedPreview, error)
 	install func(app.Preview) *wizardScreen // nil: the preview cannot install
 	loading bool
 	spin    spinner.Model
@@ -54,17 +60,17 @@ type previewScreen struct {
 	err     error
 }
 
-func newPreviewScreen(screenEnv *env, name string, load func() (app.Preview, string, error), install func(app.Preview) *wizardScreen) *previewScreen {
+func newPreviewScreen(screenEnv *env, name string, load func() (loadedPreview, error), install func(app.Preview) *wizardScreen) *previewScreen {
 	files := newPickList(nil, false)
 	files.emptyMsg = "no files"
 	return &previewScreen{env: screenEnv, name: name, load: load, install: install, spin: newSpinner(), files: files, view: viewport.New(0, 0), texts: map[string]fileText{}}
 }
 
 // noWarn adapts loaders of previews that come without a warning.
-func noWarn(load func() (app.Preview, error)) func() (app.Preview, string, error) {
-	return func() (app.Preview, string, error) {
+func noWarn(load func() (app.Preview, error)) func() (loadedPreview, error) {
+	return func() (loadedPreview, error) {
 		preview, err := load()
-		return preview, "", err
+		return loadedPreview{preview: preview}, err
 	}
 }
 
@@ -80,10 +86,10 @@ func installLatest(screenEnv *env) func(app.Preview) *wizardScreen {
 // previewOfSkill previews a skill of checkout as installing it with
 // selector into the current target gives it, e.g. at a version it is pinned at.
 func previewOfSkill(screenEnv *env, checkout *source.Checkout, found skill.Skill, selector app.Selector, install func(app.Preview) *wizardScreen) *previewScreen {
-	return newPreviewScreen(screenEnv, found.Name, func() (app.Preview, string, error) {
+	return newPreviewScreen(screenEnv, found.Name, func() (loadedPreview, error) {
 		installer, warn := targetInstaller(screenEnv)
 		preview, err := screenEnv.app.PreviewInstall(screenEnv.ctx, installer, checkout, found, selector, false)
-		return preview, warn, err
+		return loadedPreview{preview: preview, warn: warn}, err
 	}, install)
 }
 
@@ -123,10 +129,10 @@ func previewOfHit(screenEnv *env, hit any) *previewScreen {
 	default:
 		return nil
 	}
-	return newPreviewScreen(screenEnv, name, func() (app.Preview, string, error) {
+	return newPreviewScreen(screenEnv, name, func() (loadedPreview, error) {
 		installer, warn := targetInstaller(screenEnv)
 		preview, err := screenEnv.app.PreviewSkill(screenEnv.ctx, installer, sourceURL, ref, selector, app.Selector{}, false)
-		return preview, warn, err
+		return loadedPreview{preview: preview, warn: warn}, err
 	}, installLatest(screenEnv))
 }
 
@@ -150,8 +156,8 @@ func (s *previewScreen) Init() tea.Cmd {
 	s.loading = true
 	load := s.load
 	return tea.Batch(s.spin.Tick, async(s, func() tea.Msg {
-		preview, warn, err := load()
-		return previewLoadedMsg{preview, warn, err}
+		loaded, err := load()
+		return previewLoadedMsg{loaded.preview, loaded.warn, err}
 	}))
 }
 
