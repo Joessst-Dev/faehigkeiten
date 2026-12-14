@@ -213,6 +213,19 @@ var _ = Describe("Bundle inheritance in the CLI", func() {
 			Expect(out).To(ContainSubstring("exclude: beta at skills/beta, beta at skills/beta from "))
 		})
 
+		It("does not publish exclusions of a path from any source", func() {
+			succeed("bundle", "create", "svc", "--extends", dir+"#team-bundle")
+			cfg, err := config.Load()
+			Expect(err).NotTo(HaveOccurred())
+			Expect(cfg.SetBundleExclude("svc", []config.BundleExclude{{Path: "skills/beta"}})).To(Succeed())
+			Expect(cfg.Save()).To(Succeed())
+			before := read()
+			code, _, errOut := repoCmd("publish", "svc")
+			Expect(code).To(Equal(1))
+			Expect(errOut).To(ContainSubstring("svc excludes at skills/beta from any source, which a bundle file cannot say"))
+			Expect(read()).To(Equal(before))
+		})
+
 		It("publishes saved bundles with their parents", func() {
 			succeed("bundle", "add", "core", origin, "gamma")
 			succeed("bundle", "create", "svc", "--extends", "core")

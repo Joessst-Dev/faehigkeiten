@@ -81,7 +81,10 @@ A bundle has a `name`, an optional `description` and either `skills` (each with 
 
 - `extends`: the bundles whose skills it [inherits](../guide/bundles#inheriting-from-other-bundles), in
   order: a saved bundle's name, `<repository>` or `<repository>#<bundle>`, or `{source, ref, bundle}`.
-- `exclude`: inherited skills it leaves out, by name, or as `{name, url, path}` (each field optional).
+- `exclude`: inherited skills it leaves out, by name, or as `{name, url, path}` (each field optional; a
+  field that is left out matches any value). In a [bundle file](../guide/bundle-repositories#bundles-that-extend-others)
+  a `path` without a `url` means a skill of that repository, so `fgk bundle repo publish` refuses a bundle
+  that excludes a path without a `url`.
 
 ## Cache and environment variables
 

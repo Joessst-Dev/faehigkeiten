@@ -255,6 +255,11 @@ func publishedInheritance(d *app.BundleDir, cfg *config.Config, b config.Bundle,
 	}
 	var ex []config.BundleExclude
 	for _, e := range b.Exclude {
+		// A path without a url matches that path from any source in the
+		// configuration, but a bundle file reads it as its own repository.
+		if e.Path != "" && e.URL == "" {
+			return nil, nil, fmt.Errorf("%s excludes %s from any source, which a bundle file cannot say: give the exclusion the url of the skill, or exclude it by name alone", b.Name, e)
+		}
 		w, err := d.WriteExclude(e)
 		if err != nil {
 			return nil, nil, fmt.Errorf("%s excludes %s: %w", b.Name, e, err)
