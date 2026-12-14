@@ -241,6 +241,12 @@ func readBundleFile(co *source.Checkout, ref string, rules sourceRules) (config.
 		for i := range b.Exclude {
 			e := &b.Exclude[i]
 			if e.URL == "" {
+				// Like a skill without a url, an exclusion by path
+				// means this repository; one by name alone matches
+				// the skill from any source.
+				if e.Path != "" {
+					e.URL = co.URL
+				}
 				continue
 			}
 			if e.URL, err = bundleSkillSource(co, e.URL, rules); err != nil {

@@ -157,6 +157,25 @@ var _ = Describe("Bundle inheritance", func() {
 			Expect(err).To(MatchError(config.ErrBundleCycle))
 		})
 
+		It("reads an exclusion by path without a url as a skill of the same repository", func() {
+			u2 := testutil.FileURL(other)
+			Expect(testutil.WriteFiles(teamDir, map[string]string{
+				".bundle.yaml": "bundles:\n" +
+					"  - {name: base, skills: [{name: review, path: skills/review}, {name: review, url: " + u2 + ", path: skills/review}]}\n" +
+					"  - {name: go, extends: [base], exclude: [{name: review, path: skills/review}]}\n",
+			})).To(Succeed())
+			repo, err := git.PlainOpen(teamDir)
+			Expect(err).NotTo(HaveOccurred())
+			Expect(testutil.Commit(repo, teamDir, map[string]string{}, "review")).To(Succeed())
+			team := testutil.FileURL(teamDir)
+			ex, err := a.ExpandBundle(ctx, config.Bundle{Name: "mine", Source: team, RepoBundle: "go"}, false)
+			Expect(err).NotTo(HaveOccurred())
+			Expect(ex.Bundle.Skills).To(Equal([]config.BundleSkill{{Name: "review", URL: u2, Path: "skills/review"}}), "the other repository's review stays")
+			Expect(ex.Excluded).To(HaveLen(1))
+			Expect(ex.Excluded[0].Skill.URL).To(Equal(team))
+			Expect(ex.Unmatched).To(BeEmpty())
+		})
+
 		It("refuses local parents in bundles fetched from elsewhere", func() {
 			co := &source.Checkout{URL: "https://example.com/bundles", Dir: teamDir}
 			Expect(testutil.WriteFiles(teamDir, map[string]string{".bundle.yaml": "extends: ['" + absDir + "#x']\n"})).To(Succeed())

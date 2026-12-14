@@ -146,6 +146,7 @@ func parseRefs(text string, old []config.BundleRef) ([]config.BundleRef, error) 
 			return nil, err
 		}
 		if !r.Local() {
+			r.Source, r.Ref = splitRef(r.Source)
 			if r.Source, err = source.Normalize(r.Source); err != nil {
 				return nil, fmt.Errorf("%s: %w", f, err)
 			}
@@ -153,6 +154,24 @@ func parseRefs(text string, old []config.BundleRef) ([]config.BundleRef, error) 
 		refs = append(refs, r)
 	}
 	return refs, nil
+}
+
+// splitRef splits the branch or tag off src@ref, as refsText writes it. The
+// @ of git@host:path is not one: what follows it has a colon, and a URL needs
+// a path before its @ref. A directory that exists is never split.
+func splitRef(src string) (string, string) {
+	i := strings.LastIndex(src, "@")
+	if i <= 0 || i == len(src)-1 || strings.Contains(src[i+1:], ":") {
+		return src, ""
+	}
+	if fi, err := os.Stat(src); err == nil && fi.IsDir() {
+		return src, ""
+	}
+	before := src[:i]
+	if _, rest, ok := strings.Cut(before, "://"); ok && !strings.Contains(rest, "/") {
+		return src, ""
+	}
+	return before, src[i+1:]
 }
 
 // skillNames lists the names of skills, or counts them when there are many.
@@ -250,6 +269,15 @@ type bundleFormScreen struct {
 	old     config.Bundle // the bundle edited, empty for a new one
 	save    func(cfg *config.Config, b config.Bundle) error
 	onSaved func(name string)
+	spin    spinner.Model
+	loading bool // reading the parents before saving
+	left    bool // closed while loading: nothing is saved
+}
+
+// bundleCheckedMsg reports whether the parents of the bundle b could be read.
+type bundleCheckedMsg struct {
+	b   config.Bundle
+	err error
 }
 
 // newBundleForm asks for the name, description and parents of a bundle,
@@ -265,7 +293,7 @@ func newBundleForm(e *env, old config.Bundle, save func(*config.Config, config.B
 		x.Width = 60
 		inputs = append(inputs, x)
 	}
-	return &bundleFormScreen{env: e, form: form{inputs: inputs}, old: old, save: save, onSaved: onSaved}
+	return &bundleFormScreen{env: e, form: form{inputs: inputs}, old: old, save: save, onSaved: onSaved, spin: newSpinner()}
 }
 
 func (s *bundleFormScreen) Init() tea.Cmd { return s.form.Focus() }
@@ -275,11 +303,34 @@ func (s *bundleFormScreen) Title() string {
 	}
 	return "New bundle"
 }
-func (s *bundleFormScreen) Help() string { return "tab next field • enter save" }
+func (s *bundleFormScreen) Help() string {
+	if s.loading {
+		return ""
+	}
+	return "tab next field • enter save"
+}
 
 func (s *bundleFormScreen) Update(msg tea.Msg) tea.Cmd {
+	switch msg := msg.(type) {
+	case spinner.TickMsg:
+		return tick(&s.spin, s.loading, msg)
+	case bundleCheckedMsg:
+		s.loading = false
+		if s.left {
+			return nil
+		}
+		if msg.err != nil {
+			s.form.err = fmt.Errorf("bundle %s: %w", msg.b.Name, msg.err)
+			return nil
+		}
+		return s.commit(msg.b)
+	}
 	k, ok := msg.(tea.KeyMsg)
-	if !ok {
+	if !ok || s.loading {
+		if ok && k.String() == "esc" {
+			s.left = true
+			return pop
+		}
 		return nil
 	}
 	switch k.String() {
@@ -299,20 +350,49 @@ func (s *bundleFormScreen) Update(msg tea.Msg) tea.Cmd {
 			}
 			b.Extends = refs
 		}
-		name := b.Name
-		if err := commit(s.env, func(cfg *config.Config) error { return s.save(cfg, b) }); err != nil {
+		if len(b.Extends) == 0 || slices.EqualFunc(b.Extends, s.old.Extends, config.BundleRef.Same) {
+			return s.commit(b)
+		}
+		// New parents are read first, as the CLI does, so that a typo or
+		// an unreachable repository is not saved. The configuration
+		// checks them before that, on a copy that is not saved.
+		cfg, err := config.Load()
+		if err == nil {
+			err = s.save(cfg, b)
+		}
+		if err != nil {
 			s.form.err = err
 			return nil
 		}
-		if s.onSaved != nil {
-			s.onSaved(name)
-		}
-		return pop
+		chk := s.old
+		chk.Name, chk.Description, chk.Extends = b.Name, b.Description, b.Extends
+		chk.Skills, chk.Exclude = slices.Clone(chk.Skills), slices.Clone(chk.Exclude)
+		s.loading, s.form.err = true, nil
+		e := s.env
+		return tea.Batch(s.spin.Tick, async(s, func() tea.Msg {
+			_, err := e.app.ExpandBundle(e.ctx, chk, true)
+			return bundleCheckedMsg{b: b, err: err}
+		}))
 	}
 	return s.form.Update(k)
 }
 
+// commit saves b and closes the form.
+func (s *bundleFormScreen) commit(b config.Bundle) tea.Cmd {
+	if err := commit(s.env, func(cfg *config.Config) error { return s.save(cfg, b) }); err != nil {
+		s.form.err = err
+		return nil
+	}
+	if s.onSaved != nil {
+		s.onSaved(b.Name)
+	}
+	return pop
+}
+
 func (s *bundleFormScreen) View() string {
+	if s.loading {
+		return spinLine(s.spin, "reading the bundles "+s.form.value(0)+" extends")
+	}
 	intro := "A bundle is a named collection of skills from any repositories, installed\ntogether, for example into every new project of one kind."
 	if len(s.form.inputs) > 2 {
 		intro += " It can extend other bundles\n(saved ones by name, or <repository>#<bundle>, comma separated): it gets their skills too."

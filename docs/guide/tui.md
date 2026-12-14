@@ -97,7 +97,9 @@ An open bundle lists its skills: <kbd>enter</kbd> installs them all, <kbd>d</kbd
 bundle (not for linked bundle repositories), <kbd>p</kbd> previews a skill, <kbd>l</kbd> shows a license and <kbd>r</kbd> reloads it.
 
 The bundle form (<kbd>n</kbd>, <kbd>e</kbd>) has an *extends* field: the bundles to inherit the skills of,
-comma separated, saved ones by name and others as `<repository>#<bundle>`. An open bundle that extends
+comma separated, saved ones by name and others as `<repository>#<bundle>` (`<repository>@<ref>#<bundle>`
+at a branch or tag). New parents are read before the bundle is saved, so one that cannot be read is
+reported on the form, as `fgk bundle extend` does. An open bundle that extends
 others also lists their skills, marked *from* the bundle they come from; <kbd>d</kbd> on an inherited
 skill excludes it, and the excluded skills stay listed, dimmed, where <kbd>d</kbd> includes them again.
 

@@ -194,6 +194,25 @@ var _ = Describe("Bundle inheritance in the CLI", func() {
 			Expect(read()).To(ContainSubstring("  - name: web\n    skills: []\n"))
 		})
 
+		It("excludes a skill of the bundle repository itself only", func() {
+			Expect(testutil.WriteFiles(dir, map[string]string{
+				"skills/beta/SKILL.md": testutil.SkillMD("beta", "Ours", ""),
+				".bundle.yaml": "bundles:\n" +
+					"  - {name: base, skills: [{name: beta, path: skills/beta}, {name: beta, url: '" + filepath.ToSlash(origin) + "', path: skills/beta}]}\n" +
+					"  - {name: web, extends: [base]}\n",
+			})).To(Succeed())
+			code, out, errOut := repoCmd("exclude", "-b", "web", "--from", dir, "beta")
+			Expect(code).To(Equal(0), errOut)
+			Expect(out).To(Equal("excluded beta (from base)\n"))
+			Expect(read()).To(ContainSubstring("exclude: [{name: beta, path: skills/beta}]"), "skills of the repository itself are written without a url")
+			code, out, errOut = repoCmd("exclude", "-b", "web", "--from", origin, "beta")
+			Expect(code).To(Equal(0), errOut)
+			Expect(out).To(Equal("excluded beta (from base)\n"), "the exclusion read back does not cover the skill of the other repository")
+			code, out, errOut = repoCmd("show")
+			Expect(code).To(Equal(0), errOut)
+			Expect(out).To(ContainSubstring("exclude: beta at skills/beta, beta at skills/beta from "))
+		})
+
 		It("publishes saved bundles with their parents", func() {
 			succeed("bundle", "add", "core", origin, "gamma")
 			succeed("bundle", "create", "svc", "--extends", "core")

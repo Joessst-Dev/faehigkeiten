@@ -273,12 +273,13 @@ func (d *BundleDir) WriteRef(r config.BundleRef) (config.BundleRef, error) {
 }
 
 // WriteExclude returns the exclusion e (its source normalized) as the bundle
-// file of d writes it: skills of d itself without a source.
+// file of d writes it: skills of d itself by their path without a source,
+// which the file reads as this repository.
 func (d *BundleDir) WriteExclude(e config.BundleExclude) (config.BundleExclude, error) {
 	if e.URL == "" {
 		return e, nil
 	}
-	if d.Own(e.URL, "") {
+	if e.Path != "" && d.Own(e.URL, "") {
 		e.URL = ""
 		return e, nil
 	}

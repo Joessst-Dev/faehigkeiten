@@ -107,6 +107,10 @@ default branch unless a `ref` is given (not at the branch of the bundle file); n
 file by their name. A file whose bundles extend each other in a circle, or name a bundle the file does not
 define, is not valid.
 
+An exclusion by name alone leaves out every inherited skill of that name. One with a `path` follows the
+rule for skills: without a `url` it means a skill of this repository, so give the `url` to exclude a skill
+of another repository by its path.
+
 ```sh
 fgk bundle repo extend -b go base my-org/shared#go   # add parents
 fgk bundle repo exclude -b go golang-testing         # leave out an inherited skill

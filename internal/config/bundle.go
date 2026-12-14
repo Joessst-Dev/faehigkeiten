@@ -367,6 +367,16 @@ func ParseBundle(data []byte) (Bundle, error) {
 		}
 		b.Extends[i].Source = src
 	}
+	for i, e := range b.Exclude {
+		if e.URL == "" {
+			continue
+		}
+		src, err := source.Normalize(e.URL)
+		if err != nil {
+			return Bundle{}, fmt.Errorf("parse bundle: exclusion %s: %w", e, err)
+		}
+		b.Exclude[i].URL = src
+	}
 	if b.Linked() {
 		src, err := source.Normalize(b.Source)
 		if err != nil {

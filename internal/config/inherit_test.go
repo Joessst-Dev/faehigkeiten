@@ -78,6 +78,14 @@ var _ = Describe("Bundle inheritance", func() {
 		Expect(loaded.BundleList()).To(Equal([]config.Bundle{b}))
 	})
 
+	It("normalizes the sources of exclusions it imports", func() {
+		parsed, err := config.ParseBundle([]byte("name: go\nextends: [o/r#x]\nexclude:\n  - {name: pdf, url: anthropics/skills}\n"))
+		Expect(err).NotTo(HaveOccurred())
+		Expect(parsed.Exclude).To(Equal([]config.BundleExclude{{Name: "pdf", URL: "https://github.com/anthropics/skills"}}))
+		_, err = config.ParseBundle([]byte("name: go\nextends: [o/r#x]\nexclude:\n  - {name: pdf, url: \"http://example.com/o/r\"}\n"))
+		Expect(err).To(MatchError(ContainSubstring("exclusion pdf from")))
+	})
+
 	DescribeTable("rejects invalid parents",
 		func(b config.Bundle, msg string) {
 			Expect(cfg.PutBundle(b)).To(MatchError(ContainSubstring(msg)))
