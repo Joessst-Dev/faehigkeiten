@@ -50,10 +50,24 @@ func (a *App) SelectVersions(ctx context.Context, src, ref string, selectors []s
 // CheckVersion checks that version is in the history of s in co; "" and
 // Latest always are.
 func (a *App) CheckVersion(ctx context.Context, co *source.Checkout, s skill.Skill, version string, refresh bool) error {
+	return a.checkVersion(ctx, co, s, version, refresh, nil)
+}
+
+// checkVersion is CheckVersion that, given a memo, lists the versions of each
+// skill only once.
+func (a *App) checkVersion(ctx context.Context, co *source.Checkout, s skill.Skill, version string, refresh bool, histories *memo[[]source.Version]) error {
 	if version == "" || version == Latest {
 		return nil
 	}
-	vs, err := a.Versions(ctx, co.URL, co.Ref, s.Path, refresh)
+	list := func() ([]source.Version, error) { return a.Versions(ctx, co.URL, co.Ref, s.Path, refresh) }
+	var vs []source.Version
+	var err error
+	if histories != nil {
+		// NUL cannot appear in a URL, ref or path, so keys cannot collide.
+		vs, err = histories.get(ctx, co.URL+"\x00"+co.Ref+"\x00"+s.Path, list)
+	} else {
+		vs, err = list()
+	}
 	if err != nil {
 		return err
 	}
@@ -367,10 +381,20 @@ func (p Problem) Error() string {
 // Offline only skills of d itself are looked up. It also warns about skills of
 // d in no bundle and, in a git repository, about changes not committed.
 func (a *App) CheckBundleDir(ctx context.Context, d *BundleDir, offline bool) (config.BundleFile, []Problem, error) {
+	file, problems, _, err := a.checkBundleDir(ctx, d, offline)
+	return file, problems, err
+}
+
+// checkBundleDir is CheckBundleDir, and also returns the sources it fetched.
+// It fetches each source and bundle repository once, however many bundles
+// name or extend it, and the independent ones concurrently.
+func (a *App) checkBundleDir(ctx context.Context, d *BundleDir, offline bool) (config.BundleFile, []Problem, *sourceCache, error) {
+	x := a.newExpander(ctx, !offline, offline)
 	file, err := d.Read()
 	if err != nil {
-		return file, nil, err
+		return file, nil, x.src, err
 	}
+	self := x.addDir(d, file)
 	// Every skill once, with the bundles listing it.
 	type entry struct {
 		skill   config.BundleSkill
@@ -388,17 +412,30 @@ func (a *App) CheckBundleDir(ctx context.Context, d *BundleDir, offline bool) (c
 		}
 	}
 	var all config.Bundle
+	var fetch []sourceRef
 	for _, e := range entries {
 		if !offline || e.skill.URL == d.Dir {
 			all.Skills = append(all.Skills, e.skill)
+			fetch = append(fetch, sourceRef{e.skill.URL, e.skill.Ref})
 		}
 	}
-	_, items, err := a.LoadBundle(ctx, all, !offline)
+	if !offline {
+		for _, b := range file.Bundles {
+			for _, r := range b.Extends {
+				if !r.Local() {
+					fetch = append(fetch, sourceRef{r.Source, r.Ref})
+				}
+			}
+		}
+	}
+	x.src.prefetch(ctx, fetch)
+	_, items, err := a.loadBundle(x, all)
 	if err != nil {
-		return file, nil, err
+		return file, nil, x.src, err
 	}
 	var problems []Problem
 	refresher := HistoryRefresher{}
+	var histories memo[[]source.Version]
 	for _, it := range items {
 		i := slices.IndexFunc(entries, func(e *entry) bool { return e.skill == it.Entry })
 		report := func(err error, warning bool) {
@@ -413,14 +450,14 @@ func (a *App) CheckBundleDir(ctx context.Context, d *BundleDir, offline bool) (c
 		}
 		// Offline, items are only skills of d, whose history is on disk.
 		sel := it.Selector()
-		if err := a.CheckVersion(ctx, it.Checkout, it.Skill, sel.Version, refresher.Refresh(it.Checkout, sel)); err != nil {
+		if err := a.checkVersion(ctx, it.Checkout, it.Skill, sel.Version, refresher.Refresh(it.Checkout, sel), &histories); err != nil {
 			report(err, false)
 		}
 	}
-	problems = append(problems, a.checkInheritance(ctx, d, file, offline)...)
+	problems = append(problems, x.checkInheritance(self)...)
 	unlisted, err := d.Unlisted()
 	if err != nil {
-		return file, problems, err
+		return file, problems, x.src, err
 	}
 	for _, s := range unlisted {
 		problems = append(problems, Problem{Skill: s.Name, Err: fmt.Errorf("%s is in no bundle", s.Path), Warning: true})
@@ -428,27 +465,26 @@ func (a *App) CheckBundleDir(ctx context.Context, d *BundleDir, offline bool) (c
 	if d.Git {
 		problems = append(problems, d.uncommitted(file)...)
 	}
-	return file, problems, nil
+	return file, problems, x.src, nil
 }
 
-// checkInheritance expands the bundles of file, the bundle file of d, that
-// extend others or exclude skills, and reports parents that cannot be read and
-// exclusions that drop nothing. Offline, parents in other bundle repositories
-// are left out, so exclusions are not checked.
-func (a *App) checkInheritance(ctx context.Context, d *BundleDir, file config.BundleFile, offline bool) []Problem {
-	self := &BundleRepo{Src: d.Dir, Checkout: d.checkout(), File: file}
+// checkInheritance expands the bundles of self, a bundle directory read as
+// others read it, that extend others or exclude skills, and reports parents
+// that cannot be read and exclusions that drop nothing. Offline, parents in
+// other bundle repositories are left out, so exclusions are not checked. The
+// bundles share the repositories x fetched.
+func (x *expander) checkInheritance(self *BundleRepo) []Problem {
 	var problems []Problem
-	for _, b := range file.Bundles {
+	for _, b := range self.File.Bundles {
 		if !b.Inherits() && len(b.Exclude) == 0 {
 			continue
 		}
-		x := &expander{a: a, ctx: ctx, refresh: !offline, offline: offline, repos: map[string]*BundleRepo{repoKey(d.Dir, ""): self}}
 		_, _, unmatched, err := x.expand(node{b: b, repo: self, label: b.Name})
 		if err != nil {
 			problems = append(problems, Problem{Bundles: []string{b.Name}, Err: err})
 			continue
 		}
-		if offline {
+		if x.offline {
 			continue
 		}
 		for _, e := range unmatched {

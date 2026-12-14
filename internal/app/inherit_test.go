@@ -212,5 +212,35 @@ var _ = Describe("Bundle inheritance", func() {
 			Expect(problems).To(BeEmpty(), "offline, other repositories are not read")
 			Expect(os.RemoveAll(dir)).To(Succeed())
 		})
+
+		It("fetches each repository once to check bundles that share parents", func() {
+			team, web := testutil.FileURL(teamDir), testutil.FileURL(webDir)
+			dir := filepath.Join(base, "plain")
+			Expect(testutil.WriteFiles(dir, map[string]string{
+				".bundle.yaml": "bundles:\n" +
+					"  - {name: a, extends: ['" + team + "#go']}\n" +
+					"  - {name: b, extends: ['" + team + "#go'], exclude: [alpha]}\n" +
+					"  - name: c\n    extends: ['" + team + "#base', '" + web + "#web']\n" +
+					"    skills: [{name: ours, url: " + team + ", path: skills/ours}]\n",
+			})).To(Succeed())
+			d, err := app.OpenBundleDir(dir)
+			Expect(err).NotTo(HaveOccurred())
+			problems, fetched, err := a.CheckBundleDirFetches(ctx, d, false)
+			Expect(err).NotTo(HaveOccurred())
+			Expect(problems).To(BeEmpty())
+			Expect(fetched).To(Equal(2), "team and web, once each")
+
+			Expect(testutil.WriteFiles(dir, map[string]string{
+				".bundle.yaml": "bundles:\n" +
+					"  - {name: a, extends: ['" + testutil.FileURL(filepath.Join(base, "nope")) + "']}\n" +
+					"  - {name: b, extends: ['" + testutil.FileURL(filepath.Join(base, "nope")) + "']}\n",
+			})).To(Succeed())
+			problems, fetched, err = a.CheckBundleDirFetches(ctx, d, false)
+			Expect(err).NotTo(HaveOccurred())
+			Expect(problems).To(HaveLen(2), "the failure is reported for each bundle")
+			Expect(problems[0].Error()).To(HavePrefix("bundle a: a extends"))
+			Expect(problems[1].Error()).To(HavePrefix("bundle b: b extends"))
+			Expect(fetched).To(Equal(1), "a failed fetch is not tried again")
+		})
 	})
 })

@@ -17,3 +17,10 @@ type Memo = memo[string]
 func (c *memo[V]) Get(ctx context.Context, key string, fn func() (V, error)) (V, error) {
 	return c.get(ctx, key, fn)
 }
+
+// CheckBundleDirFetches is CheckBundleDir, and also reports how many sources
+// it fetched.
+func (a *App) CheckBundleDirFetches(ctx context.Context, d *BundleDir, offline bool) ([]Problem, int, error) {
+	_, problems, src, err := a.checkBundleDir(ctx, d, offline)
+	return problems, int(src.fetched.Load()), err
+}
