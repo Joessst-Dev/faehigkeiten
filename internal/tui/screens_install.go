@@ -1283,10 +1283,10 @@ func (s *updatesScreen) unpin() tea.Cmd {
 func (s *updatesScreen) unpinAt(index int) tea.Cmd {
 	status := s.statuses[index]
 	return s.runApply("unpinning", func(installer *install.Installer, result *appliedMsg) {
-		switch _, updated, err := update.Unpin(installer, status); {
+		switch unpinned, err := update.Unpin(installer, status); {
 		case err != nil:
 			result.errs = append(result.errs, fmt.Errorf("%s: %w", status.Entry.Name, err))
-		case updated:
+		case unpinned.Reinstalled:
 			result.updated = append(result.updated, status.Entry.Name)
 		default:
 			result.unpinned = append(result.unpinned, status.Entry.Name)

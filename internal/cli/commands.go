@@ -964,9 +964,10 @@ func updateOne(out, errOut io.Writer, installer *install.Installer, status updat
 		err   error
 	)
 	if status.Entry.Pinned {
-		var reinstalled bool
-		entry, reinstalled, err = update.Unpin(installer, status)
-		if err == nil && !reinstalled {
+		var unpinned update.Unpinned
+		unpinned, err = update.Unpin(installer, status)
+		entry = unpinned.Entry
+		if err == nil && !unpinned.Reinstalled {
 			fmt.Fprintf(out, "unpinned %s (already at the latest version %s)\n", entry.Name, entry.Version)
 			return resultUnpinned
 		}

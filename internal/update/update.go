@@ -214,16 +214,24 @@ func (st Status) UnpinChanges() bool {
 	return err != nil || hash != st.Entry.Hash
 }
 
+// Unpinned is the outcome of unpinning a skill.
+type Unpinned struct {
+	// Entry is the skill's lockfile entry without the pin.
+	Entry lock.Entry
+	// Reinstalled is set when the skill was reinstalled from upstream.
+	Reinstalled bool
+}
+
 // Unpin removes the pin of a skill. When upstream differs from the pinned
 // version, even when it is older, the skill is reinstalled from upstream and
-// updated is true. The lockfile is not saved.
-func Unpin(installer *install.Installer, status Status) (entry lock.Entry, updated bool, err error) {
+// Reinstalled is set. The lockfile is not saved.
+func Unpin(installer *install.Installer, status Status) (Unpinned, error) {
 	status.Entry.Pinned = false
 	if !status.UnpinChanges() {
 		installer.Lock.Upsert(status.Entry)
-		return status.Entry, false, nil
+		return Unpinned{Entry: status.Entry}, nil
 	}
 	status.Available = true
-	entry, err = Apply(installer, status)
-	return entry, err == nil, err
+	entry, err := Apply(installer, status)
+	return Unpinned{Entry: entry, Reinstalled: err == nil}, err
 }
