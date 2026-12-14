@@ -53,12 +53,12 @@ func (m *Manager) Versions(ctx context.Context, src, ref, skillPath string, refr
 	if err != nil {
 		return nil, err
 	}
-	h, unlock, err := m.history(ctx, src, ref, refresh, false)
+	repoHistory, unlock, err := m.history(ctx, src, ref, refresh, false)
 	if err != nil {
 		return nil, err
 	}
 	defer unlock()
-	return h.versions(skillPath)
+	return repoHistory.versions(skillPath)
 }
 
 // FetchCommit makes the skill at the slash-separated path skillPath of
@@ -86,7 +86,7 @@ func (m *Manager) FetchCommit(ctx context.Context, src, ref, commit, skillPath s
 			return &Checkout{URL: src, Ref: ref, Commit: commit, Dir: dir}, nil
 		}
 	}
-	h, unlock, err := m.history(ctx, src, ref, false, true)
+	repoHistory, unlock, err := m.history(ctx, src, ref, false, true)
 	if err != nil {
 		if _, statErr := os.Stat(legacy); remote && statErr == nil {
 			return &Checkout{URL: src, Ref: ref, Commit: commit, Dir: legacy}, nil
@@ -95,30 +95,30 @@ func (m *Manager) FetchCommit(ctx context.Context, src, ref, commit, skillPath s
 	}
 	// unlock is replaced when the history is refreshed below.
 	defer func() { unlock() }()
-	co := &Checkout{URL: src, Ref: h.ref, Commit: commit, Dir: filepath.Join(dir, filepath.FromSlash(h.prefix))}
+	checkout := &Checkout{URL: src, Ref: repoHistory.ref, Commit: commit, Dir: filepath.Join(dir, filepath.FromSlash(repoHistory.prefix))}
 	if _, err := os.Stat(dir); err == nil {
 		os.RemoveAll(legacy)
-		return co, nil
+		return checkout, nil
 	}
-	c, err := h.repo.CommitObject(plumbing.NewHash(commit))
+	commitObject, err := repoHistory.repo.CommitObject(plumbing.NewHash(commit))
 	if errors.Is(err, plumbing.ErrObjectNotFound) && !IsLocal(src) {
 		// The commit may be newer than the cached history.
 		unlock()
 		unlock = func() {}
-		if h, unlock, err = m.history(ctx, src, ref, true, true); err != nil {
+		if repoHistory, unlock, err = m.history(ctx, src, ref, true, true); err != nil {
 			unlock = func() {}
 			return nil, err
 		}
-		c, err = h.repo.CommitObject(plumbing.NewHash(commit))
+		commitObject, err = repoHistory.repo.CommitObject(plumbing.NewHash(commit))
 	}
 	if err != nil {
 		return nil, fmt.Errorf("commit %s of %s: %w", commit, DisplayName(src), err)
 	}
-	if err := writeTree(c, path.Join(h.prefix, skillPath), h.prefix, dir); err != nil {
+	if err := writeTree(commitObject, path.Join(repoHistory.prefix, skillPath), repoHistory.prefix, dir); err != nil {
 		return nil, err
 	}
 	os.RemoveAll(legacy)
-	return co, nil
+	return checkout, nil
 }
 
 // history opens the full history of ref. Local directories use their own
@@ -128,24 +128,24 @@ func (m *Manager) FetchCommit(ctx context.Context, src, ref, commit, skillPath s
 // function releases the clone.
 func (m *Manager) history(ctx context.Context, src, ref string, refresh, anyBranch bool) (*history, func(), error) {
 	if IsLocal(src) {
-		h, err := localHistory(src, ref, anyBranch)
-		return h, func() {}, err
+		repoHistory, err := localHistory(src, ref, anyBranch)
+		return repoHistory, func() {}, err
 	}
 	dir := m.cachePath(src, ref) + ".history"
 	if ref != "" {
 		// Pins record the branch they got (e.g. "main") even when they read
 		// the default branch; reuse that history instead of cloning it again.
-		def := m.cachePath(src, "") + ".history"
-		unlockDef := m.lock(def)
-		if h, err := openHistory(def, ""); err == nil && h.ref == ref {
-			dir = def
+		defaultDir := m.cachePath(src, "") + ".history"
+		unlockDefault := m.lock(defaultDir)
+		if defaultHistory, err := openHistory(defaultDir, ""); err == nil && defaultHistory.ref == ref {
+			dir = defaultDir
 		}
-		unlockDef()
+		unlockDefault()
 	}
 	unlock := m.lock(dir)
-	h, err := openHistory(dir, ref)
+	repoHistory, err := openHistory(dir, ref)
 	if err == nil && refresh {
-		if err := fetchHistory(ctx, h.repo); isAuthErr(err) {
+		if err := fetchHistory(ctx, repoHistory.repo); isAuthErr(err) {
 			unlock()
 			return nil, nil, fmt.Errorf("update %s: %w", src, err)
 		}
@@ -158,12 +158,12 @@ func (m *Manager) history(ctx context.Context, src, ref string, refresh, anyBran
 			unlock()
 			return nil, nil, err
 		}
-		if h, err = openHistory(dir, ref); err != nil {
+		if repoHistory, err = openHistory(dir, ref); err != nil {
 			unlock()
 			return nil, nil, err
 		}
 	}
-	return h, unlock, nil
+	return repoHistory, unlock, nil
 }
 
 func openHistory(dir, ref string) (*history, error) {
@@ -205,11 +205,11 @@ func localHistory(src, ref string, anyBranch bool) (*history, error) {
 	if ref != "" && ref != head.Name().Short() && !anyBranch {
 		return nil, fmt.Errorf("%s has %s checked out, not %s", src, head.Name().Short(), ref)
 	}
-	wt, err := repo.Worktree()
+	worktree, err := repo.Worktree()
 	if err != nil {
 		return nil, err
 	}
-	root, err := filepath.EvalSymlinks(wt.Filesystem.Root())
+	root, err := filepath.EvalSymlinks(worktree.Filesystem.Root())
 	if err != nil {
 		return nil, err
 	}
@@ -221,14 +221,14 @@ func localHistory(src, ref string, anyBranch bool) (*history, error) {
 	if err != nil {
 		return nil, err
 	}
-	h := &history{repo: repo, ref: head.Name().Short()}
+	repoHistory := &history{repo: repo, ref: head.Name().Short()}
 	if ref != "" {
-		h.ref = ref
+		repoHistory.ref = ref
 	}
 	if rel != "." {
-		h.prefix = filepath.ToSlash(rel)
+		repoHistory.prefix = filepath.ToSlash(rel)
 	}
-	return h, nil
+	return repoHistory, nil
 }
 
 func (h *history) versions(skillPath string) ([]Version, error) {
@@ -242,16 +242,16 @@ func (h *history) versions(skillPath string) ([]Version, error) {
 		return nil, err
 	}
 	tip := ""
-	if c, err := h.repo.CommitObject(head.Hash()); err == nil {
-		tip = fileVersion(c, file)
+	if tipCommit, err := h.repo.CommitObject(head.Hash()); err == nil {
+		tip = fileVersion(tipCommit, file)
 	}
 	iter, err := h.repo.Log(&git.LogOptions{
 		From: head.Hash(),
 		// Newest first also across merges, so every version maps to its
 		// newest commit.
 		Order: git.LogOrderCommitterTime,
-		PathFilter: func(p string) bool {
-			return dir == "" || strings.HasPrefix(p, dir+"/")
+		PathFilter: func(changedPath string) bool {
+			return dir == "" || strings.HasPrefix(changedPath, dir+"/")
 		},
 	})
 	if err != nil {
@@ -261,13 +261,13 @@ func (h *history) versions(skillPath string) ([]Version, error) {
 
 	var out []Version
 	seen := map[string]bool{}
-	err = iter.ForEach(func(c *object.Commit) error {
-		v := fileVersion(c, file)
-		if v == "" || seen[v] {
+	err = iter.ForEach(func(commit *object.Commit) error {
+		version := fileVersion(commit, file)
+		if version == "" || seen[version] {
 			return nil
 		}
-		seen[v] = true
-		out = append(out, Version{Version: v, Commit: c.Hash.String(), Date: c.Committer.When, Latest: v == tip})
+		seen[version] = true
+		out = append(out, Version{Version: version, Commit: commit.Hash.String(), Date: commit.Committer.When, Latest: version == tip})
 		return nil
 	})
 	if err != nil {
@@ -276,70 +276,71 @@ func (h *history) versions(skillPath string) ([]Version, error) {
 	return out, nil
 }
 
-// fileVersion returns the version declared by the SKILL.md file of commit
-// c, or "" when it is missing, unparseable or has no version.
-func fileVersion(c *object.Commit, file string) string {
-	f, err := c.File(file)
+// fileVersion returns the version declared by the SKILL.md file of commit,
+// or "" when it is missing, unparseable or has no version.
+func fileVersion(commit *object.Commit, file string) string {
+	skillFile, err := commit.File(file)
 	if err != nil {
 		return ""
 	}
-	content, err := f.Contents()
+	content, err := skillFile.Contents()
 	if err != nil {
 		return ""
 	}
-	s, err := skill.Parse([]byte(content))
+	parsed, err := skill.Parse([]byte(content))
 	if err != nil {
 		return ""
 	}
-	return s.Version
+	return parsed.Version
 }
 
 // writeTree writes the files below the slash-separated directory sub of
-// commit c ("" or "." for all) into dir, keeping their paths relative to the
+// commit ("" or "." for all) into dir, keeping their paths relative to the
 // repository root. The license files directly in the directory licenses are
 // written too, so the license of a skill without its own can be found. The
 // directory is created atomically.
-func writeTree(c *object.Commit, sub, licenses, dir string) error {
-	root, err := c.Tree()
+func writeTree(commit *object.Commit, sub, licenses, dir string) error {
+	root, err := commit.Tree()
 	if err != nil {
 		return err
 	}
 	tree := root
-	if sub = path.Clean(sub); sub != "." {
-		if tree, err = tree.Tree(sub); err != nil {
-			return fmt.Errorf("%s at commit %s: %w", sub, c.Hash, err)
-		}
-	} else {
+	if sub = path.Clean(sub); sub == "." {
 		sub = ""
+	}
+	if sub != "" {
+		if tree, err = tree.Tree(sub); err != nil {
+			return fmt.Errorf("%s at commit %s: %w", sub, commit.Hash, err)
+		}
 	}
 	if err := os.MkdirAll(filepath.Dir(dir), 0o755); err != nil {
 		return err
 	}
-	tmp, err := os.MkdirTemp(filepath.Dir(dir), "."+filepath.Base(dir)+".tmp-")
+	tempDir, err := os.MkdirTemp(filepath.Dir(dir), "."+filepath.Base(dir)+".tmp-")
 	if err != nil {
 		return err
 	}
-	defer os.RemoveAll(tmp)
-	err = tree.Files().ForEach(func(f *object.File) error {
-		if !isPlainFileMode(f.Mode) {
+	defer os.RemoveAll(tempDir)
+	err = tree.Files().ForEach(func(file *object.File) error {
+		if !isPlainFileMode(file.Mode) {
 			// Symlinks could point anywhere and are not installed anyway.
 			return nil
 		}
-		name := path.Join(sub, f.Name)
+		name := path.Join(sub, file.Name)
 		if !filepath.IsLocal(filepath.FromSlash(name)) {
-			return fmt.Errorf("refusing unsafe path %q in commit %s", name, c.Hash)
+			return fmt.Errorf("refusing unsafe path %q in commit %s", name, commit.Hash)
 		}
-		return writeBlob(f, filepath.Join(tmp, filepath.FromSlash(name)))
+		return writeBlob(file, filepath.Join(tempDir, filepath.FromSlash(name)))
 	})
 	if err != nil {
 		return err
 	}
 	if licenses = path.Clean(licenses); licenses != path.Clean(sub) {
-		if err := writeLicenses(c, root, licenses, tmp); err != nil {
+		if err := writeLicenses(commit, root, licenses, tempDir); err != nil {
 			return err
 		}
 	}
-	if err := os.Rename(tmp, dir); err != nil {
+	if err := os.Rename(tempDir, dir); err != nil {
 		if _, statErr := os.Stat(dir); statErr == nil {
 			// Another process wrote the same commit first.
 			return nil
@@ -350,8 +351,8 @@ func writeTree(c *object.Commit, sub, licenses, dir string) error {
 }
 
 // writeLicenses writes the license files directly in the directory dir of
-// commit c below tmp.
-func writeLicenses(c *object.Commit, root *object.Tree, dir, tmp string) error {
+// commit below tempDir.
+func writeLicenses(commit *object.Commit, root *object.Tree, dir, tempDir string) error {
 	tree := root
 	if dir != "." {
 		var err error
@@ -360,46 +361,46 @@ func writeLicenses(c *object.Commit, root *object.Tree, dir, tmp string) error {
 			return nil
 		}
 	}
-	for _, e := range tree.Entries {
-		if !isPlainFileMode(e.Mode) || !skill.IsLicenseFile(e.Name) {
+	for _, entry := range tree.Entries {
+		if !isPlainFileMode(entry.Mode) || !skill.IsLicenseFile(entry.Name) {
 			continue
 		}
-		f, err := tree.TreeEntryFile(&e)
+		file, err := tree.TreeEntryFile(&entry)
 		if err != nil {
-			return fmt.Errorf("%s at commit %s: %w", path.Join(dir, e.Name), c.Hash, err)
+			return fmt.Errorf("%s at commit %s: %w", path.Join(dir, entry.Name), commit.Hash, err)
 		}
-		name := filepath.Join(tmp, filepath.FromSlash(path.Join(dir, e.Name)))
-		if err := writeBlob(f, name); err != nil && !errors.Is(err, os.ErrExist) {
+		name := filepath.Join(tempDir, filepath.FromSlash(path.Join(dir, entry.Name)))
+		if err := writeBlob(file, name); err != nil && !errors.Is(err, os.ErrExist) {
 			return err
 		}
 	}
 	return nil
 }
 
-// isPlainFileMode reports whether m is a regular or executable file, as
+// isPlainFileMode reports whether mode is a regular or executable file, as
 // opposed to e.g. a symlink or submodule.
-func isPlainFileMode(m filemode.FileMode) bool {
-	return m == filemode.Regular || m == filemode.Executable
+func isPlainFileMode(mode filemode.FileMode) bool {
+	return mode == filemode.Regular || mode == filemode.Executable
 }
 
-func writeBlob(f *object.File, p string) error {
-	if err := os.MkdirAll(filepath.Dir(p), 0o755); err != nil {
+func writeBlob(file *object.File, target string) error {
+	if err := os.MkdirAll(filepath.Dir(target), 0o755); err != nil {
 		return err
 	}
 	perm := os.FileMode(0o644)
-	if f.Mode == filemode.Executable {
+	if file.Mode == filemode.Executable {
 		perm = 0o755
 	}
-	r, err := f.Reader()
+	reader, err := file.Reader()
 	if err != nil {
 		return err
 	}
-	defer r.Close()
-	out, err := os.OpenFile(p, os.O_WRONLY|os.O_CREATE|os.O_EXCL, perm)
+	defer reader.Close()
+	out, err := os.OpenFile(target, os.O_WRONLY|os.O_CREATE|os.O_EXCL, perm)
 	if err != nil {
 		return err
 	}
-	if _, err := io.Copy(out, r); err != nil {
+	if _, err := io.Copy(out, reader); err != nil {
 		out.Close()
 		return err
 	}

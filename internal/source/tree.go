@@ -9,18 +9,19 @@ import (
 )
 
 // TreeHash returns the git tree hash of the directory at the slash-separated
-// path skillPath in the commit of co ("" for the root), as the skills CLI
-// records it for global installations. It reads the clone of co, or the
-// cached clones and history of its source when co.Dir is empty, and never
-// fetches; it returns "" when none has the commit, and for local sources.
-func (m *Manager) TreeHash(co *Checkout, skillPath string) string {
-	if co == nil || IsLocal(co.URL) || !plumbing.IsHash(co.Commit) {
+// path skillPath in the commit of checkout ("" for the root), as the skills
+// CLI records it for global installations. It reads the clone of checkout, or
+// the cached clones and history of its source when checkout.Dir is empty, and
+// never fetches; it returns "" when none has the commit, and for local
+// sources.
+func (m *Manager) TreeHash(checkout *Checkout, skillPath string) string {
+	if checkout == nil || IsLocal(checkout.URL) || !plumbing.IsHash(checkout.Commit) {
 		return ""
 	}
 	dirs := []string{
-		co.Dir,
-		m.cachePath(co.URL, co.Ref), m.cachePath(co.URL, ""),
-		m.cachePath(co.URL, co.Ref) + ".history", m.cachePath(co.URL, "") + ".history",
+		checkout.Dir,
+		m.cachePath(checkout.URL, checkout.Ref), m.cachePath(checkout.URL, ""),
+		m.cachePath(checkout.URL, checkout.Ref) + ".history", m.cachePath(checkout.URL, "") + ".history",
 	}
 	for _, dir := range dirs {
 		if dir == "" {
@@ -30,24 +31,24 @@ func (m *Manager) TreeHash(co *Checkout, skillPath string) string {
 		if err != nil {
 			continue
 		}
-		if h := treeHash(repo, co.Commit, skillPath); h != "" {
-			return h
+		if hash := treeHash(repo, checkout.Commit, skillPath); hash != "" {
+			return hash
 		}
 	}
 	return ""
 }
 
 func treeHash(repo *git.Repository, commit, skillPath string) string {
-	c, err := repo.CommitObject(plumbing.NewHash(commit))
+	commitObject, err := repo.CommitObject(plumbing.NewHash(commit))
 	if err != nil {
 		return ""
 	}
-	tree, err := c.Tree()
+	tree, err := commitObject.Tree()
 	if err != nil {
 		return ""
 	}
-	if p := strings.Trim(path.Clean("/"+skillPath), "/"); p != "" {
-		if tree, err = tree.Tree(p); err != nil {
+	if dir := strings.Trim(path.Clean("/"+skillPath), "/"); dir != "" {
+		if tree, err = tree.Tree(dir); err != nil {
 			return ""
 		}
 	}

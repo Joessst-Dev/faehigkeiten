@@ -32,12 +32,12 @@ func newAuthenticator(ctx context.Context, src string) *authenticator {
 	return &authenticator{ctx: ctx, src: src}
 }
 
-func (a *authenticator) run(op func(transport.AuthMethod) error) error {
-	err := op(a.auth)
+func (a *authenticator) run(operation func(transport.AuthMethod) error) error {
+	err := operation(a.auth)
 	if !a.looked && isAuthErr(err) {
 		a.looked = true
 		if a.auth = credentials(a.ctx, a.src); a.auth != nil {
-			err = op(a.auth)
+			err = operation(a.auth)
 		}
 	}
 	if !isAuthErr(err) {
@@ -66,15 +66,15 @@ func (e hintedErr) Unwrap() error { return e.error }
 // an HTTPS source. It never prompts and returns nil when git is missing or
 // no helper knows the host.
 func credentials(ctx context.Context, src string) transport.AuthMethod {
-	u, err := url.Parse(src)
+	parsed, err := url.Parse(src)
 	if err != nil {
 		return nil
 	}
-	if secure := u.Scheme == "https" || (u.Scheme == "http" && isLoopback(u.Hostname())); !secure {
+	if secure := parsed.Scheme == "https" || (parsed.Scheme == "http" && isLoopback(parsed.Hostname())); !secure {
 		return nil
 	}
-	addr := (&url.URL{Scheme: u.Scheme, Host: u.Host, Path: u.Path}).String()
-	name := u.User.Username()
+	addr := (&url.URL{Scheme: parsed.Scheme, Host: parsed.Host, Path: parsed.Path}).String()
+	name := parsed.User.Username()
 	// A decoded control character (e.g. %0A in the URL's user) would add
 	// lines to the request, such as a host= line asking for another host's
 	// credentials. git refuses such values too.
@@ -99,9 +99,9 @@ func credentials(ctx context.Context, src string) transport.AuthMethod {
 		return nil
 	}
 	auth := &http.BasicAuth{}
-	sc := bufio.NewScanner(bytes.NewReader(out))
-	for sc.Scan() {
-		key, value, _ := strings.Cut(sc.Text(), "=")
+	scanner := bufio.NewScanner(bytes.NewReader(out))
+	for scanner.Scan() {
+		key, value, _ := strings.Cut(scanner.Text(), "=")
 		switch key {
 		case "username":
 			auth.Username = value
@@ -121,6 +121,6 @@ func isLoopback(host string) bool {
 	if host == "localhost" {
 		return true
 	}
-	ip := net.ParseIP(host)
-	return ip != nil && ip.IsLoopback()
+	address := net.ParseIP(host)
+	return address != nil && address.IsLoopback()
 }

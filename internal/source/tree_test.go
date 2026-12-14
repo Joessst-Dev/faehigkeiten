@@ -13,8 +13,16 @@ import (
 )
 
 var _ = Describe("TreeHash", func() {
-	It("returns the git tree hash of a skill directory at the checked out commit", func() {
-		origin := filepath.Join(GinkgoT().TempDir(), "origin")
+	var (
+		origin    string
+		rootHash  string
+		skillHash string
+		manager   *source.Manager
+		checkout  *source.Checkout
+	)
+
+	BeforeEach(func() {
+		origin = filepath.Join(GinkgoT().TempDir(), "origin")
 		repo, err := testutil.InitRepo(origin, map[string]string{
 			"skills/pdf/SKILL.md": testutil.SkillMD("pdf", "PDF", ""),
 			"README.md":           "x",
@@ -22,27 +30,75 @@ var _ = Describe("TreeHash", func() {
 		Expect(err).NotTo(HaveOccurred())
 		head, err := repo.Head()
 		Expect(err).NotTo(HaveOccurred())
-		c, err := repo.CommitObject(head.Hash())
+		commit, err := repo.CommitObject(head.Hash())
 		Expect(err).NotTo(HaveOccurred())
-		root, err := c.Tree()
+		root, err := commit.Tree()
 		Expect(err).NotTo(HaveOccurred())
 		sub, err := root.Tree("skills/pdf")
 		Expect(err).NotTo(HaveOccurred())
+		rootHash, skillHash = root.Hash.String(), sub.Hash.String()
 
-		m := source.NewManager(GinkgoT().TempDir())
-		co, err := m.Fetch(context.Background(), testutil.FileURL(origin), "", false)
+		manager = source.NewManager(GinkgoT().TempDir())
+		checkout, err = manager.Fetch(context.Background(), testutil.FileURL(origin), "", false)
 		Expect(err).NotTo(HaveOccurred())
-		Expect(m.TreeHash(co, "skills/pdf")).To(Equal(sub.Hash.String()))
-		Expect(m.TreeHash(co, "")).To(Equal(root.Hash.String()))
-		Expect(m.TreeHash(co, "missing")).To(BeEmpty())
-		later := &source.Checkout{URL: co.URL, Ref: co.Ref, Commit: co.Commit}
-		Expect(m.TreeHash(later, "skills/pdf")).To(Equal(sub.Hash.String()), "found in the cached clone")
+	})
 
-		gone := *co
+	It("returns the git tree hash of a skill directory at the checked out commit", func() {
+		// when
+		hash := manager.TreeHash(checkout, "skills/pdf")
+
+		// then
+		Expect(hash).To(Equal(skillHash))
+	})
+
+	It("returns the git tree hash of the root for an empty path", func() {
+		// when
+		hash := manager.TreeHash(checkout, "")
+
+		// then
+		Expect(hash).To(Equal(rootHash))
+	})
+
+	It("returns nothing for a missing directory", func() {
+		// when
+		hash := manager.TreeHash(checkout, "missing")
+
+		// then
+		Expect(hash).To(BeEmpty())
+	})
+
+	It("finds the commit in the cached clone of a checkout without a directory", func() {
+		// given
+		later := &source.Checkout{URL: checkout.URL, Ref: checkout.Ref, Commit: checkout.Commit}
+
+		// when
+		hash := manager.TreeHash(later, "skills/pdf")
+
+		// then
+		Expect(hash).To(Equal(skillHash), "found in the cached clone")
+	})
+
+	It("returns nothing for a commit no clone has", func() {
+		// given
+		gone := *checkout
 		gone.Commit = plumbing.ZeroHash.String()
-		Expect(m.TreeHash(&gone, "skills/pdf")).To(BeEmpty())
-		local, err := m.Fetch(context.Background(), origin, "", false)
+
+		// when
+		hash := manager.TreeHash(&gone, "skills/pdf")
+
+		// then
+		Expect(hash).To(BeEmpty())
+	})
+
+	It("returns nothing for local sources", func() {
+		// given
+		local, err := manager.Fetch(context.Background(), origin, "", false)
 		Expect(err).NotTo(HaveOccurred())
-		Expect(m.TreeHash(local, "skills/pdf")).To(BeEmpty(), "the skills CLI hashes the content of local skills")
+
+		// when
+		hash := manager.TreeHash(local, "skills/pdf")
+
+		// then
+		Expect(hash).To(BeEmpty(), "the skills CLI hashes the content of local skills")
 	})
 })
