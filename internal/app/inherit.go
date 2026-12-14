@@ -5,8 +5,11 @@ import (
 	"fmt"
 	"slices"
 	"strings"
+	"sync"
+	"sync/atomic"
 
 	"github.com/Joessst-Dev/faehigkeiten/internal/config"
+	"github.com/Joessst-Dev/faehigkeiten/internal/skill"
 	"github.com/Joessst-Dev/faehigkeiten/internal/source"
 )
 
@@ -34,8 +37,6 @@ type Expanded struct {
 	Excluded []ExpandedSkill
 	// Unmatched are its exclusions that drop nothing.
 	Unmatched []config.BundleExclude
-
-	repos map[string]*BundleRepo
 }
 
 // ExpandBundle returns b with the skills of the bundles it extends, resolving
@@ -45,19 +46,90 @@ type Expanded struct {
 // same source and path; the exclusions of b drop inherited skills, and its own
 // skills replace inherited ones.
 func (a *App) ExpandBundle(ctx context.Context, b config.Bundle, refresh bool) (*Expanded, error) {
-	x := &expander{a: a, ctx: ctx, refresh: refresh, repos: map[string]*BundleRepo{}}
-	return x.root(b)
+	return a.newExpander(ctx, refresh, false).root(b)
+}
+
+// sourceCache fetches each source and ref once for one operation, updating
+// cached clones once when refresh is set, and remembers failures too, so that
+// bundles sharing parents or sources do not fetch them again. It is safe for
+// concurrent use.
+type sourceCache struct {
+	a       *App
+	refresh bool
+	loads   memo[loaded]
+	// fetched counts the sources fetched, for tests.
+	fetched atomic.Int32
+}
+
+func (a *App) newSourceCache(refresh bool) *sourceCache {
+	return &sourceCache{a: a, refresh: refresh}
+}
+
+// load fetches src at the branch or tag ref and discovers its skills, like
+// App.Load, once per source and ref.
+func (c *sourceCache) load(ctx context.Context, src, ref string) (*source.Checkout, []skill.Skill, error) {
+	l, err := c.loads.get(ctx, sourceKeyOf(src)+"\x00"+ref, func() (loaded, error) {
+		c.fetched.Add(1)
+		co, skills, err := c.a.Load(ctx, src, ref, c.refresh)
+		return loaded{co, skills}, err
+	})
+	return l.co, l.skills, err
+}
+
+// sourceKeyOf is the normalized source src as sourceCache keys it: remote URLs
+// ignoring case, as repoKey does, and paths on this machine as they are, since
+// file systems may tell case apart. NUL cannot appear in a URL or ref, so keys
+// joined with it cannot collide.
+func sourceKeyOf(src string) string {
+	n, err := source.Normalize(src)
+	if err != nil {
+		return src
+	}
+	if source.IsLocal(n) || source.IsFileURL(n) {
+		return n
+	}
+	return strings.ToLower(n)
+}
+
+// fetchConcurrency bounds how many sources sourceCache.prefetch fetches at
+// once.
+const fetchConcurrency = 8
+
+// sourceRef is a source and a branch or tag of it ("" for the default
+// branch).
+type sourceRef struct{ url, ref string }
+
+// prefetch loads the sources refs concurrently, so that the loads that follow
+// find them. Failures are remembered, and reported by those loads.
+func (c *sourceCache) prefetch(ctx context.Context, refs []sourceRef) {
+	var wg sync.WaitGroup
+	sem := make(chan struct{}, fetchConcurrency)
+	for _, r := range refs {
+		sem <- struct{}{}
+		wg.Go(func() {
+			defer func() { <-sem }()
+			_, _, _ = c.load(ctx, r.url, r.ref)
+		})
+	}
+	wg.Wait()
 }
 
 type expander struct {
-	a       *App
-	ctx     context.Context
-	refresh bool
+	a   *App
+	ctx context.Context
+	src *sourceCache
 	// offline skips parents in other bundle repositories.
 	offline bool
 	repos   map[string]*BundleRepo
 	stack   []string // identities of the bundles being expanded
 	labels  []string // their names, for messages
+}
+
+// newExpander returns an expander that fetches each bundle repository and
+// source once, updating cached clones when refresh is set. It can expand
+// several bundles one after the other.
+func (a *App) newExpander(ctx context.Context, refresh, offline bool) *expander {
+	return &expander{a: a, ctx: ctx, src: a.newSourceCache(refresh), offline: offline, repos: map[string]*BundleRepo{}}
 }
 
 // node is a bundle and the bundle repository its parents without a source are
@@ -74,7 +146,11 @@ func (x *expander) repo(src, ref string) (*BundleRepo, error) {
 	if r, ok := x.repos[repoKey(src, ref)]; ok {
 		return r, nil
 	}
-	r, err := x.a.ReadBundleRepo(x.ctx, src, ref, x.refresh)
+	co, _, err := x.src.load(x.ctx, src, ref)
+	if err != nil {
+		return nil, err
+	}
+	r, err := newBundleRepo(src, ref, co)
 	if err != nil {
 		return nil, err
 	}
@@ -102,7 +178,7 @@ func (x *expander) root(b config.Bundle) (*Expanded, error) {
 
 // run expands n, the bundle being expanded.
 func (x *expander) run(n node) (*Expanded, error) {
-	ex := &Expanded{Bundle: n.b, repos: x.repos}
+	ex := &Expanded{Bundle: n.b}
 	skills, excluded, unmatched, err := x.expand(n)
 	if err != nil {
 		return ex, err
@@ -246,9 +322,17 @@ func (a *App) ExpandDirBundle(ctx context.Context, d *BundleDir, name string, re
 	if !ok {
 		return nil, fmt.Errorf("%w: %s", config.ErrBundleNotFound, name)
 	}
-	self := &BundleRepo{Src: d.Dir, Checkout: d.checkout(), File: file}
-	x := &expander{a: a, ctx: ctx, refresh: refresh, repos: map[string]*BundleRepo{repoKey(d.Dir, ""): self}}
+	x := a.newExpander(ctx, refresh, false)
+	self := x.addDir(d, file)
 	return x.run(node{b: fb, repo: self, label: fb.Name})
+}
+
+// addDir adds the bundle repository d, with its bundle file file as others
+// read it, to the repositories of x, and returns it.
+func (x *expander) addDir(d *BundleDir, file config.BundleFile) *BundleRepo {
+	self := &BundleRepo{Src: d.Dir, Checkout: d.checkout(), File: file}
+	x.repos[repoKey(d.Dir, "")] = self
+	return self
 }
 
 // WriteRef returns the parent r (its source normalized) as the bundle file of
