@@ -20,7 +20,8 @@ skills:
     commit: 449d3aecc5ac44b386eca35d4c1ed1ffd0218e5a
     agents:
       - claude-code
-    tracking: none
+    tracking: hash
+    hash: sha256:499fedc72143e0093dbc432dc0895f73a90456e6d9fe6a82f72c6322906da49e
     bundles:
       - go-cli-starter
     license: MIT
@@ -48,7 +49,8 @@ skills:
     commit: 449d3aecc5ac44b386eca35d4c1ed1ffd0218e5a
     agents:
       - claude-code
-    tracking: none
+    tracking: hash
+    hash: sha256:644519a5f01fe5c308c006544973807ca214c846cd3ccfd2491d639d4eca6eb5
     bundles:
       - go-cli-starter
     license: MIT
@@ -61,7 +63,8 @@ skills:
     commit: 449d3aecc5ac44b386eca35d4c1ed1ffd0218e5a
     agents:
       - claude-code
-    tracking: none
+    tracking: hash
+    hash: sha256:422d347fa87d9f73da0976a9b345d92779ab88e4ec90e1c5f613fa88d8f84bac
     bundles:
       - go-cli-starter
     license: MIT
@@ -86,7 +89,8 @@ skills:
     commit: 449d3aecc5ac44b386eca35d4c1ed1ffd0218e5a
     agents:
       - claude-code
-    tracking: none
+    tracking: hash
+    hash: sha256:18017cf30d46f2ea1dd2cb29e186dca4ce4caed0051da79c2888db7652345fbf
     bundles:
       - go-cli-starter
     license: MIT
@@ -351,7 +355,8 @@ skills:
     commit: 449d3aecc5ac44b386eca35d4c1ed1ffd0218e5a
     agents:
       - claude-code
-    tracking: none
+    tracking: hash
+    hash: sha256:555149ddce0b5c66ec3182aa0e6ae0f9b82ff4325dcb64e865f711b83e490fdc
     bundles:
       - go-cli-starter
     license: MIT
@@ -364,7 +369,8 @@ skills:
     commit: 449d3aecc5ac44b386eca35d4c1ed1ffd0218e5a
     agents:
       - claude-code
-    tracking: none
+    tracking: hash
+    hash: sha256:33269f33813bab18d3b18765a55e633e12b4db31bbf5f8382f70852d1b8e9c16
     bundles:
       - go-cli-starter
     license: MIT
@@ -377,7 +383,8 @@ skills:
     commit: 449d3aecc5ac44b386eca35d4c1ed1ffd0218e5a
     agents:
       - claude-code
-    tracking: none
+    tracking: hash
+    hash: sha256:949ecd9e932c294b72a9052dffaeec5de0bd17c5a3f49695bcce955b0bd0df29
     bundles:
       - go-cli-starter
     license: MIT
@@ -414,7 +421,8 @@ skills:
     commit: 449d3aecc5ac44b386eca35d4c1ed1ffd0218e5a
     agents:
       - claude-code
-    tracking: none
+    tracking: hash
+    hash: sha256:6e4cae64d1ee51d0379fdfaf8a615ee6d0044da1bb1a6b27bc3a89a45fd64f48
     bundles:
       - go-cli-starter
     license: MIT
@@ -439,7 +447,8 @@ skills:
     commit: 449d3aecc5ac44b386eca35d4c1ed1ffd0218e5a
     agents:
       - claude-code
-    tracking: none
+    tracking: hash
+    hash: sha256:6f9c341786c7c06c45f5804cf761cc3c7c9fb4e495951d60da4fd153e05d3ed8
     bundles:
       - go-cli-starter
     license: MIT
@@ -452,7 +461,8 @@ skills:
     commit: 449d3aecc5ac44b386eca35d4c1ed1ffd0218e5a
     agents:
       - claude-code
-    tracking: none
+    tracking: hash
+    hash: sha256:7e3bb9e11ff09920dad97a47cad9b6cad0b50609d0ed3891bf0355e69da59c57
     bundles:
       - go-cli-starter
     license: MIT
@@ -489,7 +499,8 @@ skills:
     commit: 449d3aecc5ac44b386eca35d4c1ed1ffd0218e5a
     agents:
       - claude-code
-    tracking: none
+    tracking: hash
+    hash: sha256:b517c167bafa4e44b37b865bed9fce9fe4f6ca0a20dabc74f9d550fad56d7341
     bundles:
       - go-cli-starter
     license: MIT
@@ -514,7 +525,8 @@ skills:
     commit: 449d3aecc5ac44b386eca35d4c1ed1ffd0218e5a
     agents:
       - claude-code
-    tracking: none
+    tracking: hash
+    hash: sha256:0212867a82378506d7b22e3c88ac0b06d48f4ed2d670c21523eaa20b16b40883
     bundles:
       - go-cli-starter
     license: MIT
@@ -563,7 +575,8 @@ skills:
     commit: 449d3aecc5ac44b386eca35d4c1ed1ffd0218e5a
     agents:
       - claude-code
-    tracking: none
+    tracking: hash
+    hash: sha256:72371ac8bf786d1279305cdc519a5bf2466ce3e7106f10ce8ade917ba18e6590
     bundles:
       - go-cli-starter
     license: MIT
