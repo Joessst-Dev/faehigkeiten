@@ -120,7 +120,8 @@ func (x *Indexer) start(ctx context.Context, refresh bool, progress Progress) *i
 	x.mu.Unlock()
 	var cached *Index
 	if !loaded {
-		cached, _, _ = LoadIndexAny(x.Path, x.TTL)
+		loadedCache, _ := LoadIndexAny(x.Path, x.TTL)
+		cached = loadedCache.Index
 	}
 
 	x.mu.Lock()
@@ -207,8 +208,8 @@ func (x *Indexer) build(run *indexRun, request *indexRequest, todo []Repo, full 
 		}
 
 		x.mu.Lock()
-		var another bool
-		if request, todo, full, another = x.takeQueued(run); another {
+		if next, another := x.takeQueued(run); another {
+			request, todo, full = next.request, next.todo, next.full
 			x.mu.Unlock()
 			continue
 		}
@@ -222,21 +223,29 @@ func (x *Indexer) build(run *indexRun, request *indexRequest, todo []Repo, full 
 	}
 }
 
+// indexRound is the work of one build round: the request it serves, the
+// repositories to index and whether that is all of them.
+type indexRound struct {
+	request *indexRequest
+	todo    []Repo
+	full    bool
+}
+
 // takeQueued takes the requests queued on run during a build round and plans
 // them. another is set when they need another round, which has then begun.
 // x.mu must be held.
-func (x *Indexer) takeQueued(run *indexRun) (request *indexRequest, todo []Repo, full, another bool) {
+func (x *Indexer) takeQueued(run *indexRun) (next indexRound, another bool) {
 	if run.queued == nil {
-		return nil, nil, false, false
+		return indexRound{}, false
 	}
 	// Serve requests made during this build: they may want a re-fetch or
 	// know about repositories added since it began.
-	request, run.queued = run.queued, nil
-	if todo, full = x.plan(request); len(todo) == 0 && x.index == x.saved {
-		return request, todo, full, false
+	next.request, run.queued = run.queued, nil
+	if next.todo, next.full = x.plan(next.request); len(next.todo) == 0 && x.index == x.saved {
+		return next, false
 	}
-	x.begin(len(todo))
-	return request, todo, full, true
+	x.begin(len(next.todo))
+	return next, true
 }
 
 // buildOnce indexes repos into x.index and saves the result unless the

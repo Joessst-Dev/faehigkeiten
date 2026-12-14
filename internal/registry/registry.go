@@ -411,19 +411,27 @@ const DefaultTTL = 24 * time.Hour
 // IndexPath returns where the index cache is stored.
 func IndexPath(cacheDir string) string { return filepath.Join(cacheDir, "index.json") }
 
+// CachedIndex is an index read from the cache, and whether it is fresh.
+type CachedIndex struct {
+	// Index is the cached index, nil when no usable cache exists.
+	Index *Index
+	// Fresh is set when the index is younger than the TTL it was loaded with.
+	Fresh bool
+}
+
 // LoadIndexAny reads a cached index regardless of its age and reports whether
 // it is younger than ttl. It returns a nil index when no usable cache exists.
-func LoadIndexAny(indexPath string, ttl time.Duration) (index *Index, fresh bool, err error) {
+func LoadIndexAny(indexPath string, ttl time.Duration) (CachedIndex, error) {
 	data, err := os.ReadFile(indexPath)
 	if errors.Is(err, fs.ErrNotExist) {
-		return nil, false, nil
+		return CachedIndex{}, nil
 	}
 	if err != nil {
-		return nil, false, err
+		return CachedIndex{}, err
 	}
-	index = &Index{}
+	index := &Index{}
 	if err := json.Unmarshal(data, index); err != nil {
-		return nil, false, nil // corrupt cache: rebuild
+		return CachedIndex{}, nil // corrupt cache: rebuild
 	}
 	// Caches written before Scanned existed: repositories with entries were
 	// indexed at build time. Errors are keyed by URL without the ref, so the
@@ -440,7 +448,7 @@ func LoadIndexAny(indexPath string, ttl time.Duration) (index *Index, fresh bool
 		// Served as is until the rebuild this triggers replaces it.
 		index.Format, index.BuiltAt = IndexFormat, time.Time{}
 	}
-	return index, ttl <= 0 || time.Since(index.BuiltAt) <= ttl, nil
+	return CachedIndex{Index: index, Fresh: ttl <= 0 || time.Since(index.BuiltAt) <= ttl}, nil
 }
 
 // Save writes the index cache atomically.
