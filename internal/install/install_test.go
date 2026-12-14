@@ -20,10 +20,10 @@ import (
 var _ = Describe("Installer", func() {
 	var (
 		repoDir, project string
-		reg              *agent.Registry
-		lf               *lock.File
-		in               *install.Installer
-		co               *source.Checkout
+		registry         *agent.Registry
+		lockfile         *lock.File
+		installer        *install.Installer
+		checkout         *source.Checkout
 		versioned, plain skill.Skill
 		claude, codex    agent.Agent
 	)
@@ -31,13 +31,27 @@ var _ = Describe("Installer", func() {
 	find := func(name string) skill.Skill {
 		skills, err := skill.Discover(repoDir)
 		Expect(err).NotTo(HaveOccurred())
-		for _, s := range skills {
-			if s.Name == name {
-				return s
+		for _, discovered := range skills {
+			if discovered.Name == name {
+				return discovered
 			}
 		}
 		Fail("skill not found: " + name)
 		return skill.Skill{}
+	}
+	// mustInstall installs as request asks and expects it to succeed.
+	mustInstall := func(request install.Request) lock.Entry {
+		GinkgoHelper()
+		entry, err := installer.Install(request)
+		Expect(err).NotTo(HaveOccurred())
+		return entry
+	}
+	// recorded returns the lockfile entry of name, which must exist.
+	recorded := func(name string) lock.Entry {
+		GinkgoHelper()
+		entry, ok := lockfile.Get(name)
+		Expect(ok).To(BeTrue(), "%s is recorded", name)
+		return entry
 	}
 
 	BeforeEach(func() {
@@ -49,198 +63,384 @@ var _ = Describe("Installer", func() {
 			"skills/web/SKILL.md":       testutil.SkillMD("web", "Web", ""),
 			"skills/web/.git/HEAD":      "ignored",
 		})).To(Succeed())
-		reg = agent.NewRegistry(nil)
-		claude, _ = reg.Get("claude-code")
-		codex, _ = reg.Get("codex")
+		registry = agent.NewRegistry(nil)
+		claude, _ = registry.Get("claude-code")
+		codex, _ = registry.Get("codex")
 		var err error
-		lf, err = lock.Load(filepath.Join(project, lock.FileName))
+		lockfile, err = lock.Load(filepath.Join(project, lock.FileName))
 		Expect(err).NotTo(HaveOccurred())
-		in = &install.Installer{Target: install.Target{Scope: agent.ScopeProject, ProjectRoot: project}, Lock: lf, Registry: reg}
-		co = &source.Checkout{URL: "https://example.com/skills", Ref: "main", Commit: "abc"}
+		installer = &install.Installer{Target: install.Target{Scope: agent.ScopeProject, ProjectRoot: project}, Lock: lockfile, Registry: registry}
+		checkout = &source.Checkout{URL: "https://example.com/skills", Ref: "main", Commit: "abc"}
 		versioned, plain = find("pdf"), find("web")
 	})
 
 	It("copies the skill into every agent directory and records it", func() {
-		e, err := in.Install(install.Request{Skill: versioned, Checkout: co, Agents: []agent.Agent{claude, codex}})
+		// given
+		want, _ := skill.Hash(versioned.Dir)
+
+		// when
+		entry, err := installer.Install(install.Request{Skill: versioned, Checkout: checkout, Agents: []agent.Agent{claude, codex}})
+
+		// then
 		Expect(err).NotTo(HaveOccurred())
 		Expect(filepath.Join(project, ".claude", "skills", "pdf", "scripts", "run.sh")).To(BeAnExistingFile())
 		Expect(filepath.Join(project, ".agents", "skills", "pdf", "SKILL.md")).To(BeAnExistingFile())
-		Expect(e.Tracking).To(Equal(lock.TrackVersion))
-		Expect(e.Version).To(Equal("1.0.0"))
-		want, _ := skill.Hash(versioned.Dir)
-		Expect(e.Hash).To(Equal(want), "the installed content is recorded to detect local edits")
-		Expect(e.Agents).To(Equal([]string{"claude-code", "codex"}))
-		Expect(e.Path).To(Equal("skills/pdf"))
-		Expect(e.Commit).To(Equal("abc"))
-		_, ok := lf.Get("pdf")
-		Expect(ok).To(BeTrue())
+		Expect(entry.Tracking).To(Equal(lock.TrackVersion))
+		Expect(entry.Version).To(Equal("1.0.0"))
+		Expect(entry.Hash).To(Equal(want), "the installed content is recorded to detect local edits")
+		Expect(entry.Agents).To(Equal([]string{"claude-code", "codex"}))
+		Expect(entry.Path).To(Equal("skills/pdf"))
+		Expect(entry.Commit).To(Equal("abc"))
+		Expect(lockfile.Skills).To(ContainElement(HaveField("Name", "pdf")))
 	})
 
-	It("records the bundles a skill was installed from", func() {
-		agents := []agent.Agent{claude}
-		e, err := in.Install(install.Request{Skill: versioned, Checkout: co, Agents: agents, Bundle: "go"})
-		Expect(err).NotTo(HaveOccurred())
-		Expect(e.Bundles).To(Equal([]string{"go"}))
-		e, err = in.Install(install.Request{Skill: versioned, Checkout: co, Agents: agents, Bundle: "web"})
-		Expect(err).NotTo(HaveOccurred())
-		Expect(e.Bundles).To(Equal([]string{"go", "web"}))
-		e, err = in.Install(install.Request{Skill: versioned, Checkout: co, Agents: agents, Bundle: "GO"})
-		Expect(err).NotTo(HaveOccurred())
-		Expect(e.Bundles).To(Equal([]string{"go", "web"}), "names are compared ignoring case")
+	Describe("bundles", func() {
+		var agents []agent.Agent
 
-		By("keeping them when the skill is installed again from its source")
-		e, err = in.Install(install.Request{Skill: versioned, Checkout: &source.Checkout{URL: co.URL, Commit: "def"}, Agents: agents})
-		Expect(err).NotTo(HaveOccurred())
-		Expect(e.Bundles).To(Equal([]string{"go", "web"}))
-		got, _ := lf.Get("pdf")
-		Expect(got.Bundles).To(Equal([]string{"go", "web"}))
+		BeforeEach(func() {
+			agents = []agent.Agent{claude}
+		})
 
-		By("dropping them when the skill is replaced from another source")
-		e, err = in.Install(install.Request{Skill: versioned, Checkout: &source.Checkout{URL: "https://example.com/other"}, Agents: agents, Force: true})
-		Expect(err).NotTo(HaveOccurred())
-		Expect(e.Bundles).To(BeEmpty())
+		It("records the bundle a skill was installed from", func() {
+			// when
+			entry, err := installer.Install(install.Request{Skill: versioned, Checkout: checkout, Agents: agents, Bundle: "go"})
+
+			// then
+			Expect(err).NotTo(HaveOccurred())
+			Expect(entry.Bundles).To(Equal([]string{"go"}))
+		})
+
+		It("adds the bundles of later installs", func() {
+			// given
+			mustInstall(install.Request{Skill: versioned, Checkout: checkout, Agents: agents, Bundle: "go"})
+
+			// when
+			entry, err := installer.Install(install.Request{Skill: versioned, Checkout: checkout, Agents: agents, Bundle: "web"})
+
+			// then
+			Expect(err).NotTo(HaveOccurred())
+			Expect(entry.Bundles).To(Equal([]string{"go", "web"}))
+		})
+
+		It("compares bundle names ignoring case", func() {
+			// given
+			mustInstall(install.Request{Skill: versioned, Checkout: checkout, Agents: agents, Bundle: "go"})
+			mustInstall(install.Request{Skill: versioned, Checkout: checkout, Agents: agents, Bundle: "web"})
+
+			// when
+			entry, err := installer.Install(install.Request{Skill: versioned, Checkout: checkout, Agents: agents, Bundle: "GO"})
+
+			// then
+			Expect(err).NotTo(HaveOccurred())
+			Expect(entry.Bundles).To(Equal([]string{"go", "web"}), "names are compared ignoring case")
+		})
+
+		It("keeps them when the skill is installed again from its source", func() {
+			// given
+			mustInstall(install.Request{Skill: versioned, Checkout: checkout, Agents: agents, Bundle: "go"})
+			mustInstall(install.Request{Skill: versioned, Checkout: checkout, Agents: agents, Bundle: "web"})
+
+			// when
+			entry, err := installer.Install(install.Request{Skill: versioned, Checkout: &source.Checkout{URL: checkout.URL, Commit: "def"}, Agents: agents})
+
+			// then
+			Expect(err).NotTo(HaveOccurred())
+			Expect(entry.Bundles).To(Equal([]string{"go", "web"}))
+			Expect(recorded("pdf").Bundles).To(Equal([]string{"go", "web"}))
+		})
+
+		It("drops them when the skill is replaced from another source", func() {
+			// given
+			mustInstall(install.Request{Skill: versioned, Checkout: checkout, Agents: agents, Bundle: "go"})
+			mustInstall(install.Request{Skill: versioned, Checkout: checkout, Agents: agents, Bundle: "web"})
+
+			// when
+			entry, err := installer.Install(install.Request{Skill: versioned, Checkout: &source.Checkout{URL: "https://example.com/other"}, Agents: agents, Force: true})
+
+			// then
+			Expect(err).NotTo(HaveOccurred())
+			Expect(entry.Bundles).To(BeEmpty())
+		})
 	})
 
 	It("records the license", func() {
+		// given
 		Expect(testutil.WriteFiles(repoDir, map[string]string{"LICENSE": "Permission is hereby granted, free of charge\nThe above copyright notice and this permission notice shall be included"})).To(Succeed())
-		e, err := in.Install(install.Request{Skill: find("pdf"), Checkout: co, Agents: []agent.Agent{claude}})
+		licensed := find("pdf")
+
+		// when
+		entry, err := installer.Install(install.Request{Skill: licensed, Checkout: checkout, Agents: []agent.Agent{claude}})
+
+		// then
 		Expect(err).NotTo(HaveOccurred())
-		Expect(install.License(e)).To(Equal(skill.License{ID: "MIT", File: "LICENSE"}))
-		Expect(e.LicenseFile).To(Equal("LICENSE"))
+		Expect(install.License(entry)).To(Equal(skill.License{ID: "MIT", File: "LICENSE"}))
+		Expect(entry.LicenseFile).To(Equal("LICENSE"))
 	})
 
 	It("stores a content hash when hash tracking is chosen", func() {
-		e, err := in.Install(install.Request{Skill: plain, Checkout: co, Agents: []agent.Agent{claude}, Tracking: lock.TrackHash})
-		Expect(err).NotTo(HaveOccurred())
+		// given
 		want, _ := skill.Hash(plain.Dir)
-		Expect(e.Hash).To(Equal(want))
-		Expect(e.Version).To(BeEmpty())
+
+		// when
+		entry, err := installer.Install(install.Request{Skill: plain, Checkout: checkout, Agents: []agent.Agent{claude}, Tracking: lock.TrackHash})
+
+		// then
+		Expect(err).NotTo(HaveOccurred())
+		Expect(entry.Hash).To(Equal(want))
+		Expect(entry.Version).To(BeEmpty())
+	})
+
+	It("leaves .git directories out of the copy", func() {
+		// when
+		_, err := installer.Install(install.Request{Skill: plain, Checkout: checkout, Agents: []agent.Agent{claude}, Tracking: lock.TrackHash})
+
+		// then
+		Expect(err).NotTo(HaveOccurred())
 		Expect(filepath.Join(project, ".claude", "skills", "web", ".git")).NotTo(BeAnExistingFile())
 	})
 
 	It("records untracked skills without version or hash", func() {
-		e, err := in.Install(install.Request{Skill: plain, Checkout: co, Agents: []agent.Agent{claude}})
+		// when
+		entry, err := installer.Install(install.Request{Skill: plain, Checkout: checkout, Agents: []agent.Agent{claude}})
+
+		// then
 		Expect(err).NotTo(HaveOccurred())
-		Expect(e.Tracking).To(Equal(lock.TrackNone))
-		Expect(e.Hash).To(BeEmpty())
+		Expect(entry.Tracking).To(Equal(lock.TrackNone))
+		Expect(entry.Hash).To(BeEmpty())
 	})
 
 	It("rejects version tracking for skills without a version", func() {
-		_, err := in.Install(install.Request{Skill: plain, Checkout: co, Agents: []agent.Agent{claude}, Tracking: lock.TrackVersion})
+		// when
+		_, err := installer.Install(install.Request{Skill: plain, Checkout: checkout, Agents: []agent.Agent{claude}, Tracking: lock.TrackVersion})
+
+		// then
 		Expect(err).To(MatchError(ContainSubstring("no version")))
 	})
 
-	It("refuses to overwrite unmanaged directories unless forced", func() {
+	It("refuses to overwrite unmanaged directories", func() {
+		// given
 		Expect(testutil.WriteFiles(project, map[string]string{".claude/skills/pdf/SKILL.md": "mine"})).To(Succeed())
-		_, err := in.Install(install.Request{Skill: versioned, Checkout: co, Agents: []agent.Agent{claude}})
+
+		// when
+		_, err := installer.Install(install.Request{Skill: versioned, Checkout: checkout, Agents: []agent.Agent{claude}})
+
+		// then
 		Expect(err).To(MatchError(install.ErrConflict))
-		_, err = in.Install(install.Request{Skill: versioned, Checkout: co, Agents: []agent.Agent{claude}, Force: true})
+	})
+
+	It("overwrites unmanaged directories when forced", func() {
+		// given
+		Expect(testutil.WriteFiles(project, map[string]string{".claude/skills/pdf/SKILL.md": "mine"})).To(Succeed())
+
+		// when
+		_, err := installer.Install(install.Request{Skill: versioned, Checkout: checkout, Agents: []agent.Agent{claude}, Force: true})
+
+		// then
 		Expect(err).NotTo(HaveOccurred())
 	})
 
 	It("refuses to replace a skill from a different source", func() {
-		_, err := in.Install(install.Request{Skill: versioned, Checkout: co, Agents: []agent.Agent{claude}})
-		Expect(err).NotTo(HaveOccurred())
+		// given
+		mustInstall(install.Request{Skill: versioned, Checkout: checkout, Agents: []agent.Agent{claude}})
 		other := &source.Checkout{URL: "https://example.com/other"}
-		_, err = in.Install(install.Request{Skill: versioned, Checkout: other, Agents: []agent.Agent{claude}})
+
+		// when
+		_, err := installer.Install(install.Request{Skill: versioned, Checkout: other, Agents: []agent.Agent{claude}})
+
+		// then
 		Expect(err).To(MatchError(install.ErrConflict))
 	})
 
 	It("reinstalls managed skills and drops deselected agents", func() {
-		_, err := in.Install(install.Request{Skill: versioned, Checkout: co, Agents: []agent.Agent{claude, codex}})
-		Expect(err).NotTo(HaveOccurred())
-		_, err = in.Install(install.Request{Skill: versioned, Checkout: co, Agents: []agent.Agent{claude}})
+		// given
+		mustInstall(install.Request{Skill: versioned, Checkout: checkout, Agents: []agent.Agent{claude, codex}})
+
+		// when
+		_, err := installer.Install(install.Request{Skill: versioned, Checkout: checkout, Agents: []agent.Agent{claude}})
+
+		// then
 		Expect(err).NotTo(HaveOccurred())
 		Expect(filepath.Join(project, ".agents", "skills", "pdf")).NotTo(BeAnExistingFile())
 		Expect(filepath.Join(project, ".claude", "skills", "pdf")).To(BeADirectory())
 	})
 
 	It("uninstalls from all agents and the lockfile", func() {
-		_, err := in.Install(install.Request{Skill: versioned, Checkout: co, Agents: []agent.Agent{claude, codex}})
+		// given
+		mustInstall(install.Request{Skill: versioned, Checkout: checkout, Agents: []agent.Agent{claude, codex}})
+
+		// when
+		err := installer.Uninstall("pdf")
+
+		// then
 		Expect(err).NotTo(HaveOccurred())
-		Expect(in.Uninstall("pdf")).To(Succeed())
 		Expect(filepath.Join(project, ".claude", "skills", "pdf")).NotTo(BeAnExistingFile())
 		Expect(filepath.Join(project, ".agents", "skills", "pdf")).NotTo(BeAnExistingFile())
-		Expect(lf.Skills).To(BeEmpty())
-		Expect(in.Uninstall("pdf")).To(HaveOccurred())
+		Expect(lockfile.Skills).To(BeEmpty())
+	})
+
+	It("fails to uninstall a skill that is no longer installed", func() {
+		// given
+		mustInstall(install.Request{Skill: versioned, Checkout: checkout, Agents: []agent.Agent{claude, codex}})
+		Expect(installer.Uninstall("pdf")).To(Succeed())
+
+		// when
+		err := installer.Uninstall("pdf")
+
+		// then
+		Expect(err).To(HaveOccurred())
 	})
 
 	It("installs globally below the home directory", func() {
+		// given
 		home := GinkgoT().TempDir()
-		in.Target = install.Target{Scope: agent.ScopeGlobal, Home: home}
-		_, err := in.Install(install.Request{Skill: versioned, Checkout: co, Agents: []agent.Agent{claude}})
+		installer.Target = install.Target{Scope: agent.ScopeGlobal, Home: home}
+
+		// when
+		_, err := installer.Install(install.Request{Skill: versioned, Checkout: checkout, Agents: []agent.Agent{claude}})
+
+		// then
 		Expect(err).NotTo(HaveOccurred())
 		Expect(filepath.Join(home, ".claude", "skills", "pdf", "SKILL.md")).To(BeAnExistingFile())
 	})
 
 	It("deduplicates agents sharing a directory", func() {
-		universal, _ := reg.Get("agents")
-		dirs, err := in.Target.Dirs([]agent.Agent{codex, universal})
+		// given
+		universal, _ := registry.Get("agents")
+
+		// when
+		dirs, err := installer.Target.Dirs([]agent.Agent{codex, universal})
+
+		// then
 		Expect(err).NotTo(HaveOccurred())
 		Expect(dirs).To(HaveLen(1))
 	})
 
 	It("requires at least one agent", func() {
-		_, err := in.Install(install.Request{Skill: versioned, Checkout: co})
+		// when
+		_, err := installer.Install(install.Request{Skill: versioned, Checkout: checkout})
+
+		// then
 		Expect(err).To(HaveOccurred())
 	})
 
 	DescribeTable("DirName",
-		func(in, want string) { Expect(install.DirName(in)).To(Equal(want)) },
+		func(input, want string) {
+			// when
+			dirName := install.DirName(input)
+
+			// then
+			Expect(dirName).To(Equal(want))
+		},
 		Entry("plain", "pdf", "pdf"),
 		Entry("spaces and case", "My Cool Skill", "my-cool-skill"),
 		Entry("path traversal", "../../etc", "etc"),
 		Entry("empty", "  ", "skill"),
 	)
 
-	It("offers tracking modes depending on the version", func() {
-		Expect(install.AvailableTracking(versioned)).To(ContainElement(lock.TrackVersion))
-		Expect(install.AvailableTracking(plain)).NotTo(ContainElement(lock.TrackVersion))
+	It("offers version tracking for skills with a version", func() {
+		// when
+		modes := install.AvailableTracking(versioned)
+
+		// then
+		Expect(modes).To(ContainElement(lock.TrackVersion))
+	})
+
+	It("offers no version tracking for skills without a version", func() {
+		// when
+		modes := install.AvailableTracking(plain)
+
+		// then
+		Expect(modes).NotTo(ContainElement(lock.TrackVersion))
 	})
 
 	It("keeps executable permissions", func() {
+		// given
 		Expect(os.Chmod(filepath.Join(versioned.Dir, "scripts", "run.sh"), 0o755)).To(Succeed())
-		_, err := in.Install(install.Request{Skill: versioned, Checkout: co, Agents: []agent.Agent{claude}})
+		// Windows has no executable bit: there the copy only has to exist.
+		executable := func(info os.FileInfo) bool { return filepath.Separator != '/' || info.Mode().Perm()&0o100 != 0 }
+
+		// when
+		_, err := installer.Install(install.Request{Skill: versioned, Checkout: checkout, Agents: []agent.Agent{claude}})
+
+		// then
 		Expect(err).NotTo(HaveOccurred())
-		fi, err := os.Stat(filepath.Join(project, ".claude", "skills", "pdf", "scripts", "run.sh"))
-		Expect(err).NotTo(HaveOccurred())
-		if filepath.Separator == '/' {
-			Expect(fi.Mode().Perm() & 0o100).NotTo(BeZero())
-		}
+		Expect(os.Stat(filepath.Join(project, ".claude", "skills", "pdf", "scripts", "run.sh"))).To(WithTransform(executable, BeTrue()))
 	})
 
 	Describe("Modified", func() {
+		It("reports unedited copies as unmodified", func() {
+			// given
+			entry := mustInstall(install.Request{Skill: versioned, Checkout: checkout, Agents: []agent.Agent{claude, codex}})
+
+			// when
+			modified, err := installer.Modified(entry)
+
+			// then
+			Expect(err).NotTo(HaveOccurred())
+			Expect(modified).To(BeFalse())
+		})
+
 		It("detects local edits in any agent copy", func() {
-			e, err := in.Install(install.Request{Skill: versioned, Checkout: co, Agents: []agent.Agent{claude, codex}})
-			Expect(err).NotTo(HaveOccurred())
-			Expect(in.Modified(e)).To(BeFalse())
+			// given
+			entry := mustInstall(install.Request{Skill: versioned, Checkout: checkout, Agents: []agent.Agent{claude, codex}})
 			Expect(os.WriteFile(filepath.Join(project, ".agents", "skills", "pdf", "notes.md"), []byte("mine"), 0o644)).To(Succeed())
-			Expect(in.Modified(e)).To(BeTrue())
+
+			// when
+			modified, err := installer.Modified(entry)
+
+			// then
+			Expect(err).NotTo(HaveOccurred())
+			Expect(modified).To(BeTrue())
 		})
 
-		It("ignores untracked skills and missing copies", func() {
-			e, err := in.Install(install.Request{Skill: plain, Checkout: co, Agents: []agent.Agent{claude}})
-			Expect(err).NotTo(HaveOccurred())
-			Expect(e.Hash).To(BeEmpty())
-			Expect(in.Modified(e)).To(BeFalse())
+		It("ignores untracked skills", func() {
+			// given
+			entry := mustInstall(install.Request{Skill: plain, Checkout: checkout, Agents: []agent.Agent{claude}})
 
-			e, err = in.Install(install.Request{Skill: versioned, Checkout: co, Agents: []agent.Agent{claude}})
+			// when
+			modified, err := installer.Modified(entry)
+
+			// then
+			Expect(entry.Hash).To(BeEmpty())
 			Expect(err).NotTo(HaveOccurred())
+			Expect(modified).To(BeFalse())
+		})
+
+		It("ignores missing copies", func() {
+			// given
+			entry := mustInstall(install.Request{Skill: versioned, Checkout: checkout, Agents: []agent.Agent{claude}})
 			Expect(os.RemoveAll(filepath.Join(project, ".claude", "skills", "pdf"))).To(Succeed())
-			Expect(in.Modified(e)).To(BeFalse())
+
+			// when
+			modified, err := installer.Modified(entry)
+
+			// then
+			Expect(err).NotTo(HaveOccurred())
+			Expect(modified).To(BeFalse())
 		})
 	})
 
-	It("uses an explicit directory name and rejects unsafe ones", func() {
-		e, err := in.Install(install.Request{Skill: versioned, Checkout: co, Agents: []agent.Agent{claude}, Name: "My PDF"})
+	It("uses an explicit directory name", func() {
+		// when
+		entry, err := installer.Install(install.Request{Skill: versioned, Checkout: checkout, Agents: []agent.Agent{claude}, Name: "My PDF"})
+
+		// then
 		Expect(err).NotTo(HaveOccurred())
-		Expect(e.Name).To(Equal("My PDF"))
+		Expect(entry.Name).To(Equal("My PDF"))
 		Expect(filepath.Join(project, ".claude", "skills", "My PDF", "SKILL.md")).To(BeAnExistingFile())
-		_, err = in.Install(install.Request{Skill: versioned, Checkout: co, Agents: []agent.Agent{claude}, Name: "../escape"})
-		Expect(err).To(MatchError(ContainSubstring("invalid skill name")))
-		_, err = in.Install(install.Request{Skill: versioned, Checkout: co, Agents: []agent.Agent{claude}, Name: ".ssh"})
-		Expect(err).To(MatchError(ContainSubstring("invalid skill name")))
 	})
+
+	DescribeTable("rejects unsafe directory names",
+		func(name string) {
+			// when
+			_, err := installer.Install(install.Request{Skill: versioned, Checkout: checkout, Agents: []agent.Agent{claude}, Name: name})
+
+			// then
+			Expect(err).To(MatchError(ContainSubstring("invalid skill name")))
+		},
+		Entry("a path out of the skill directory", "../escape"),
+		Entry("a hidden directory", ".ssh"),
+	)
 
 	Describe("symlinked skill directories in a project", func() {
 		var victim string
@@ -257,109 +457,182 @@ var _ = Describe("Installer", func() {
 		})
 
 		It("refuses to install through them", func() {
-			_, err := in.Install(install.Request{Skill: versioned, Checkout: co, Agents: []agent.Agent{claude}, Force: true})
+			// when
+			_, err := installer.Install(install.Request{Skill: versioned, Checkout: checkout, Agents: []agent.Agent{claude}, Force: true})
+
+			// then
 			Expect(err).To(MatchError(ContainSubstring("symlink")))
 			Expect(filepath.Join(victim, "pdf", "data.txt")).To(BeAnExistingFile())
 		})
 
 		It("refuses to uninstall through them", func() {
-			lf.Upsert(lock.Entry{Name: "pdf", Agents: []string{"claude-code"}, Tracking: lock.TrackNone})
-			Expect(in.Uninstall("pdf")).To(MatchError(ContainSubstring("symlink")))
+			// given
+			lockfile.Upsert(lock.Entry{Name: "pdf", Agents: []string{"claude-code"}, Tracking: lock.TrackNone})
+
+			// when
+			err := installer.Uninstall("pdf")
+
+			// then
+			Expect(err).To(MatchError(ContainSubstring("symlink")))
 			Expect(filepath.Join(victim, "pdf", "data.txt")).To(BeAnExistingFile())
 		})
 
 		It("does not report their content as unmanaged skills", func() {
+			// given
 			Expect(testutil.WriteFiles(victim, map[string]string{"other/SKILL.md": testutil.SkillMD("other", "x", "")})).To(Succeed())
-			Expect(in.Unmanaged()).To(BeEmpty())
+
+			// when
+			unmanaged := installer.Unmanaged()
+
+			// then
+			Expect(unmanaged).To(BeEmpty())
 		})
 	})
 
 	It("skips agents that no longer support the scope when uninstalling", func() {
-		cfg := &config.Config{}
-		cfg.SetAgent("only-global", config.AgentOverride{GlobalDir: ".x/skills"})
-		reg = agent.NewRegistry(cfg)
-		in.Registry = reg
-		_, err := in.Install(install.Request{Skill: versioned, Checkout: co, Agents: []agent.Agent{claude}})
+		// given
+		appConfig := &config.Config{}
+		appConfig.SetAgent("only-global", config.AgentOverride{GlobalDir: ".x/skills"})
+		registry = agent.NewRegistry(appConfig)
+		installer.Registry = registry
+		mustInstall(install.Request{Skill: versioned, Checkout: checkout, Agents: []agent.Agent{claude}})
+		entry := recorded("pdf")
+		entry.Agents = append(entry.Agents, "only-global")
+		lockfile.Upsert(entry)
+
+		// when
+		err := installer.Uninstall("pdf")
+
+		// then
 		Expect(err).NotTo(HaveOccurred())
-		e, _ := lf.Get("pdf")
-		e.Agents = append(e.Agents, "only-global")
-		lf.Upsert(e)
-		Expect(in.Uninstall("pdf")).To(Succeed())
 		Expect(filepath.Join(project, ".claude", "skills", "pdf")).NotTo(BeAnExistingFile())
 	})
 
 	It("leaves every copy untouched when one of them cannot be written", func() {
-		_, err := in.Install(install.Request{Skill: versioned, Checkout: co, Agents: []agent.Agent{claude}})
-		Expect(err).NotTo(HaveOccurred())
+		// given
+		mustInstall(install.Request{Skill: versioned, Checkout: checkout, Agents: []agent.Agent{claude}})
 		Expect(os.WriteFile(filepath.Join(project, ".claude", "skills", "pdf", "marker"), []byte("old copy"), 0o644)).To(Succeed())
 		// A file where the codex skills directory should be makes that copy fail.
 		Expect(os.WriteFile(filepath.Join(project, ".agents"), []byte("not a dir"), 0o644)).To(Succeed())
 
-		_, err = in.Install(install.Request{Skill: versioned, Checkout: co, Agents: []agent.Agent{claude, codex}, Force: true})
+		// when
+		_, err := installer.Install(install.Request{Skill: versioned, Checkout: checkout, Agents: []agent.Agent{claude, codex}, Force: true})
+
+		// then
 		Expect(err).To(HaveOccurred())
 		Expect(filepath.Join(project, ".claude", "skills", "pdf", "marker")).To(BeAnExistingFile(), "first copy was not replaced")
-		e, _ := lf.Get("pdf")
-		Expect(e.Agents).To(Equal([]string{"claude-code"}), "lockfile unchanged")
-		leftovers, _ := filepath.Glob(filepath.Join(project, ".claude", "skills", ".pdf.tmp-*"))
-		Expect(leftovers).To(BeEmpty())
+		Expect(recorded("pdf").Agents).To(Equal([]string{"claude-code"}), "lockfile unchanged")
+		Expect(filepath.Glob(filepath.Join(project, ".claude", "skills", ".pdf.tmp-*"))).To(BeEmpty())
 	})
 
 	Describe("Unmanaged", func() {
-		It("finds skills in agent directories that are not in the lockfile", func() {
-			_, err := in.Install(install.Request{Skill: versioned, Checkout: co, Agents: []agent.Agent{claude}})
-			Expect(err).NotTo(HaveOccurred())
-			Expect(testutil.WriteFiles(project, map[string]string{
-				".claude/skills/manual/SKILL.md":  testutil.SkillMD("manual", "Copied by hand", "0.1.0"),
-				".agents/skills/manual/SKILL.md":  testutil.SkillMD("manual", "Copied by hand", "0.1.0"),
-				".agents/skills/other/SKILL.md":   testutil.SkillMD("other", "", ""),
-				".agents/skills/other/LICENSE":    "GNU General Public License\nVersion 3",
-				".agents/skills/pdf/SKILL.md":     testutil.SkillMD("pdf", "unmanaged copy for another agent", ""),
-				".claude/skills/notes.txt":        "not a skill",
-				".claude/skills/empty/readme.md":  "no SKILL.md",
-				".claude/skills/.hidden/SKILL.md": testutil.SkillMD("hidden", "", ""),
-			})).To(Succeed())
+		Context("with skills copied by hand next to a managed one", func() {
+			BeforeEach(func() {
+				mustInstall(install.Request{Skill: versioned, Checkout: checkout, Agents: []agent.Agent{claude}})
+				Expect(testutil.WriteFiles(project, map[string]string{
+					".claude/skills/manual/SKILL.md":  testutil.SkillMD("manual", "Copied by hand", "0.1.0"),
+					".agents/skills/manual/SKILL.md":  testutil.SkillMD("manual", "Copied by hand", "0.1.0"),
+					".agents/skills/other/SKILL.md":   testutil.SkillMD("other", "", ""),
+					".agents/skills/other/LICENSE":    "GNU General Public License\nVersion 3",
+					".agents/skills/pdf/SKILL.md":     testutil.SkillMD("pdf", "unmanaged copy for another agent", ""),
+					".claude/skills/notes.txt":        "not a skill",
+					".claude/skills/empty/readme.md":  "no SKILL.md",
+					".claude/skills/.hidden/SKILL.md": testutil.SkillMD("hidden", "", ""),
+				})).To(Succeed())
+			})
 
-			found := in.Unmanaged()
-			var names []string
-			for _, f := range found {
-				names = append(names, f.Name)
-			}
-			Expect(names).To(Equal([]string{"manual", "other", "pdf"}))
-			manual := found[0]
-			Expect(manual.Agents).To(ContainElements("claude-code", "codex", "agents"))
-			Expect(manual.Dirs).To(ConsistOf(
-				filepath.Join(project, ".claude", "skills", "manual"),
-				filepath.Join(project, ".agents", "skills", "manual"),
-			))
-			Expect(manual.Version).To(Equal("0.1.0"))
-			Expect(manual.License().Label()).To(BeEmpty())
-			Expect(found[1].License()).To(Equal(skill.License{ID: "GPL-3.0", File: "LICENSE"}))
+			It("finds skills in agent directories that are not in the lockfile", func() {
+				// when
+				unmanaged := installer.Unmanaged()
 
-			By("leaving copies of managed skills out of the adoptable ones")
-			var adoptable []string
-			for _, f := range in.Adoptable() {
-				adoptable = append(adoptable, f.Name)
-			}
-			Expect(adoptable).To(Equal([]string{"manual", "other"}))
+				// then
+				Expect(unmanaged).To(HaveExactElements(
+					HaveField("Name", "manual"),
+					HaveField("Name", "other"),
+					HaveField("Name", "pdf"),
+				))
+			})
 
-			Expect(install.RemoveFound(manual)).To(Succeed())
-			Expect(filepath.Join(project, ".claude", "skills", "manual")).NotTo(BeAnExistingFile())
-			Expect(filepath.Join(project, ".claude", "skills", "pdf")).To(BeADirectory(), "managed skills are untouched")
+			It("records every agent and directory holding a copy", func() {
+				// when
+				unmanaged := installer.Unmanaged()
+
+				// then
+				manual := unmanaged[0]
+				Expect(manual.Agents).To(ContainElements("claude-code", "codex", "agents"))
+				Expect(manual.Dirs).To(ConsistOf(
+					filepath.Join(project, ".claude", "skills", "manual"),
+					filepath.Join(project, ".agents", "skills", "manual"),
+				))
+				Expect(manual.Version).To(Equal("0.1.0"))
+			})
+
+			It("reports no license for a copy without one", func() {
+				// given
+				manual := installer.Unmanaged()[0]
+
+				// when
+				license := manual.License()
+
+				// then
+				Expect(license.Label()).To(BeEmpty())
+			})
+
+			It("detects the license of a copy", func() {
+				// given
+				other := installer.Unmanaged()[1]
+
+				// when
+				license := other.License()
+
+				// then
+				Expect(license).To(Equal(skill.License{ID: "GPL-3.0", File: "LICENSE"}))
+			})
+
+			It("leaves copies of managed skills out of the adoptable ones", func() {
+				// when
+				adoptable := installer.Adoptable()
+
+				// then
+				Expect(adoptable).To(HaveExactElements(
+					HaveField("Name", "manual"),
+					HaveField("Name", "other"),
+				))
+			})
+
+			It("removes the directories of an unmanaged skill", func() {
+				// given
+				manual := installer.Unmanaged()[0]
+
+				// when
+				err := install.RemoveFound(manual)
+
+				// then
+				Expect(err).NotTo(HaveOccurred())
+				Expect(filepath.Join(project, ".claude", "skills", "manual")).NotTo(BeAnExistingFile())
+				Expect(filepath.Join(project, ".claude", "skills", "pdf")).To(BeADirectory(), "managed skills are untouched")
+			})
 		})
 
 		It("follows symlinked skill directories", func() {
+			// given
 			if filepath.Separator != '/' {
 				Skip("symlinks need privileges on Windows")
 			}
 			Expect(testutil.WriteFiles(project, map[string]string{".agents/skills/linked/SKILL.md": testutil.SkillMD("linked", "", "")})).To(Succeed())
 			Expect(os.MkdirAll(filepath.Join(project, ".claude", "skills"), 0o755)).To(Succeed())
 			Expect(os.Symlink(filepath.Join(project, ".agents", "skills", "linked"), filepath.Join(project, ".claude", "skills", "linked"))).To(Succeed())
-			found := in.Unmanaged()
-			Expect(found).To(HaveLen(1))
-			Expect(found[0].Agents).To(ContainElement("claude-code"))
+
+			// when
+			unmanaged := installer.Unmanaged()
+
+			// then
+			Expect(unmanaged).To(HaveLen(1))
+			Expect(unmanaged[0].Agents).To(ContainElement("claude-code"))
 		})
 
 		It("skips directories whose names cannot be managed", func() {
+			// given
 			if runtime.GOOS == "windows" {
 				Skip("these names are not allowed on Windows")
 			}
@@ -368,13 +641,21 @@ var _ = Describe("Installer", func() {
 				".claude/skills/x\x1b[2J/SKILL.md": testutil.SkillMD("x", "", ""),
 				".claude/skills/fine/SKILL.md":     testutil.SkillMD("fine", "", ""),
 			})).To(Succeed())
-			found := in.Unmanaged()
-			Expect(found).To(HaveLen(1))
-			Expect(found[0].Name).To(Equal("fine"))
+
+			// when
+			unmanaged := installer.Unmanaged()
+
+			// then
+			Expect(unmanaged).To(HaveLen(1))
+			Expect(unmanaged[0].Name).To(Equal("fine"))
 		})
 
 		It("returns nothing when agent directories do not exist", func() {
-			Expect(in.Unmanaged()).To(BeEmpty())
+			// when
+			unmanaged := installer.Unmanaged()
+
+			// then
+			Expect(unmanaged).To(BeEmpty())
 		})
 	})
 
@@ -386,247 +667,400 @@ var _ = Describe("Installer", func() {
 				".claude/skills/pdf/SKILL.md":       testutil.SkillMD("pdf", "PDF", "1.0.0"),
 				".claude/skills/pdf/scripts/run.sh": "echo",
 			})).To(Succeed())
-			fs := in.Unmanaged()
-			Expect(fs).To(HaveLen(1))
-			found = fs[0]
+			unmanaged := installer.Unmanaged()
+			Expect(unmanaged).To(HaveLen(1))
+			found = unmanaged[0]
 		})
 
 		It("records an identical copy with its commit and keeps the files", func() {
-			e, err := in.Adopt(install.AdoptRequest{Found: found, Checkout: co, Upstream: &versioned})
+			// when
+			entry, err := installer.Adopt(install.AdoptRequest{Found: found, Checkout: checkout, Upstream: &versioned})
+
+			// then
 			Expect(err).NotTo(HaveOccurred())
-			Expect(e.Source).To(Equal(co.URL))
-			Expect(e.Path).To(Equal("skills/pdf"))
-			Expect(e.Commit).To(Equal("abc"))
-			Expect(e.Tracking).To(Equal(lock.TrackVersion))
-			Expect(e.Version).To(Equal("1.0.0"))
-			Expect(e.Agents).To(Equal([]string{"claude-code"}))
-			Expect(in.Unmanaged()).To(BeEmpty())
+			Expect(entry.Source).To(Equal(checkout.URL))
+			Expect(entry.Path).To(Equal("skills/pdf"))
+			Expect(entry.Commit).To(Equal("abc"))
+			Expect(entry.Tracking).To(Equal(lock.TrackVersion))
+			Expect(entry.Version).To(Equal("1.0.0"))
+			Expect(entry.Agents).To(Equal([]string{"claude-code"}))
+			Expect(installer.Unmanaged()).To(BeEmpty())
 			Expect(filepath.Join(project, ".claude", "skills", "pdf", "scripts", "run.sh")).To(BeAnExistingFile())
 		})
 
 		It("rejects names a lockfile cannot hold", func() {
-			bad := install.Found{Name: "a:b", Agents: []string{"claude-code"}, Dirs: found.Dirs}
-			_, err := in.Adopt(install.AdoptRequest{Found: bad})
+			// given
+			badName := install.Found{Name: "a:b", Agents: []string{"claude-code"}, Dirs: found.Dirs}
+
+			// when
+			_, err := installer.Adopt(install.AdoptRequest{Found: badName})
+
+			// then
 			Expect(err).To(MatchError(ContainSubstring("invalid skill name")))
-			Expect(lf.Skills).To(BeEmpty())
+			Expect(lockfile.Skills).To(BeEmpty())
 		})
 
 		It("hashes symlinked copies by their content", func() {
+			// given
 			if filepath.Separator != '/' {
 				Skip("symlinks need privileges on Windows")
 			}
-			real := filepath.Join(project, ".agents", "skills", "pdf")
-			Expect(os.MkdirAll(filepath.Dir(real), 0o755)).To(Succeed())
-			Expect(os.Rename(found.Dirs[0], real)).To(Succeed())
-			Expect(os.Symlink(real, found.Dirs[0])).To(Succeed())
-			e, err := in.Adopt(install.AdoptRequest{Found: found, Checkout: co, Upstream: &versioned, Tracking: lock.TrackHash})
-			Expect(err).NotTo(HaveOccurred())
-			Expect(e.Commit).To(Equal("abc"), "the linked copy is identical to upstream")
+			linkTarget := filepath.Join(project, ".agents", "skills", "pdf")
+			Expect(os.MkdirAll(filepath.Dir(linkTarget), 0o755)).To(Succeed())
+			Expect(os.Rename(found.Dirs[0], linkTarget)).To(Succeed())
+			Expect(os.Symlink(linkTarget, found.Dirs[0])).To(Succeed())
 			want, _ := skill.Hash(versioned.Dir)
-			Expect(e.Hash).To(Equal(want))
+
+			// when
+			entry, err := installer.Adopt(install.AdoptRequest{Found: found, Checkout: checkout, Upstream: &versioned, Tracking: lock.TrackHash})
+
+			// then
+			Expect(err).NotTo(HaveOccurred())
+			Expect(entry.Commit).To(Equal("abc"), "the linked copy is identical to upstream")
+			Expect(entry.Hash).To(Equal(want))
 		})
 
 		It("stores the local hash and no commit when the copy differs", func() {
+			// given
 			Expect(os.WriteFile(filepath.Join(found.Dirs[0], "scripts", "run.sh"), []byte("local change"), 0o644)).To(Succeed())
-			e, err := in.Adopt(install.AdoptRequest{Found: found, Checkout: co, Upstream: &versioned, Tracking: lock.TrackHash})
-			Expect(err).NotTo(HaveOccurred())
 			local, _ := skill.Hash(found.Dirs[0])
-			Expect(e.Hash).To(Equal(local))
-			Expect(e.Commit).To(BeEmpty())
+
+			// when
+			entry, err := installer.Adopt(install.AdoptRequest{Found: found, Checkout: checkout, Upstream: &versioned, Tracking: lock.TrackHash})
+
+			// then
+			Expect(err).NotTo(HaveOccurred())
+			Expect(entry.Hash).To(Equal(local))
+			Expect(entry.Commit).To(BeEmpty())
 		})
 
 		It("uses 0.0.0 when the local copy has no version", func() {
+			// given
 			Expect(os.WriteFile(filepath.Join(found.Dirs[0], "SKILL.md"), []byte(testutil.SkillMD("pdf", "", "")), 0o644)).To(Succeed())
-			found = in.Unmanaged()[0]
-			e, err := in.Adopt(install.AdoptRequest{Found: found, Checkout: co, Upstream: &versioned, Tracking: lock.TrackVersion})
+			found = installer.Unmanaged()[0]
+
+			// when
+			entry, err := installer.Adopt(install.AdoptRequest{Found: found, Checkout: checkout, Upstream: &versioned, Tracking: lock.TrackVersion})
+
+			// then
 			Expect(err).NotTo(HaveOccurred())
-			Expect(e.Version).To(Equal("0.0.0"))
+			Expect(entry.Version).To(Equal("0.0.0"))
 		})
 
 		It("tracks the content hash by default when upstream has no version", func() {
-			e, err := in.Adopt(install.AdoptRequest{Found: found, Checkout: co, Upstream: &plain})
+			// when
+			entry, err := installer.Adopt(install.AdoptRequest{Found: found, Checkout: checkout, Upstream: &plain})
+
+			// then
 			Expect(err).NotTo(HaveOccurred())
-			Expect(e.Tracking).To(Equal(lock.TrackHash))
+			Expect(entry.Tracking).To(Equal(lock.TrackHash))
 		})
 
 		It("adopts several skills, saves once and reports failures", func() {
-			entries, errs, err := in.AdoptAll([]install.AdoptRequest{{Found: found}, {Found: found}})
+			// when
+			entries, errs, err := installer.AdoptAll([]install.AdoptRequest{{Found: found}, {Found: found}})
+
+			// then
 			Expect(err).NotTo(HaveOccurred())
 			Expect(entries).To(HaveLen(1))
 			Expect(errs).To(HaveLen(1))
 			Expect(errs[0]).To(MatchError(install.ErrConflict))
-			Expect(in.Lock.Path()).To(BeAnExistingFile())
+			Expect(installer.Lock.Path()).To(BeAnExistingFile())
 		})
 
 		It("rejects version tracking when upstream has no version", func() {
-			_, err := in.Adopt(install.AdoptRequest{Found: found, Checkout: co, Upstream: &plain, Tracking: lock.TrackVersion})
+			// when
+			_, err := installer.Adopt(install.AdoptRequest{Found: found, Checkout: checkout, Upstream: &plain, Tracking: lock.TrackVersion})
+
+			// then
 			Expect(err).To(MatchError(ContainSubstring("no version")))
 		})
 
 		It("adopts local-only skills without tracking", func() {
-			e, err := in.Adopt(install.AdoptRequest{Found: found})
-			Expect(err).NotTo(HaveOccurred())
-			Expect(e.Source).To(BeEmpty())
-			Expect(e.Tracking).To(Equal(lock.TrackNone))
-			_, err = in.Adopt(install.AdoptRequest{Found: found})
-			Expect(err).To(MatchError(install.ErrConflict))
+			// when
+			entry, err := installer.Adopt(install.AdoptRequest{Found: found})
 
-			By("allowing a later install from any source to take over")
-			_, err = in.Install(install.Request{Skill: versioned, Checkout: co, Agents: []agent.Agent{claude}})
+			// then
+			Expect(err).NotTo(HaveOccurred())
+			Expect(entry.Source).To(BeEmpty())
+			Expect(entry.Tracking).To(Equal(lock.TrackNone))
+		})
+
+		It("refuses to adopt a skill that is already managed", func() {
+			// given
+			Expect(installer.Adopt(install.AdoptRequest{Found: found})).Error().NotTo(HaveOccurred())
+
+			// when
+			_, err := installer.Adopt(install.AdoptRequest{Found: found})
+
+			// then
+			Expect(err).To(MatchError(install.ErrConflict))
+		})
+
+		It("lets a later install from any source take over a local-only skill", func() {
+			// given
+			Expect(installer.Adopt(install.AdoptRequest{Found: found})).Error().NotTo(HaveOccurred())
+
+			// when
+			_, err := installer.Install(install.Request{Skill: versioned, Checkout: checkout, Agents: []agent.Agent{claude}})
+
+			// then
 			Expect(err).NotTo(HaveOccurred())
 		})
 
 		It("refuses tracking for local-only skills", func() {
-			_, err := in.Adopt(install.AdoptRequest{Found: found, Tracking: lock.TrackHash})
+			// when
+			_, err := installer.Adopt(install.AdoptRequest{Found: found, Tracking: lock.TrackHash})
+
+			// then
 			Expect(err).To(HaveOccurred())
 		})
 	})
 
 	Describe("Retracked", func() {
-		installAs := func(s skill.Skill, t lock.Tracking) lock.Entry {
-			e, err := in.Install(install.Request{Skill: s, Checkout: co, Agents: []agent.Agent{claude}, Tracking: t})
-			Expect(err).NotTo(HaveOccurred())
-			return e
+		installAs := func(candidate skill.Skill, tracking lock.Tracking) lock.Entry {
+			GinkgoHelper()
+			return mustInstall(install.Request{Skill: candidate, Checkout: checkout, Agents: []agent.Agent{claude}, Tracking: tracking})
 		}
-		retracked := func(e lock.Entry, t lock.Tracking) (lock.Entry, error) {
-			c := in.Retracked(e, t)
-			Expect(c.Tracking).To(Equal(t))
-			Expect(c.NeedsUpstream).To(BeFalse())
-			return c.Entry, c.Err
+		retracked := func(entry lock.Entry, tracking lock.Tracking) (lock.Entry, error) {
+			GinkgoHelper()
+			choice := installer.Retracked(entry, tracking)
+			Expect(choice.Tracking).To(Equal(tracking))
+			Expect(choice.NeedsUpstream).To(BeFalse())
+			return choice.Entry, choice.Err
 		}
 		// retrack switches the named entry and records it, as callers do.
-		retrack := func(name string, t lock.Tracking) (lock.Entry, error) {
-			e, ok := lf.Get(name)
-			Expect(ok).To(BeTrue())
-			next, err := retracked(e, t)
+		retrack := func(name string, tracking lock.Tracking) (lock.Entry, error) {
+			GinkgoHelper()
+			next, err := retracked(recorded(name), tracking)
 			if err == nil {
-				lf.Upsert(next)
+				lockfile.Upsert(next)
 			}
 			return next, err
 		}
 
-		It("switches between version and hash and keeps the content hash", func() {
+		It("keeps the version and the content hash when switching to hash tracking", func() {
+			// given
 			installed := installAs(versioned, lock.TrackVersion)
-			e, err := retrack("pdf", lock.TrackHash)
-			Expect(err).NotTo(HaveOccurred())
-			Expect(e.Tracking).To(Equal(lock.TrackHash))
-			Expect(e.Version).To(Equal("1.0.0"), "kept to restore version tracking")
-			Expect(e.Hash).To(Equal(installed.Hash))
-			Expect(e.InstalledAt).To(Equal(installed.InstalledAt))
 
-			e, err = retrack("pdf", lock.TrackVersion)
-			Expect(err).NotTo(HaveOccurred())
-			Expect(e.Version).To(Equal("1.0.0"))
-			Expect(e.Hash).To(Equal(installed.Hash))
+			// when
+			entry, err := retrack("pdf", lock.TrackHash)
 
-			same, err := retracked(e, lock.TrackVersion)
+			// then
 			Expect(err).NotTo(HaveOccurred())
-			Expect(same).To(Equal(e))
+			Expect(entry.Tracking).To(Equal(lock.TrackHash))
+			Expect(entry.Version).To(Equal("1.0.0"), "kept to restore version tracking")
+			Expect(entry.Hash).To(Equal(installed.Hash))
+			Expect(entry.InstalledAt).To(Equal(installed.InstalledAt))
+		})
+
+		It("switches back to version tracking and keeps the content hash", func() {
+			// given
+			installed := installAs(versioned, lock.TrackVersion)
+			Expect(retrack("pdf", lock.TrackHash)).Error().NotTo(HaveOccurred())
+
+			// when
+			entry, err := retrack("pdf", lock.TrackVersion)
+
+			// then
+			Expect(err).NotTo(HaveOccurred())
+			Expect(entry.Version).To(Equal("1.0.0"))
+			Expect(entry.Hash).To(Equal(installed.Hash))
+		})
+
+		It("changes nothing when switching to the current mode", func() {
+			// given
+			installAs(versioned, lock.TrackVersion)
+			Expect(retrack("pdf", lock.TrackHash)).Error().NotTo(HaveOccurred())
+			current, err := retrack("pdf", lock.TrackVersion)
+			Expect(err).NotTo(HaveOccurred())
+
+			// when
+			same, err := retracked(current, lock.TrackVersion)
+
+			// then
+			Expect(err).NotTo(HaveOccurred())
+			Expect(same).To(Equal(current))
 		})
 
 		It("restores the recorded version rather than reading the installed copy", func() {
-			e := installAs(plain, lock.TrackHash)
-			e.Version = install.UnknownVersion // as adopting a copy without a version records it
-			lf.Upsert(e)
-			e, err := retrack("web", lock.TrackVersion)
+			// given
+			installed := installAs(plain, lock.TrackHash)
+			installed.Version = install.UnknownVersion // as adopting a copy without a version records it
+			lockfile.Upsert(installed)
+
+			// when
+			entry, err := retrack("web", lock.TrackVersion)
+
+			// then
 			Expect(err).NotTo(HaveOccurred())
-			Expect(e.Version).To(Equal(install.UnknownVersion))
+			Expect(entry.Version).To(Equal(install.UnknownVersion))
 		})
 
 		It("reads the version from the installed copy when none is recorded", func() {
+			// given
 			installAs(versioned, lock.TrackHash)
-			e, err := retrack("pdf", lock.TrackVersion)
+
+			// when
+			entry, err := retrack("pdf", lock.TrackVersion)
+
+			// then
 			Expect(err).NotTo(HaveOccurred())
-			Expect(e.Version).To(Equal("1.0.0"))
+			Expect(entry.Version).To(Equal("1.0.0"))
 		})
 
 		It("keeps detecting local edits", func() {
+			// given
 			installAs(versioned, lock.TrackVersion)
 			Expect(os.WriteFile(filepath.Join(project, ".claude", "skills", "pdf", "notes.md"), []byte("mine"), 0o644)).To(Succeed())
-			e, err := retrack("pdf", lock.TrackHash)
+
+			// when
+			entry, err := retrack("pdf", lock.TrackHash)
+
+			// then
 			Expect(err).NotTo(HaveOccurred())
-			Expect(in.Modified(e)).To(BeTrue())
+			Expect(installer.Modified(entry)).To(BeTrue())
 		})
 
 		It("hashes the installed copy when the skill was untracked", func() {
+			// given
 			installAs(plain, lock.TrackNone)
-			e, err := retrack("web", lock.TrackHash)
-			Expect(err).NotTo(HaveOccurred())
 			want, _ := skill.Hash(plain.Dir)
-			Expect(e.Hash).To(Equal(want))
+
+			// when
+			entry, err := retrack("web", lock.TrackHash)
+
+			// then
+			Expect(err).NotTo(HaveOccurred())
+			Expect(entry.Hash).To(Equal(want))
 		})
 
 		It("clears version and hash when tracking is turned off", func() {
+			// given
 			installAs(versioned, lock.TrackVersion)
-			e, err := retrack("pdf", lock.TrackNone)
+
+			// when
+			entry, err := retrack("pdf", lock.TrackNone)
+
+			// then
 			Expect(err).NotTo(HaveOccurred())
-			Expect(e.Version).To(BeEmpty())
-			Expect(e.Hash).To(BeEmpty())
+			Expect(entry.Version).To(BeEmpty())
+			Expect(entry.Hash).To(BeEmpty())
 		})
 
 		It("needs upstream to track a skill without a version by version", func() {
-			e := installAs(plain, lock.TrackHash)
-			c := in.Retracked(e, lock.TrackVersion)
-			Expect(c.Err).NotTo(HaveOccurred())
-			Expect(c.NeedsUpstream).To(BeTrue())
-			Expect(c.Entry.Tracking).To(Equal(lock.TrackVersion))
-			Expect(c.Entry.Version).To(Equal(install.UnknownVersion))
-			Expect(c.Entry.Hash).To(Equal(e.Hash))
-			got, _ := lf.Get("web")
-			Expect(got.Tracking).To(Equal(lock.TrackHash), "the lockfile is not changed")
+			// given
+			installed := installAs(plain, lock.TrackHash)
+
+			// when
+			choice := installer.Retracked(installed, lock.TrackVersion)
+
+			// then
+			Expect(choice.Err).NotTo(HaveOccurred())
+			Expect(choice.NeedsUpstream).To(BeTrue())
+			Expect(choice.Entry.Tracking).To(Equal(lock.TrackVersion))
+			Expect(choice.Entry.Version).To(Equal(install.UnknownVersion))
+			Expect(choice.Entry.Hash).To(Equal(installed.Hash))
+			Expect(recorded("web").Tracking).To(Equal(lock.TrackHash), "the lockfile is not changed")
 		})
 
 		It("rejects unknown tracking modes", func() {
-			e := installAs(versioned, lock.TrackVersion)
-			_, err := retracked(e, "fast")
+			// given
+			installed := installAs(versioned, lock.TrackVersion)
+
+			// when
+			_, err := retracked(installed, "fast")
+
+			// then
 			Expect(err).To(MatchError(ContainSubstring("invalid tracking mode")))
 		})
 
-		It("explains which modes an entry cannot switch to", func() {
-			_, err := in.Install(install.Request{Skill: versioned, Checkout: co, Agents: []agent.Agent{claude}, Pinned: true})
-			Expect(err).NotTo(HaveOccurred())
-			pinned, _ := lf.Get("pdf")
-			_, err = retracked(pinned, lock.TrackVersion)
-			Expect(err).NotTo(HaveOccurred())
-			for _, t := range []lock.Tracking{lock.TrackHash, lock.TrackNone} {
-				_, err = retracked(pinned, t)
-				Expect(err).To(MatchError(ContainSubstring("--unpin")))
-			}
+		Context("with a pinned entry", func() {
+			var pinned lock.Entry
 
-			local := lock.Entry{Name: "mine", Agents: []string{"claude-code"}, Tracking: lock.TrackNone}
-			for _, t := range []lock.Tracking{lock.TrackVersion, lock.TrackHash} {
-				_, err = retracked(local, t)
-				Expect(err).To(MatchError(ContainSubstring("without a source")))
-			}
+			BeforeEach(func() {
+				mustInstall(install.Request{Skill: versioned, Checkout: checkout, Agents: []agent.Agent{claude}, Pinned: true})
+				pinned = recorded("pdf")
+			})
+
+			It("keeps version tracking", func() {
+				// when
+				_, err := retracked(pinned, lock.TrackVersion)
+
+				// then
+				Expect(err).NotTo(HaveOccurred())
+			})
+
+			DescribeTable("explains that it must be unpinned first",
+				func(tracking lock.Tracking) {
+					// when
+					_, err := retracked(pinned, tracking)
+
+					// then
+					Expect(err).To(MatchError(ContainSubstring("--unpin")))
+				},
+				Entry("for hash tracking", lock.TrackHash),
+				Entry("for no tracking", lock.TrackNone),
+			)
 		})
 
+		DescribeTable("explains that an entry without a source cannot be tracked",
+			func(tracking lock.Tracking) {
+				// given
+				local := lock.Entry{Name: "mine", Agents: []string{"claude-code"}, Tracking: lock.TrackNone}
+
+				// when
+				_, err := retracked(local, tracking)
+
+				// then
+				Expect(err).To(MatchError(ContainSubstring("without a source")))
+			},
+			Entry("by version", lock.TrackVersion),
+			Entry("by hash", lock.TrackHash),
+		)
+
 		It("lists the outcome of every mode", func() {
-			e := installAs(plain, lock.TrackNone)
-			choices := in.Choices(e)
+			// given
+			installed := installAs(plain, lock.TrackNone)
+			want, _ := skill.Hash(plain.Dir)
+
+			// when
+			choices := installer.Choices(installed)
+
+			// then
 			Expect(choices).To(HaveLen(3))
 			Expect(choices[0].Tracking).To(Equal(lock.TrackVersion))
 			Expect(choices[0].NeedsUpstream).To(BeTrue())
 			Expect(choices[1].Tracking).To(Equal(lock.TrackHash))
 			Expect(choices[1].Err).NotTo(HaveOccurred())
-			want, _ := skill.Hash(plain.Dir)
 			Expect(choices[1].Entry.Hash).To(Equal(want))
-			Expect(choices[2].Entry).To(Equal(e), "the current mode")
+			Expect(choices[2].Entry).To(Equal(installed), "the current mode")
 		})
 
 		It("reports a missing installed copy where it is needed", func() {
-			e := installAs(plain, lock.TrackNone)
+			// given
+			installed := installAs(plain, lock.TrackNone)
 			Expect(os.RemoveAll(filepath.Join(project, ".claude", "skills", "web"))).To(Succeed())
-			choices := in.Choices(e)
+
+			// when
+			choices := installer.Choices(installed)
+
+			// then
 			Expect(choices[1].Err).To(MatchError(ContainSubstring("not installed")))
 			Expect(choices[2].Err).NotTo(HaveOccurred())
 		})
 
 		It("loads the installed copy", func() {
-			e := installAs(plain, lock.TrackHash)
-			s, err := in.InstalledSkill(e)
+			// given
+			installed := installAs(plain, lock.TrackHash)
+
+			// when
+			loaded, err := installer.InstalledSkill(installed)
+
+			// then
 			Expect(err).NotTo(HaveOccurred())
-			Expect(s.Dir).To(Equal(filepath.Join(project, ".claude", "skills", "web")))
-			Expect(s.Name).To(Equal("web"))
+			Expect(loaded.Dir).To(Equal(filepath.Join(project, ".claude", "skills", "web")))
+			Expect(loaded.Name).To(Equal("web"))
 		})
 	})
 })
