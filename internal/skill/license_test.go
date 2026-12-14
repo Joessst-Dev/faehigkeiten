@@ -30,7 +30,13 @@ func skillMD(license string) string {
 
 var _ = Describe("Identify", func() {
 	DescribeTable("recognises well-known licenses",
-		func(text, id string) { Expect(skill.Identify(text)).To(Equal(id)) },
+		func(text, want string) {
+			// when
+			identified := skill.Identify(text)
+
+			// then
+			Expect(identified).To(Equal(want))
+		},
 		Entry("MIT", mitText, "MIT"),
 		Entry("Apache", apacheText, "Apache-2.0"),
 		Entry("GPL-3.0", "GNU GENERAL PUBLIC LICENSE\n Version 3, 29 June 2007", "GPL-3.0"),
@@ -60,54 +66,96 @@ var _ = Describe("license detection", func() {
 	}
 
 	It("prefers an SPDX identifier in the frontmatter and its license file", func() {
+		// given
 		Expect(testutil.WriteFiles(root, map[string]string{"skills/pdf/SKILL.md": skillMD("mit"), "LICENSE": mitText})).To(Succeed())
-		Expect(resolve()).To(Equal(skill.License{ID: "MIT", File: "LICENSE"}))
+
+		// when
+		license := resolve()
+
+		// then
+		Expect(license).To(Equal(skill.License{ID: "MIT", File: "LICENSE"}))
 	})
 
 	It("drops license files of another license than the declared one", func() {
+		// given
 		Expect(testutil.WriteFiles(root, map[string]string{"skills/pdf/SKILL.md": skillMD("MIT"), "LICENSE": apacheText})).To(Succeed())
-		Expect(resolve()).To(Equal(skill.License{ID: "MIT"}))
+
+		// when
+		license := resolve()
+
+		// then
+		Expect(license).To(Equal(skill.License{ID: "MIT"}))
 	})
 
 	It("passes over a contradicting skill license file for a matching repository one", func() {
+		// given
 		Expect(testutil.WriteFiles(root, map[string]string{
 			"skills/pdf/SKILL.md": skillMD("GPL-3.0-or-later"),
 			"skills/pdf/LICENSE":  apacheText,
 			"COPYING":             gpl3Text,
 		})).To(Succeed())
-		Expect(resolve()).To(Equal(skill.License{ID: "GPL-3.0-or-later", File: "COPYING"}))
+
+		// when
+		license := resolve()
+
+		// then
+		Expect(license).To(Equal(skill.License{ID: "GPL-3.0-or-later", File: "COPYING"}))
 	})
 
 	It("identifies a license file the frontmatter names", func() {
+		// given
 		Expect(testutil.WriteFiles(root, map[string]string{
 			"skills/pdf/SKILL.md":    skillMD("LICENSE.txt"),
 			"skills/pdf/LICENSE.txt": mitText,
 		})).To(Succeed())
-		Expect(resolve()).To(Equal(skill.License{ID: "MIT", File: "skills/pdf/LICENSE.txt"}))
+
+		// when
+		license := resolve()
+
+		// then
+		Expect(license).To(Equal(skill.License{ID: "MIT", File: "skills/pdf/LICENSE.txt"}))
 	})
 
 	It("identifies a repository license file the frontmatter names", func() {
+		// given
 		Expect(testutil.WriteFiles(root, map[string]string{
 			"skills/pdf/SKILL.md": skillMD("LICENSE.txt"),
 			"LICENSE":             mitText,
 			"LICENSE.txt":         apacheText,
 		})).To(Succeed())
-		Expect(resolve()).To(Equal(skill.License{ID: "Apache-2.0", File: "LICENSE.txt"}))
+
+		// when
+		license := resolve()
+
+		// then
+		Expect(license).To(Equal(skill.License{ID: "Apache-2.0", File: "LICENSE.txt"}))
 	})
 
 	It("reads a license file with another name that the frontmatter names", func() {
+		// given
 		Expect(testutil.WriteFiles(root, map[string]string{
 			"skills/pdf/SKILL.md":    skillMD("LICENSE-MIT"),
 			"skills/pdf/LICENSE-MIT": mitText,
 			"LICENSE":                apacheText,
 		})).To(Succeed())
-		Expect(resolve()).To(Equal(skill.License{ID: "MIT", File: "skills/pdf/LICENSE-MIT"}))
+
+		// when
+		license := resolve()
+
+		// then
+		Expect(license).To(Equal(skill.License{ID: "MIT", File: "skills/pdf/LICENSE-MIT"}))
 	})
 
 	DescribeTable("reads SPDX expressions",
-		func(field, id string) {
+		func(field, want string) {
+			// given
 			Expect(testutil.WriteFiles(root, map[string]string{"skills/pdf/SKILL.md": skillMD(field)})).To(Succeed())
-			Expect(resolve().ID).To(Equal(id))
+
+			// when
+			license := resolve()
+
+			// then
+			Expect(license.ID).To(Equal(want))
 		},
 		Entry("in parentheses", "(MIT OR Apache-2.0)", "(MIT OR Apache-2.0)"),
 		Entry("with lower-case operators", "mit or apache-2.0", "MIT OR Apache-2.0"),
@@ -116,68 +164,135 @@ var _ = Describe("license detection", func() {
 
 	DescribeTable("keeps fields that are no expression as written",
 		func(field string) {
+			// given
 			Expect(testutil.WriteFiles(root, map[string]string{
 				"skills/pdf/SKILL.md": skillMD(field),
 				"LICENSE":             apacheText,
 			})).To(Succeed())
-			Expect(resolve().ID).To(Equal("Apache-2.0"), "the license file decides")
+
+			// when
+			license := resolve()
+
+			// then
+			Expect(license.ID).To(Equal("Apache-2.0"), "the license file decides")
 		},
 		Entry("ending in an operator", "MIT OR"),
 		Entry("with words as operands", "MIT or later"),
 	)
 
 	It("identifies the file a frontmatter sentence points to", func() {
+		// given
 		Expect(testutil.WriteFiles(root, map[string]string{
 			"skills/pdf/SKILL.md":    skillMD("Complete terms in LICENSE.txt"),
 			"skills/pdf/LICENSE.txt": apacheText,
 		})).To(Succeed())
-		Expect(resolve()).To(Equal(skill.License{ID: "Apache-2.0", File: "skills/pdf/LICENSE.txt"}))
+
+		// when
+		license := resolve()
+
+		// then
+		Expect(license).To(Equal(skill.License{ID: "Apache-2.0", File: "skills/pdf/LICENSE.txt"}))
 	})
 
-	It("keeps a frontmatter sentence when the file is not a known license", func() {
-		Expect(testutil.WriteFiles(root, map[string]string{
-			"skills/pdf/SKILL.md":    skillMD("Proprietary. LICENSE.txt has complete terms"),
-			"skills/pdf/LICENSE.txt": "All rights reserved.",
-		})).To(Succeed())
-		l := resolve()
-		Expect(l.ID).To(Equal("Proprietary. LICENSE.txt has complete terms"))
-		Expect(l.Label()).To(Equal("Proprietary"))
-		Expect(l.File).To(Equal("skills/pdf/LICENSE.txt"))
+	Context("with a frontmatter sentence and a license file that is not a known license", func() {
+		BeforeEach(func() {
+			Expect(testutil.WriteFiles(root, map[string]string{
+				"skills/pdf/SKILL.md":    skillMD("Proprietary. LICENSE.txt has complete terms"),
+				"skills/pdf/LICENSE.txt": "All rights reserved.",
+			})).To(Succeed())
+		})
+
+		It("keeps the sentence and the file", func() {
+			// when
+			license := resolve()
+
+			// then
+			Expect(license.ID).To(Equal("Proprietary. LICENSE.txt has complete terms"))
+			Expect(license.File).To(Equal("skills/pdf/LICENSE.txt"))
+		})
+
+		It("labels the license with the first sentence", func() {
+			// given
+			license := resolve()
+
+			// when
+			label := license.Label()
+
+			// then
+			Expect(label).To(Equal("Proprietary"))
+		})
 	})
 
 	It("prefers the skill's license file over the repository's", func() {
+		// given
 		Expect(testutil.WriteFiles(root, map[string]string{
 			"skills/pdf/SKILL.md": testutil.SkillMD("pdf", "", ""),
 			"skills/pdf/COPYING":  apacheText,
 			"LICENSE":             mitText,
 		})).To(Succeed())
-		Expect(resolve()).To(Equal(skill.License{ID: "Apache-2.0", File: "skills/pdf/COPYING"}))
+
+		// when
+		license := resolve()
+
+		// then
+		Expect(license).To(Equal(skill.License{ID: "Apache-2.0", File: "skills/pdf/COPYING"}))
 	})
 
 	It("falls back to the repository's license file", func() {
+		// given
 		Expect(testutil.WriteFiles(root, map[string]string{
 			"skills/pdf/SKILL.md": testutil.SkillMD("pdf", "", ""),
 			"license.md":          mitText,
 		})).To(Succeed())
-		Expect(resolve()).To(Equal(skill.License{ID: "MIT", File: "license.md"}))
+
+		// when
+		license := resolve()
+
+		// then
+		Expect(license).To(Equal(skill.License{ID: "MIT", File: "license.md"}))
 	})
 
-	It("labels unknown license files as custom", func() {
-		Expect(testutil.WriteFiles(root, map[string]string{
-			"skills/pdf/SKILL.md": testutil.SkillMD("pdf", "", ""),
-			"LICENSE":             "All rights reserved.",
-		})).To(Succeed())
-		l := resolve()
-		Expect(l.ID).To(BeEmpty())
-		Expect(l.Label()).To(Equal("custom"))
+	Context("with a license file that is not a known license", func() {
+		BeforeEach(func() {
+			Expect(testutil.WriteFiles(root, map[string]string{
+				"skills/pdf/SKILL.md": testutil.SkillMD("pdf", "", ""),
+				"LICENSE":             "All rights reserved.",
+			})).To(Succeed())
+		})
+
+		It("leaves the ID empty", func() {
+			// when
+			license := resolve()
+
+			// then
+			Expect(license.ID).To(BeEmpty())
+		})
+
+		It("labels the license as custom", func() {
+			// given
+			license := resolve()
+
+			// when
+			label := license.Label()
+
+			// then
+			Expect(label).To(Equal("custom"))
+		})
 	})
 
 	It("reports no license", func() {
+		// given
 		Expect(testutil.WriteFiles(root, map[string]string{"skills/pdf/SKILL.md": testutil.SkillMD("pdf", "", "")})).To(Succeed())
-		Expect(resolve().Label()).To(BeEmpty())
+
+		// when
+		license := resolve()
+
+		// then
+		Expect(license.Label()).To(BeEmpty())
 	})
 
 	It("ignores symlinked license files", func() {
+		// given
 		if runtime.GOOS == "windows" {
 			Skip("symlinks need privileges on Windows")
 		}
@@ -185,15 +300,25 @@ var _ = Describe("license detection", func() {
 		Expect(os.WriteFile(secret, []byte(mitText), 0o644)).To(Succeed())
 		Expect(testutil.WriteFiles(root, map[string]string{"skills/pdf/SKILL.md": testutil.SkillMD("pdf", "", "")})).To(Succeed())
 		Expect(os.Symlink(secret, filepath.Join(dir, "LICENSE"))).To(Succeed())
-		Expect(resolve().Label()).To(BeEmpty())
+
+		// when
+		license := resolve()
+
+		// then
+		Expect(license.Label()).To(BeEmpty())
 	})
 })
 
 var _ = Describe("ReadLicenseText", func() {
 	It("keeps lines but strips control characters", func() {
-		p := filepath.Join(GinkgoT().TempDir(), "LICENSE")
-		Expect(os.WriteFile(p, []byte("MIT\x1b[2J License\r\n\n\tindented\n"), 0o644)).To(Succeed())
-		text, err := skill.ReadLicenseText(p)
+		// given
+		licensePath := filepath.Join(GinkgoT().TempDir(), "LICENSE")
+		Expect(os.WriteFile(licensePath, []byte("MIT\x1b[2J License\r\n\n\tindented\n"), 0o644)).To(Succeed())
+
+		// when
+		text, err := skill.ReadLicenseText(licensePath)
+
+		// then
 		Expect(err).NotTo(HaveOccurred())
 		Expect(text).To(Equal("MIT [2J License\n\n    indented\n"))
 	})

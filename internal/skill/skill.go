@@ -43,9 +43,9 @@ type Skill struct {
 
 // ShortHash abbreviates a content hash to its first twelve hex digits,
 // without the prefix.
-func ShortHash(h string) string {
-	h = strings.TrimPrefix(h, HashPrefix)
-	return h[:min(12, len(h))]
+func ShortHash(hash string) string {
+	digits := strings.TrimPrefix(hash, HashPrefix)
+	return digits[:min(12, len(digits))]
 }
 
 // HasVersion reports whether the skill declares a version in its frontmatter.
@@ -69,33 +69,33 @@ func ParseFile(file string) (Skill, error) {
 	if err != nil {
 		return Skill{}, err
 	}
-	s, err := Parse(data)
+	parsed, err := Parse(data)
 	if err != nil && !errors.Is(err, ErrNoFrontmatter) {
 		return Skill{}, fmt.Errorf("parse %s: %w", file, err)
 	}
-	if s.Name == "" {
-		s.Name = Clean(filepath.Base(filepath.Dir(file)))
+	if parsed.Name == "" {
+		parsed.Name = Clean(filepath.Base(filepath.Dir(file)))
 	}
-	return s, nil
+	return parsed, nil
 }
 
 // Clean makes text from untrusted repositories safe to print: control
 // characters (including terminal escape sequences' ESC) become spaces and
 // bidirectional overrides are dropped.
-func Clean(s string) string {
-	return strings.Map(func(r rune) rune {
+func Clean(text string) string {
+	return strings.Map(func(char rune) rune {
 		switch {
-		case unicode.Is(unicode.Bidi_Control, r):
+		case unicode.Is(unicode.Bidi_Control, char):
 			return -1
-		case unicode.IsControl(r):
+		case unicode.IsControl(char):
 			return ' '
 		}
-		return r
-	}, s)
+		return char
+	}, text)
 }
 
-func hasControl(s string) bool {
-	return Clean(s) != s
+func hasControl(text string) bool {
+	return Clean(text) != text
 }
 
 // Parse extracts metadata from SKILL.md content.
@@ -104,45 +104,45 @@ func Parse(data []byte) (Skill, error) {
 	if !ok {
 		return Skill{}, ErrNoFrontmatter
 	}
-	var fm frontmatter
-	if err := yaml.Unmarshal(block, &fm); err != nil {
+	var fields frontmatter
+	if err := yaml.Unmarshal(block, &fields); err != nil {
 		return Skill{}, err
 	}
-	s := Skill{
-		Name:        strings.TrimSpace(Clean(fm.Name)),
-		Description: strings.TrimSpace(Clean(fm.Description)),
-		Version:     scalar(fm.Version),
-		License:     License{ID: scalar(fm.License)},
+	parsed := Skill{
+		Name:        strings.TrimSpace(Clean(fields.Name)),
+		Description: strings.TrimSpace(Clean(fields.Description)),
+		Version:     scalar(fields.Version),
+		License:     License{ID: scalar(fields.License)},
 	}
-	if s.Version == "" && fm.Metadata != nil {
-		s.Version = scalar(fm.Metadata["version"])
+	if parsed.Version == "" && fields.Metadata != nil {
+		parsed.Version = scalar(fields.Metadata["version"])
 	}
-	return s, nil
+	return parsed, nil
 }
 
-func scalar(v any) string {
-	switch v.(type) {
+func scalar(value any) string {
+	switch value.(type) {
 	case nil, map[string]any, []any:
 		return ""
 	}
-	return strings.TrimSpace(Clean(fmt.Sprint(v)))
+	return strings.TrimSpace(Clean(fmt.Sprint(value)))
 }
 
 func extractFrontmatter(data []byte) ([]byte, bool) {
 	data = bytes.TrimPrefix(data, []byte("\xef\xbb\xbf"))
-	sc := bufio.NewScanner(bytes.NewReader(data))
-	sc.Buffer(make([]byte, 0, 64*1024), 1024*1024)
-	if !sc.Scan() || strings.TrimSpace(sc.Text()) != "---" {
+	scanner := bufio.NewScanner(bytes.NewReader(data))
+	scanner.Buffer(make([]byte, 0, 64*1024), 1024*1024)
+	if !scanner.Scan() || strings.TrimSpace(scanner.Text()) != "---" {
 		return nil, false
 	}
-	var buf bytes.Buffer
-	for sc.Scan() {
-		line := sc.Text()
+	var block bytes.Buffer
+	for scanner.Scan() {
+		line := scanner.Text()
 		if strings.TrimSpace(line) == "---" {
-			return buf.Bytes(), true
+			return block.Bytes(), true
 		}
-		buf.WriteString(line)
-		buf.WriteByte('\n')
+		block.WriteString(line)
+		block.WriteByte('\n')
 	}
 	return nil, false
 }
@@ -151,22 +151,22 @@ var skippedDirs = map[string]bool{".git": true, "node_modules": true}
 
 // walkRegularFiles walks root and calls fn for every regular file, skipping
 // the directories in skippedDirs below root. As with filepath.WalkDir,
-// filepath.SkipDir from fn skips the rest of the file's directory.
-func walkRegularFiles(root string, fn func(p string, d fs.DirEntry) error) error {
-	return filepath.WalkDir(root, func(p string, d fs.DirEntry, err error) error {
+// filepath.SkipDir from visit skips the rest of the file's directory.
+func walkRegularFiles(root string, visit func(filePath string, entry fs.DirEntry) error) error {
+	return filepath.WalkDir(root, func(walkedPath string, entry fs.DirEntry, err error) error {
 		if err != nil {
 			return err
 		}
-		if d.IsDir() {
-			if p != root && skippedDirs[d.Name()] {
+		if entry.IsDir() {
+			if walkedPath != root && skippedDirs[entry.Name()] {
 				return filepath.SkipDir
 			}
 			return nil
 		}
-		if !d.Type().IsRegular() {
+		if !entry.Type().IsRegular() {
 			return nil
 		}
-		return fn(p, d)
+		return visit(walkedPath, entry)
 	})
 }
 
@@ -181,16 +181,16 @@ func Discover(root string) ([]Skill, error) {
 	licenses := licenseFinder{}
 	// A symlinked SKILL.md in an untrusted repository could point anywhere
 	// on disk, and symlinks are not copied on install anyway.
-	err = walkRegularFiles(root, func(p string, d fs.DirEntry) error {
-		if d.Name() != FileName {
+	err = walkRegularFiles(root, func(filePath string, entry fs.DirEntry) error {
+		if entry.Name() != FileName {
 			return nil
 		}
-		s, err := ParseFile(p)
+		found, err := ParseFile(filePath)
 		if err != nil {
 			// A malformed skill should not break discovery of the others.
 			return nil
 		}
-		dir := filepath.Dir(p)
+		dir := filepath.Dir(filePath)
 		rel, err := filepath.Rel(root, dir)
 		if err != nil {
 			return err
@@ -199,10 +199,10 @@ func Discover(root string) ([]Skill, error) {
 			// Such paths cannot be printed safely or recorded in a lockfile.
 			return filepath.SkipDir
 		}
-		s.Dir = dir
-		s.Path = filepath.ToSlash(rel)
-		s.resolveLicense(root, licenses)
-		skills = append(skills, s)
+		found.Dir = dir
+		found.Path = filepath.ToSlash(rel)
+		found.resolveLicense(root, licenses)
+		skills = append(skills, found)
 		if dir != root {
 			return filepath.SkipDir
 		}
@@ -225,8 +225,8 @@ func Hash(dir string) (string, error) {
 		return "", err
 	}
 	var files []string
-	err = walkRegularFiles(dir, func(p string, _ fs.DirEntry) error {
-		rel, err := filepath.Rel(dir, p)
+	err = walkRegularFiles(dir, func(filePath string, _ fs.DirEntry) error {
+		rel, err := filepath.Rel(dir, filePath)
 		if err != nil {
 			return err
 		}
@@ -237,23 +237,23 @@ func Hash(dir string) (string, error) {
 		return "", err
 	}
 	sort.Strings(files)
-	h := sha256.New()
+	hasher := sha256.New()
 	for _, rel := range files {
-		if err := hashFile(h, dir, rel); err != nil {
+		if err := hashFile(hasher, dir, rel); err != nil {
 			return "", err
 		}
 	}
-	return HashPrefix + hex.EncodeToString(h.Sum(nil)), nil
+	return HashPrefix + hex.EncodeToString(hasher.Sum(nil)), nil
 }
 
-func hashFile(w io.Writer, dir, rel string) error {
-	f, err := os.Open(filepath.Join(dir, filepath.FromSlash(rel)))
+func hashFile(hasher io.Writer, dir, rel string) error {
+	file, err := os.Open(filepath.Join(dir, filepath.FromSlash(rel)))
 	if err != nil {
 		return err
 	}
-	defer f.Close()
-	fmt.Fprintf(w, "%s\x00", path.Clean(rel))
-	_, err = io.Copy(w, f)
-	fmt.Fprint(w, "\x00")
+	defer file.Close()
+	fmt.Fprintf(hasher, "%s\x00", path.Clean(rel))
+	_, err = io.Copy(hasher, file)
+	fmt.Fprint(hasher, "\x00")
 	return err
 }
