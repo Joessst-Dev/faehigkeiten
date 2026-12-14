@@ -250,22 +250,22 @@ func normalizeBundleSources(checkout *source.Checkout, ref string, rules sourceR
 
 // normalizeBundleExtends normalizes the sources of the parents of bundle.
 func normalizeBundleExtends(checkout *source.Checkout, rules sourceRules, bundle config.Bundle) error {
-	var err error
 	for i := range bundle.Extends {
 		parent := &bundle.Extends[i]
 		if parent.Local() {
 			continue
 		}
-		if parent.Source, err = bundleSkillSource(checkout, parent.Source, rules); err != nil {
+		src, err := bundleSkillSource(checkout, parent.Source, rules)
+		if err != nil {
 			return fmt.Errorf("bundle %s extends %s: %w", bundle.Name, parent, err)
 		}
+		parent.Source = src
 	}
 	return nil
 }
 
 // normalizeBundleExcludes normalizes the sources of the exclusions of bundle.
 func normalizeBundleExcludes(checkout *source.Checkout, rules sourceRules, bundle config.Bundle) error {
-	var err error
 	for i := range bundle.Exclude {
 		exclude := &bundle.Exclude[i]
 		if exclude.URL == "" {
@@ -277,9 +277,11 @@ func normalizeBundleExcludes(checkout *source.Checkout, rules sourceRules, bundl
 			}
 			continue
 		}
-		if exclude.URL, err = bundleSkillSource(checkout, exclude.URL, rules); err != nil {
-			return fmt.Errorf("bundle %s excludes %s: %w", bundle.Name, exclude.Name, err)
+		src, err := bundleSkillSource(checkout, exclude.URL, rules)
+		if err != nil {
+			return fmt.Errorf("bundle %s excludes %s: %w", bundle.Name, exclude, err)
 		}
+		exclude.URL = src
 	}
 	return nil
 }

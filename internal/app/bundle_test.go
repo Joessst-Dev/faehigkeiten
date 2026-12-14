@@ -321,6 +321,36 @@ var _ = Describe("Bundles", func() {
 			Entry("a relative path", "./other", "only works in a bundle directory"),
 		)
 
+		It("names the rejected source of a parent bundle", func() {
+			// given
+			checkout := &source.Checkout{URL: "https://example.com/bundles", Dir: bundleDir}
+			Expect(testutil.WriteFiles(bundleDir, map[string]string{
+				".bundle.yaml": "bundles:\n  - {name: go, extends: ['ftp://example.com/team/parent#x']}\n",
+			})).To(Succeed())
+
+			// when
+			_, err := app.ReadBundleFile(checkout, "")
+
+			// then
+			Expect(err).To(MatchError(ContainSubstring("bundle go extends team/parent#x: ")))
+			Expect(err).To(MatchError(ContainSubstring("use owner/repo, https:// or ssh")))
+		})
+
+		It("names the rejected source of an exclusion by path", func() {
+			// given
+			checkout := &source.Checkout{URL: "https://example.com/bundles", Dir: bundleDir}
+			Expect(testutil.WriteFiles(bundleDir, map[string]string{
+				".bundle.yaml": "bundles:\n  - {name: go, exclude: [{url: 'ftp://example.com/team/x', path: p}]}\n",
+			})).To(Succeed())
+
+			// when
+			_, err := app.ReadBundleFile(checkout, "")
+
+			// then
+			Expect(err).To(MatchError(ContainSubstring("bundle go excludes at p from team/x: ")))
+			Expect(err).To(MatchError(ContainSubstring("use owner/repo, https:// or ssh")))
+		})
+
 		It("allows remote sources in bundles fetched from elsewhere", func() {
 			// given
 			checkout := &source.Checkout{URL: "https://example.com/bundles", Dir: bundleDir}
