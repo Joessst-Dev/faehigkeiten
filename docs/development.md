@@ -18,8 +18,8 @@ snapshot build.
 
 The code follows the conventions of the
 [go-conventions skill](https://github.com/Joessst-Dev/faehigkeiten/blob/main/.claude/skills/go-conventions/SKILL.md):
-descriptive names, at most two levels of nesting, functions under 80 lines and specs written as
-given/when/then. golangci-lint checks the shape rules.
+descriptive names, at most two levels of nesting, functions under 80 lines, at most two return values
+and specs written as given/when/then. golangci-lint checks the shape rules.
 
 ## Documentation
 

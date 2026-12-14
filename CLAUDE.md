@@ -82,8 +82,9 @@ grouped by feature in `screens_*.go`; `picklist.go` is the shared filterable lis
 All Go code follows the `go-conventions` skill (`.claude/skills/go-conventions/SKILL.md`): descriptive
 names (short ones only for `ctx`, `err`, `ok`, loop indices, `t`, receivers, and the framework idioms
 `cmd *cobra.Command`, `msg tea.Msg`, `cmd tea.Cmd`), at most 2 levels of nesting, functions under 80
-lines, and every spec split into `// given`, `// when` and `// then` blocks. `.golangci.yml` enforces
-the shape rules (funlen, gocognit, nestif, revive `max-control-nesting`).
+lines, at most 2 return values (return a struct named after what it holds instead of a third), and
+every spec split into `// given`, `// when` and `// then` blocks. `.golangci.yml` enforces the shape
+rules (funlen, gocognit, nestif, revive `max-control-nesting` and `function-result-limit`).
 
 ## Tests
 

@@ -1,7 +1,8 @@
 version: "2"
 
 # Sections 2 and 4 of the go-conventions skill (.claude/skills/go-conventions/SKILL.md):
-# functions under 80 lines, at most 2 levels of nesting, low cognitive complexity.
+# functions under 80 lines, at most 2 levels of nesting, at most 2 return values, low
+# cognitive complexity.
 linters:
   default: standard
   enable:
@@ -21,6 +22,8 @@ linters:
     revive:
       rules:
         - name: max-control-nesting
+          arguments: [2]
+        - name: function-result-limit
           arguments: [2]
   exclusions:
     presets:
