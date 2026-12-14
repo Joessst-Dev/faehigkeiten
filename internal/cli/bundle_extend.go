@@ -18,42 +18,53 @@ import (
 // name, or bundle repositories as repo[#bundle], fetched with the branch or
 // tag ref.
 func parseParents(args []string, ref string) ([]config.BundleRef, error) {
-	out := make([]config.BundleRef, 0, len(args))
-	repos := 0
+	parents := make([]config.BundleRef, 0, len(args))
+	repoCount := 0
 	for _, arg := range args {
-		r, err := config.ParseBundleRef(arg)
+		parent, err := bundleParseParent(arg, ref)
 		if err != nil {
 			return nil, err
 		}
-		if !r.Local() {
-			if r.Source, err = source.Normalize(r.Source); err != nil {
-				return nil, err
-			}
-			r.Ref = ref
-			repos++
+		if !parent.Local() {
+			repoCount++
 		}
-		out = append(out, r)
+		parents = append(parents, parent)
 	}
-	if ref != "" && repos == 0 {
+	if ref != "" && repoCount == 0 {
 		return nil, errors.New("--ref only applies to parents that are bundle repositories")
 	}
-	return out, nil
+	return parents, nil
+}
+
+// bundleParseParent reads one parent given on the command line, with a
+// normalized source and the branch or tag ref when it is a bundle
+// repository.
+func bundleParseParent(arg, ref string) (config.BundleRef, error) {
+	parent, err := config.ParseBundleRef(arg)
+	if err != nil || parent.Local() {
+		return parent, err
+	}
+	if parent.Source, err = source.Normalize(parent.Source); err != nil {
+		return parent, err
+	}
+	parent.Ref = ref
+	return parent, nil
 }
 
 // refsColumn lists the parents of a bundle for a table.
-func refsColumn(refs []config.BundleRef) string {
-	names := make([]string, len(refs))
-	for i, r := range refs {
-		names[i] = r.String()
+func refsColumn(parents []config.BundleRef) string {
+	names := make([]string, len(parents))
+	for i, parent := range parents {
+		names[i] = parent.String()
 	}
 	return dash(strings.Join(names, ","))
 }
 
-// checkExpands expands b, the saved bundle as it is about to be saved, so that
-// parents that cannot be read are reported before it is.
-func checkExpands(cmd *cobra.Command, a *app.App, b config.Bundle) error {
-	if _, err := a.ExpandBundle(cmd.Context(), b, true); err != nil {
-		return fmt.Errorf("bundle %s: %w", b.Name, err)
+// checkExpands expands bundle, the saved bundle as it is about to be saved,
+// so that parents that cannot be read are reported before it is.
+func checkExpands(cmd *cobra.Command, application *app.App, bundle config.Bundle) error {
+	if _, err := application.ExpandBundle(cmd.Context(), bundle, true); err != nil {
+		return fmt.Errorf("bundle %s: %w", bundle.Name, err)
 	}
 	return nil
 }
@@ -72,46 +83,51 @@ skills replace inherited ones with the same source and path.`,
   faehigkeiten bundle extend go-svc my-org/bundles#go --ref v2`,
 		Args: cobra.MinimumNArgs(2),
 		RunE: func(cmd *cobra.Command, args []string) error {
-			refs, err := parseParents(args[1:], ref)
-			if err != nil {
-				return err
-			}
-			a, err := app.New()
-			if err != nil {
-				return err
-			}
-			b, err := findBundle(a.Config, args[0])
-			if err != nil {
-				return err
-			}
-			out := cmd.OutOrStdout()
-			var added []string
-			for _, r := range refs {
-				if slices.ContainsFunc(b.Extends, r.Same) {
-					fmt.Fprintf(out, "%s already extends %s\n", b.Name, r)
-					continue
-				}
-				b.Extends = append(b.Extends, r)
-				added = append(added, r.String())
-			}
-			if len(added) == 0 {
-				return nil
-			}
-			if err := a.Config.SetBundleExtends(b.Name, b.Extends); err != nil {
-				return err
-			}
-			if err := checkExpands(cmd, a, b); err != nil {
-				return err
-			}
-			if err := a.Config.Save(); err != nil {
-				return err
-			}
-			fmt.Fprintf(out, "%s now extends %s\n", b.Name, refsColumn(b.Extends))
-			return nil
+			return runBundleExtend(cmd, args, ref)
 		},
 	}
 	cmd.Flags().StringVar(&ref, "ref", "", "branch or tag of the bundle repositories named")
 	return cmd
+}
+
+// runBundleExtend makes the bundle named args[0] extend the parents args[1:].
+func runBundleExtend(cmd *cobra.Command, args []string, ref string) error {
+	parents, err := parseParents(args[1:], ref)
+	if err != nil {
+		return err
+	}
+	application, err := app.New()
+	if err != nil {
+		return err
+	}
+	extended, err := findBundle(application.Config, args[0])
+	if err != nil {
+		return err
+	}
+	out := cmd.OutOrStdout()
+	var added []string
+	for _, parent := range parents {
+		if slices.ContainsFunc(extended.Extends, parent.Same) {
+			fmt.Fprintf(out, "%s already extends %s\n", extended.Name, parent)
+			continue
+		}
+		extended.Extends = append(extended.Extends, parent)
+		added = append(added, parent.String())
+	}
+	if len(added) == 0 {
+		return nil
+	}
+	if err := application.Config.SetBundleExtends(extended.Name, extended.Extends); err != nil {
+		return err
+	}
+	if err := checkExpands(cmd, application, extended); err != nil {
+		return err
+	}
+	if err := application.Config.Save(); err != nil {
+		return err
+	}
+	fmt.Fprintf(out, "%s now extends %s\n", extended.Name, refsColumn(extended.Extends))
+	return nil
 }
 
 func newBundleUnextendCommand() *cobra.Command {
@@ -123,63 +139,115 @@ show" or as they were given to "faehigkeiten bundle extend".`,
 		Args: cobra.MinimumNArgs(2),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			var removed []string
-			err := changeConfig(func(cfg *config.Config) error {
-				b, err := findBundle(cfg, args[0])
+			err := changeConfig(func(appConfig *config.Config) error {
+				extended, err := findBundle(appConfig, args[0])
 				if err != nil {
 					return err
 				}
-				refs := slices.Clone(b.Extends)
-				for _, arg := range args[1:] {
-					i := slices.IndexFunc(refs, func(r config.BundleRef) bool { return matchesParent(r, arg) })
-					if i < 0 {
-						return fmt.Errorf("%s does not extend %s (it extends %s)", b.Name, arg, refsColumn(b.Extends))
-					}
-					removed = append(removed, refs[i].String())
-					refs = slices.Delete(refs, i, i+1)
+				var parents []config.BundleRef
+				parents, removed, err = bundleRemoveParents(extended.Name, extended.Extends, args[1:], matchesParent)
+				if err != nil {
+					return err
 				}
-				return cfg.SetBundleExtends(b.Name, refs)
+				return appConfig.SetBundleExtends(extended.Name, parents)
 			})
 			if err != nil {
 				return err
 			}
-			for _, r := range removed {
-				fmt.Fprintf(cmd.OutOrStdout(), "%s no longer extends %s\n", args[0], r)
+			for _, removedParent := range removed {
+				fmt.Fprintf(cmd.OutOrStdout(), "%s no longer extends %s\n", args[0], removedParent)
 			}
 			return nil
 		},
 	}
 }
 
-// matchesParent reports whether arg names the parent r: as r is written, or
-// as it was given on the command line.
-func matchesParent(r config.BundleRef, arg string) bool {
-	if strings.EqualFold(r.String(), arg) {
+// bundleRemoveParents removes the parent that matches names from parents of
+// the bundle named bundleName, for each of args. It returns the parents left
+// and the removed ones as they are written.
+func bundleRemoveParents(bundleName string, parents []config.BundleRef, args []string, matches func(config.BundleRef, string) bool) ([]config.BundleRef, []string, error) {
+	left := slices.Clone(parents)
+	var removed []string
+	for _, arg := range args {
+		index := slices.IndexFunc(left, func(parent config.BundleRef) bool { return matches(parent, arg) })
+		if index < 0 {
+			return nil, nil, fmt.Errorf("%s does not extend %s (it extends %s)", bundleName, arg, refsColumn(parents))
+		}
+		removed = append(removed, left[index].String())
+		left = slices.Delete(left, index, index+1)
+	}
+	return left, removed, nil
+}
+
+// matchesParent reports whether arg names the parent: as parent is written,
+// or as it was given on the command line.
+func matchesParent(parent config.BundleRef, arg string) bool {
+	if strings.EqualFold(parent.String(), arg) {
 		return true
 	}
-	p, err := config.ParseBundleRef(arg)
+	given, err := config.ParseBundleRef(arg)
 	if err != nil {
 		return false
 	}
-	if !p.Local() {
-		if p.Source, err = source.Normalize(p.Source); err != nil {
-			return false
-		}
-		if r.Ref != "" && p.Ref == "" {
-			p.Ref = r.Ref
-		}
+	if given.Local() {
+		return parent.Same(given)
 	}
-	return r.Same(p)
+	if given.Source, err = source.Normalize(given.Source); err != nil {
+		return false
+	}
+	if parent.Ref != "" && given.Ref == "" {
+		given.Ref = parent.Ref
+	}
+	return parent.Same(given)
 }
 
-// inherited returns the skills ex inherits, with those it excludes.
-func inherited(ex *app.Expanded) []app.ExpandedSkill {
-	var out []app.ExpandedSkill
-	for i, s := range ex.Bundle.Skills {
-		if ex.From[i] != "" {
-			out = append(out, app.ExpandedSkill{Skill: s, From: ex.From[i]})
+// inherited returns the skills expanded inherits, with those it excludes.
+func inherited(expanded *app.Expanded) []app.ExpandedSkill {
+	var inheritedSkills []app.ExpandedSkill
+	for i, bundleSkill := range expanded.Bundle.Skills {
+		if expanded.From[i] != "" {
+			inheritedSkills = append(inheritedSkills, app.ExpandedSkill{Skill: bundleSkill, From: expanded.From[i]})
 		}
 	}
-	return append(out, ex.Excluded...)
+	return append(inheritedSkills, expanded.Excluded...)
+}
+
+// bundleInheritance holds the skills an expanded bundle inherits, with those
+// it excludes, to pick skills to exclude from them.
+type bundleInheritance struct {
+	inherited []app.ExpandedSkill
+	skills    []config.BundleSkill
+}
+
+// newBundleInheritance returns the inherited skills of expanded.
+func newBundleInheritance(expanded *app.Expanded) bundleInheritance {
+	inheritedSkills := inherited(expanded)
+	skills := make([]config.BundleSkill, len(inheritedSkills))
+	for i, inheritedSkill := range inheritedSkills {
+		skills[i] = inheritedSkill.Skill
+	}
+	return bundleInheritance{inherited: inheritedSkills, skills: skills}
+}
+
+// find returns the inherited skill named by selector, from the source from if
+// it is set, of the bundle named bundleName.
+func (bi bundleInheritance) find(bundleName, from, selector string) (config.BundleSkill, error) {
+	return selectBundleSkill(config.Bundle{Name: bundleName, Skills: bi.skills}, from, selector)
+}
+
+// origin returns the bundle the inherited skill found comes from.
+func (bi bundleInheritance) origin(found config.BundleSkill) string {
+	return bi.inherited[slices.Index(bi.skills, found)].From
+}
+
+// exclusion returns the exclusion that leaves out the inherited skill found.
+func (bi bundleInheritance) exclusion(found config.BundleSkill) config.BundleExclude {
+	return config.ExcludeFor(found, bi.skills)
+}
+
+// bundleExcludesSkill reports whether one of excludes matches bundleSkill.
+func bundleExcludesSkill(excludes []config.BundleExclude, bundleSkill config.BundleSkill) bool {
+	return slices.ContainsFunc(excludes, func(exclude config.BundleExclude) bool { return exclude.Matches(bundleSkill) })
 }
 
 func newBundleExcludeCommand() *cobra.Command {
@@ -193,58 +261,64 @@ path (--from tells skills of several sources with the same name apart).
 		Example: `  faehigkeiten bundle exclude go-svc golang-testing`,
 		Args:    cobra.MinimumNArgs(2),
 		RunE: func(cmd *cobra.Command, args []string) error {
-			if from != "" {
-				if src, err := source.Normalize(from); err == nil {
-					from = src
-				}
-			}
-			a, err := app.New()
-			if err != nil {
-				return err
-			}
-			b, err := findBundle(a.Config, args[0])
-			if err != nil {
-				return err
-			}
-			if b.Linked() {
-				return config.LinkedError(b)
-			}
-			if !b.Inherits() {
-				return fmt.Errorf("bundle %s extends no other bundle: remove its own skills with `faehigkeiten bundle rm`", b.Name)
-			}
-			ex, err := a.ExpandBundle(cmd.Context(), b, true)
-			if err != nil {
-				return err
-			}
-			inh := inherited(ex)
-			all := make([]config.BundleSkill, len(inh))
-			for i, s := range inh {
-				all[i] = s.Skill
-			}
-			out := cmd.OutOrStdout()
-			for _, sel := range args[1:] {
-				s, err := selectBundleSkill(config.Bundle{Name: b.Name, Skills: all}, from, sel)
-				if err != nil {
-					if _, own := selectBundleSkill(b, from, sel); own == nil {
-						return fmt.Errorf("%s is a skill of %s itself, not inherited: remove it with `faehigkeiten bundle rm`", sel, b.Name)
-					}
-					return fmt.Errorf("%s does not inherit %s", b.Name, sel)
-				}
-				if slices.ContainsFunc(b.Exclude, func(e config.BundleExclude) bool { return e.Matches(s) }) {
-					fmt.Fprintf(out, "%s is excluded from %s already\n", s.Name, b.Name)
-					continue
-				}
-				b.Exclude = append(b.Exclude, config.ExcludeFor(s, all))
-				fmt.Fprintf(out, "excluded %s (from %s)\n", s.Name, inh[slices.Index(all, s)].From)
-			}
-			if err := a.Config.SetBundleExclude(b.Name, b.Exclude); err != nil {
-				return err
-			}
-			return a.Config.Save()
+			return runBundleExclude(cmd, args, bundleNormalizeSource(from))
 		},
 	}
 	cmd.Flags().StringVar(&from, "from", "", "source of the skill, when several inherited ones share a name")
 	return cmd
+}
+
+// runBundleExclude excludes the inherited skills args[1:] from the bundle
+// named args[0].
+func runBundleExclude(cmd *cobra.Command, args []string, from string) error {
+	application, err := app.New()
+	if err != nil {
+		return err
+	}
+	saved, err := findBundle(application.Config, args[0])
+	if err != nil {
+		return err
+	}
+	if saved.Linked() {
+		return config.LinkedError(saved)
+	}
+	if !saved.Inherits() {
+		return fmt.Errorf("bundle %s extends no other bundle: remove its own skills with `faehigkeiten bundle rm`", saved.Name)
+	}
+	expanded, err := application.ExpandBundle(cmd.Context(), saved, true)
+	if err != nil {
+		return err
+	}
+	inheritance := newBundleInheritance(expanded)
+	out := cmd.OutOrStdout()
+	for _, selector := range args[1:] {
+		if err := bundleExcludeInherited(out, &saved, inheritance, from, selector); err != nil {
+			return err
+		}
+	}
+	if err := application.Config.SetBundleExclude(saved.Name, saved.Exclude); err != nil {
+		return err
+	}
+	return application.Config.Save()
+}
+
+// bundleExcludeInherited adds the exclusion of the inherited skill named by
+// selector to saved and reports it on out.
+func bundleExcludeInherited(out io.Writer, saved *config.Bundle, inheritance bundleInheritance, from, selector string) error {
+	found, err := inheritance.find(saved.Name, from, selector)
+	if err != nil {
+		if _, ownErr := selectBundleSkill(*saved, from, selector); ownErr == nil {
+			return fmt.Errorf("%s is a skill of %s itself, not inherited: remove it with `faehigkeiten bundle rm`", selector, saved.Name)
+		}
+		return fmt.Errorf("%s does not inherit %s", saved.Name, selector)
+	}
+	if bundleExcludesSkill(saved.Exclude, found) {
+		fmt.Fprintf(out, "%s is excluded from %s already\n", found.Name, saved.Name)
+		return nil
+	}
+	saved.Exclude = append(saved.Exclude, inheritance.exclusion(found))
+	fmt.Fprintf(out, "excluded %s (from %s)\n", found.Name, inheritance.origin(found))
+	return nil
 }
 
 func newBundleIncludeCommand() *cobra.Command {
@@ -254,23 +328,23 @@ func newBundleIncludeCommand() *cobra.Command {
 		Args:  cobra.MinimumNArgs(2),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			var included []string
-			err := changeConfig(func(cfg *config.Config) error {
-				b, err := findBundle(cfg, args[0])
+			err := changeConfig(func(appConfig *config.Config) error {
+				saved, err := findBundle(appConfig, args[0])
 				if err != nil {
 					return err
 				}
-				ex, err := removeExcludes(b.Name, b.Exclude, args[1:])
+				excludes, err := removeExcludes(saved.Name, saved.Exclude, args[1:])
 				if err != nil {
 					return err
 				}
 				included = args[1:]
-				return cfg.SetBundleExclude(b.Name, ex)
+				return appConfig.SetBundleExclude(saved.Name, excludes)
 			})
 			if err != nil {
 				return err
 			}
-			for _, n := range included {
-				fmt.Fprintf(cmd.OutOrStdout(), "included %s again\n", n)
+			for _, includedName := range included {
+				fmt.Fprintf(cmd.OutOrStdout(), "included %s again\n", includedName)
 			}
 			return nil
 		},
@@ -278,58 +352,65 @@ func newBundleIncludeCommand() *cobra.Command {
 }
 
 // removeExcludes removes the exclusions of the bundle named name that name or
-// path each of sels.
-func removeExcludes(name string, ex []config.BundleExclude, sels []string) ([]config.BundleExclude, error) {
-	ex = slices.Clone(ex)
-	for _, sel := range sels {
-		p := strings.Trim(sel, "/")
-		n := len(ex)
-		ex = slices.DeleteFunc(ex, func(e config.BundleExclude) bool {
-			return strings.EqualFold(e.Name, sel) || (e.Path != "" && e.Path == p)
+// path each of selectors.
+func removeExcludes(name string, excludes []config.BundleExclude, selectors []string) ([]config.BundleExclude, error) {
+	excludes = slices.Clone(excludes)
+	for _, selector := range selectors {
+		path := strings.Trim(selector, "/")
+		countBefore := len(excludes)
+		excludes = slices.DeleteFunc(excludes, func(exclude config.BundleExclude) bool {
+			return strings.EqualFold(exclude.Name, selector) || (exclude.Path != "" && exclude.Path == path)
 		})
-		if len(ex) == n {
-			return nil, fmt.Errorf("%s does not exclude %s", name, sel)
+		if len(excludes) == countBefore {
+			return nil, fmt.Errorf("%s does not exclude %s", name, selector)
 		}
 	}
-	return ex, nil
+	return excludes, nil
 }
 
-// printExpanded lists the skills of the expanded bundle ex, and where they come
+// printExpanded lists the skills of the expanded bundle, and where they come
 // from when it inherits, then the skills it excludes. Exclusions that match
 // nothing are reported on errOut.
-func printExpanded(out, errOut io.Writer, ex *app.Expanded) error {
-	b := ex.Bundle
-	if b.Inherits() {
-		fmt.Fprintf(out, "bundle %s extends %s\n", b.Name, refsColumn(b.Extends))
+func printExpanded(out, errOut io.Writer, expanded *app.Expanded) error {
+	shown := expanded.Bundle
+	if shown.Inherits() {
+		fmt.Fprintf(out, "bundle %s extends %s\n", shown.Name, refsColumn(shown.Extends))
 	}
-	for _, e := range ex.Unmatched {
-		fmt.Fprintf(errOut, "warning: %s excludes %s, which it does not inherit\n", b.Name, e)
+	for _, unmatched := range expanded.Unmatched {
+		fmt.Fprintf(errOut, "warning: %s excludes %s, which it does not inherit\n", shown.Name, unmatched)
 	}
-	if len(b.Skills) == 0 {
-		fmt.Fprintf(out, "bundle %s has no skills\n", b.Name)
-	} else {
-		head := "NAME\tVERSION\tREPO\tREF\tPATH"
-		if b.Inherits() {
-			head += "\tFROM"
-		}
-		tw := newTable(out, head)
-		for i, s := range b.Skills {
-			fmt.Fprintf(tw, "%s\t%s\t%s\t%s\t%s", s.Name, bundleVersion(s), source.DisplayName(s.URL), dash(s.Ref), s.Path)
-			if b.Inherits() {
-				fmt.Fprintf(tw, "\t%s", dash(ex.From[i]))
-			}
-			fmt.Fprintln(tw)
-		}
-		if err := tw.Flush(); err != nil {
-			return err
-		}
+	if err := bundlePrintExpandedSkills(out, expanded); err != nil {
+		return err
 	}
-	if len(ex.Excluded) > 0 {
-		names := make([]string, len(ex.Excluded))
-		for i, s := range ex.Excluded {
-			names[i] = s.Skill.Name + " (from " + s.From + ")"
+	if len(expanded.Excluded) > 0 {
+		names := make([]string, len(expanded.Excluded))
+		for i, excluded := range expanded.Excluded {
+			names[i] = excluded.Skill.Name + " (from " + excluded.From + ")"
 		}
 		fmt.Fprintf(out, "excluded: %s\n", strings.Join(names, ", "))
 	}
 	return nil
+}
+
+// bundlePrintExpandedSkills lists the skills of the expanded bundle as a
+// table, with the bundle each comes from when it inherits.
+func bundlePrintExpandedSkills(out io.Writer, expanded *app.Expanded) error {
+	shown := expanded.Bundle
+	if len(shown.Skills) == 0 {
+		fmt.Fprintf(out, "bundle %s has no skills\n", shown.Name)
+		return nil
+	}
+	head := "NAME\tVERSION\tREPO\tREF\tPATH"
+	if shown.Inherits() {
+		head += "\tFROM"
+	}
+	table := newTable(out, head)
+	for i, bundleSkill := range shown.Skills {
+		fmt.Fprintf(table, "%s\t%s\t%s\t%s\t%s", bundleSkill.Name, bundleVersion(bundleSkill), source.DisplayName(bundleSkill.URL), dash(bundleSkill.Ref), bundleSkill.Path)
+		if shown.Inherits() {
+			fmt.Fprintf(table, "\t%s", dash(expanded.From[i]))
+		}
+		fmt.Fprintln(table)
+	}
+	return table.Flush()
 }
