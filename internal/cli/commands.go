@@ -1623,8 +1623,8 @@ func runAdopt(cmd *cobra.Command, args []string, flags *adoptFlags) error {
 	out, errOut := cmd.OutOrStdout(), cmd.ErrOrStderr()
 	resolutions := resolveAdoptions(cmd.Context(), application, found, flags, tracking)
 	requests, errs := adoptRequests(errOut, found, resolutions, tracking, flags.scope.args())
-	entries, adoptErrs, err := installer.AdoptAll(requests)
-	errs = append(errs, adoptErrs...)
+	adoption, err := installer.AdoptAll(requests)
+	errs = append(errs, adoption.Errors...)
 	if len(found) == 1 && len(errs) == 1 {
 		// A single skill: its own error says it all.
 		return errors.Unwrap(errs[0])
@@ -1635,7 +1635,7 @@ func runAdopt(cmd *cobra.Command, args []string, flags *adoptFlags) error {
 	if err != nil && !errors.Is(err, lock.ErrNotShared) {
 		return err
 	}
-	printAdopted(out, entries)
+	printAdopted(out, adoption.Entries)
 	if err != nil {
 		return err // adopted, but not yet in the skills CLI's lockfile
 	}

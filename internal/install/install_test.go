@@ -758,13 +758,13 @@ var _ = Describe("Installer", func() {
 
 		It("adopts several skills, saves once and reports failures", func() {
 			// when
-			entries, errs, err := installer.AdoptAll([]install.AdoptRequest{{Found: found}, {Found: found}})
+			adoption, err := installer.AdoptAll([]install.AdoptRequest{{Found: found}, {Found: found}})
 
 			// then
 			Expect(err).NotTo(HaveOccurred())
-			Expect(entries).To(HaveLen(1))
-			Expect(errs).To(HaveLen(1))
-			Expect(errs[0]).To(MatchError(install.ErrConflict))
+			Expect(adoption.Entries).To(HaveLen(1))
+			Expect(adoption.Errors).To(HaveLen(1))
+			Expect(adoption.Errors[0]).To(MatchError(install.ErrConflict))
 			Expect(installer.Lock.Path()).To(BeAnExistingFile())
 		})
 

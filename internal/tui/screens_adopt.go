@@ -539,11 +539,12 @@ func (s *adoptManyScreen) adopt(local bool) tea.Cmd {
 	}
 	installer := s.installer
 	return tea.Batch(s.spin.Tick, async(s, func() tea.Msg {
-		entries, errs, err := installer.AdoptAll(requests)
+		adoption, err := installer.AdoptAll(requests)
+		errs := adoption.Errors
 		if err != nil {
 			errs = append(errs, err)
 		}
-		return adoptedManyMsg{entries, errs}
+		return adoptedManyMsg{adoption.Entries, errs}
 	}))
 }
 
