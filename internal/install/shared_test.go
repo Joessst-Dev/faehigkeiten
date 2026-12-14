@@ -230,10 +230,12 @@ var _ = Describe("Shared skills CLI lockfile", func() {
 		It("leaves the skill's shared entry alone", func() {
 			// given
 			installer := open()
+			_, err := installer.Install(install.Request{Skill: pdf, Checkout: checkout, Agents: []agent.Agent{claude}, Name: "docs"})
+			Expect(err).To(MatchError(install.ErrConflict))
 			before, _ := os.ReadFile(sharedPath)
 
 			// when
-			err := installer.Lock.Save()
+			err = installer.Lock.Save()
 
 			// then
 			Expect(err).NotTo(HaveOccurred())

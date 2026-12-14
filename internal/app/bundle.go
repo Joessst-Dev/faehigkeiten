@@ -386,11 +386,11 @@ func SplitBundleSource(arg string) (repo, bundle string) {
 	if _, err := os.Stat(arg); err == nil {
 		return arg, ""
 	}
-	hash := strings.LastIndex(arg, "#")
-	if hash <= 0 || config.ValidateBundleName(arg[hash+1:]) != nil {
+	hashIndex := strings.LastIndex(arg, "#")
+	if hashIndex <= 0 || config.ValidateBundleName(arg[hashIndex+1:]) != nil {
 		return arg, ""
 	}
-	return arg[:hash], arg[hash+1:]
+	return arg[:hashIndex], arg[hashIndex+1:]
 }
 
 // IsBundleSource reports whether arg names a bundle repository (or one of its

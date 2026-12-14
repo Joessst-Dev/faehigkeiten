@@ -38,7 +38,7 @@ var _ = Describe("Bundle inheritance", func() {
 			err := yaml.Unmarshal([]byte(document), &ref)
 
 			// then
-			Expect(err).To(Succeed())
+			Expect(err).NotTo(HaveOccurred())
 			Expect(ref).To(Equal(want))
 		},
 		parentForms,
@@ -77,7 +77,7 @@ var _ = Describe("Bundle inheritance", func() {
 			err := yaml.Unmarshal([]byte("[pdf, {name: x, source: u, path: /p/}]"), &exclusions)
 
 			// then
-			Expect(err).To(Succeed())
+			Expect(err).NotTo(HaveOccurred())
 			Expect(exclusions).To(Equal([]config.BundleExclude{{Name: "pdf"}, {Name: "x", URL: "u", Path: "/p/"}}))
 		})
 
@@ -137,7 +137,7 @@ var _ = Describe("Bundle inheritance", func() {
 			err := appConfig.CreateBundle(bundle)
 
 			// then
-			Expect(err).To(Succeed())
+			Expect(err).NotTo(HaveOccurred())
 			saved, _ := appConfig.Bundle("go")
 			Expect(saved).To(Equal(bundle))
 		})
@@ -222,6 +222,8 @@ var _ = Describe("Bundle inheritance", func() {
 			// then
 			Expect(err).To(MatchError(config.ErrBundleCycle))
 			Expect(err).To(MatchError(ContainSubstring("c → a → b → c")))
+			_, created := appConfig.Bundle("c")
+			Expect(created).To(BeFalse())
 		})
 
 		It("are rejected when the parents of a bundle are set", func() {
@@ -243,7 +245,7 @@ var _ = Describe("Bundle inheritance", func() {
 			err := appConfig.SetBundleExtends("c", []config.BundleRef{{Source: "o/r"}})
 
 			// then
-			Expect(err).To(Succeed())
+			Expect(err).NotTo(HaveOccurred())
 		})
 	})
 
@@ -274,7 +276,7 @@ var _ = Describe("Bundle inheritance", func() {
 			err := appConfig.RenameBundle("base", "core")
 
 			// then
-			Expect(err).To(Succeed())
+			Expect(err).NotTo(HaveOccurred())
 			bundle, _ := appConfig.Bundle("go")
 			Expect(bundle.Extends).To(Equal([]config.BundleRef{{Bundle: "core"}, {Source: "o/r", Bundle: "base"}}), "only saved bundles are renamed")
 		})
@@ -284,7 +286,7 @@ var _ = Describe("Bundle inheritance", func() {
 			err := appConfig.SetBundleExclude("go", []config.BundleExclude{{Name: "x", Path: "/p/"}})
 
 			// then
-			Expect(err).To(Succeed())
+			Expect(err).NotTo(HaveOccurred())
 			bundle, _ := appConfig.Bundle("go")
 			Expect(bundle.Exclude).To(Equal([]config.BundleExclude{{Name: "x", Path: "p"}}))
 		})
@@ -353,7 +355,7 @@ var _ = Describe("Bundle inheritance", func() {
 				err := file.Save()
 
 				// then
-				Expect(err).To(Succeed())
+				Expect(err).NotTo(HaveOccurred())
 				Expect(readFileContent(file.Path)).To(Equal("bundles:\n  - name: base\n    skills: []\n  - name: go\n    description: Go\n" +
 					"    extends:\n      - base\n      - source: o/r\n        ref: v1\n    exclude:\n      - a\n    skills: []\n"))
 			})
@@ -379,7 +381,7 @@ var _ = Describe("Bundle inheritance", func() {
 				err := file.RenameBundle("base", "core")
 
 				// then
-				Expect(err).To(Succeed())
+				Expect(err).NotTo(HaveOccurred())
 				bundle, err := file.Bundle("go")
 				Expect(err).NotTo(HaveOccurred())
 				Expect(bundle.Extends[0]).To(Equal(config.BundleRef{Bundle: "core"}))
@@ -391,12 +393,14 @@ var _ = Describe("Bundle inheritance", func() {
 				Expect(file.Save()).To(Succeed())
 				Expect(file.RenameBundle("base", "core")).To(Succeed())
 				Expect(file.SetExtends("core", []config.BundleRef{{Bundle: "go"}})).To(Succeed())
+				before := readFileContent(file.Path)
 
 				// when
 				err := file.Save()
 
 				// then
 				Expect(err).To(MatchError(ContainSubstring("not saving .bundle.yaml")))
+				Expect(readFileContent(file.Path)).To(Equal(before))
 			})
 
 			It("removes them when there are none", func() {
@@ -412,7 +416,7 @@ var _ = Describe("Bundle inheritance", func() {
 				err = file.Save()
 
 				// then
-				Expect(err).To(Succeed())
+				Expect(err).NotTo(HaveOccurred())
 				Expect(readFileContent(file.Path)).To(Equal("bundles:\n  - name: core\n    skills: []\n  - name: go\n    description: Go\n    skills: []\n"))
 			})
 		})

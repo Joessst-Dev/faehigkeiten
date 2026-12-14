@@ -94,7 +94,7 @@ func changeBundleDir(dir string, change func(*app.BundleDir) error) (*app.Bundle
 }
 
 // bundleReportConverted reports on out that the bundle file of bundleDir now
-// lists several bundles, so that links to its bundle first must name it.
+// lists several bundles, so links that name no bundle must now name first.
 func bundleReportConverted(out io.Writer, bundleDir *app.BundleDir, first string) {
 	fmt.Fprintf(out, "%s now lists several bundles: those linked to it without naming one must name %s, as <repository>#%s\n", fileName(bundleDir), first, first)
 }

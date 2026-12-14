@@ -1369,7 +1369,20 @@ var _ = Describe("TUI", func() {
 				default:
 				}
 			}
+		})
+
+		It("reports the skills restored in the background once the restore finishes", func() {
+			// given
+			writeSkillsLock("")
+			openInstalled()
+			_, restore := session.model.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune("r")})
+			Expect(restore).NotTo(BeNil())
+			restored := restore()
+
+			// when
 			session.send(restored)
+
+			// then
 			Expect(session.view()).To(ContainSubstring("restored alpha"))
 		})
 	})

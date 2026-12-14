@@ -190,7 +190,7 @@ func mustString(value string) json.RawMessage {
 }
 
 // Fingerprint identifies the content of the entry as it is written to a
-// lockfile of kind kind, so a change by another tool can be noticed.
+// lockfile of the given kind, so a change by another tool can be noticed.
 func (e Entry) Fingerprint(kind Kind) string {
 	data, err := marshalCompact(e.encode(kind))
 	if err != nil {
@@ -253,7 +253,7 @@ func Parse(data []byte, kind Kind) (*File, error) {
 	return file, nil
 }
 
-// New returns an empty lockfile of kind kind.
+// New returns an empty lockfile of the given kind.
 func New(kind Kind) *File {
 	file := &File{Kind: kind, Version: kind.version(), Skills: map[string]Entry{}, skills: map[string]json.RawMessage{}, dirty: map[string]bool{}}
 	if kind == Global {
@@ -428,8 +428,8 @@ func writeSortedArray(out *bytes.Buffer, array []any) error {
 	return nil
 }
 
-// Create writes an empty lockfile of kind kind at lockfilePath. It fails with
-// fs.ErrExist when the file exists.
+// Create writes an empty lockfile of the given kind at lockfilePath. It
+// fails with fs.ErrExist when the file exists.
 func Create(lockfilePath string, kind Kind) error {
 	data, err := New(kind).Marshal()
 	if err != nil {

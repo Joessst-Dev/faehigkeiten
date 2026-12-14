@@ -672,6 +672,19 @@ var _ = Describe("Bundles", func() {
 			Expect(refresh).To(BeTrue())
 		})
 
+		It("refreshes the history for a pinned version after selectors that need none", func() {
+			// given
+			Expect(refresher.Refresh(checkout, app.Selector{})).To(BeFalse())
+			Expect(refresher.Refresh(checkout, app.Selector{Version: app.Latest})).To(BeFalse())
+			Expect(refresher.Refresh(checkout, app.Selector{Version: "1", Commit: "abc"})).To(BeFalse())
+
+			// when
+			refresh := refresher.Refresh(checkout, app.Selector{Version: "1"})
+
+			// then
+			Expect(refresh).To(BeTrue())
+		})
+
 		It("refreshes the history of a source only once", func() {
 			// given
 			refresher.Refresh(checkout, app.Selector{Version: "1"})

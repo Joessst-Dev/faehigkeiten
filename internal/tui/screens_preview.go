@@ -263,17 +263,17 @@ func (s *previewScreen) sync() {
 
 // content is the text pane's content for the shown file, wrapped to width.
 func (s *previewScreen) content(width int) string {
-	shown := s.texts[s.shown]
+	fileText := s.texts[s.shown]
 	switch {
-	case shown.err != nil:
-		return errStyle.Width(width).Render("Could not read " + skill.File{Path: s.shown}.Display() + ": " + skill.Clean(shown.err.Error()))
-	case shown.text.Binary:
-		return subtleStyle.Width(width).Render(fmt.Sprintf("Binary file, %s – not shown.", app.FormatSize(shown.text.Size)))
+	case fileText.err != nil:
+		return errStyle.Width(width).Render("Could not read " + skill.File{Path: s.shown}.Display() + ": " + skill.Clean(fileText.err.Error()))
+	case fileText.text.Binary:
+		return subtleStyle.Width(width).Render(fmt.Sprintf("Binary file, %s – not shown.", app.FormatSize(fileText.text.Size)))
 	}
-	text := lipgloss.NewStyle().Width(width).Render(strings.TrimRight(shown.text.Text, "\n"))
-	if shown.text.Truncated {
+	text := lipgloss.NewStyle().Width(width).Render(strings.TrimRight(fileText.text.Text, "\n"))
+	if fileText.text.Truncated {
 		text = warnStyle.Width(width).Render(fmt.Sprintf("Only the first %s of %s are shown.",
-			app.FormatSize(skill.MaxPreviewSize), app.FormatSize(shown.text.Size))) + "\n\n" + text
+			app.FormatSize(skill.MaxPreviewSize), app.FormatSize(fileText.text.Size))) + "\n\n" + text
 	}
 	return text
 }

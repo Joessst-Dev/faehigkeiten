@@ -14,7 +14,9 @@ import (
 )
 
 // bundleRepoFlags are the flags of the `bundle repo` commands that change
-// the parents and exclusions of a bundle.
+// the parents and exclusions of a bundle. Each command registers only the
+// ones it takes: extend --bundle and --ref, unextend --bundle, and exclude
+// --bundle and --from.
 type bundleRepoFlags struct {
 	bundle string
 	ref    string

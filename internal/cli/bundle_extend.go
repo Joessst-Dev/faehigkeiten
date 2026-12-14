@@ -162,8 +162,8 @@ show" or as they were given to "faehigkeiten bundle extend".`,
 	}
 }
 
-// bundleRemoveParents removes the parent that matches names from parents of
-// the bundle named bundleName, for each of args. It returns the parents left
+// bundleRemoveParents removes, for each of args, the first of parents that
+// matches it, from the bundle named bundleName. It returns the parents left
 // and the removed ones as they are written.
 func bundleRemoveParents(bundleName string, parents []config.BundleRef, args []string, matches func(config.BundleRef, string) bool) ([]config.BundleRef, []string, error) {
 	left := slices.Clone(parents)

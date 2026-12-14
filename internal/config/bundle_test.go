@@ -100,7 +100,7 @@ var _ = Describe("Bundles", func() {
 			err := appConfig.CreateBundle(config.Bundle{Name: "-x"})
 
 			// then
-			Expect(err).NotTo(Succeed())
+			Expect(err).To(HaveOccurred())
 		})
 
 		It("are rejected when a bundle is renamed", func() {
@@ -111,7 +111,7 @@ var _ = Describe("Bundles", func() {
 			err := appConfig.RenameBundle("ok", "a/b")
 
 			// then
-			Expect(err).NotTo(Succeed())
+			Expect(err).To(HaveOccurred())
 		})
 	})
 
@@ -126,6 +126,7 @@ var _ = Describe("Bundles", func() {
 
 			// then
 			Expect(err).To(MatchError(config.ErrBundleExists))
+			Expect(appConfig.BundleList()).To(Equal([]config.Bundle{{Name: "a"}}))
 		})
 
 		It("does not rename a bundle to the name of another", func() {
@@ -137,6 +138,7 @@ var _ = Describe("Bundles", func() {
 
 			// then
 			Expect(err).To(MatchError(config.ErrBundleExists))
+			Expect(appConfig.BundleList()).To(Equal([]config.Bundle{{Name: "a"}, {Name: "b"}}))
 		})
 
 		It("does not rename a missing bundle", func() {
@@ -145,6 +147,7 @@ var _ = Describe("Bundles", func() {
 
 			// then
 			Expect(err).To(MatchError(config.ErrBundleNotFound))
+			Expect(appConfig.BundleList()).To(Equal([]config.Bundle{{Name: "a"}}))
 		})
 
 		It("renames a bundle to its name in another case", func() {
@@ -152,7 +155,7 @@ var _ = Describe("Bundles", func() {
 			err := appConfig.RenameBundle("a", "A")
 
 			// then
-			Expect(err).To(Succeed())
+			Expect(err).NotTo(HaveOccurred())
 			bundle, ok := appConfig.Bundle("a")
 			Expect(ok).To(BeTrue())
 			Expect(bundle.Name).To(Equal("A"))
@@ -166,7 +169,7 @@ var _ = Describe("Bundles", func() {
 			err := appConfig.SetBundleDescription("a", "my skills")
 
 			// then
-			Expect(err).To(Succeed())
+			Expect(err).NotTo(HaveOccurred())
 			bundle, _ := appConfig.Bundle("a")
 			Expect(bundle).To(Equal(config.Bundle{Name: "A", Description: "my skills"}))
 		})
@@ -211,7 +214,7 @@ var _ = Describe("Bundles", func() {
 		err := appConfig.PutBundle(config.Bundle{Name: "A", Description: "new"})
 
 		// then
-		Expect(err).To(Succeed())
+		Expect(err).NotTo(HaveOccurred())
 		Expect(appConfig.BundleList()).To(Equal([]config.Bundle{{Name: "A", Description: "new"}}))
 	})
 
@@ -276,7 +279,7 @@ var _ = Describe("Bundles", func() {
 			saveErr := appConfig.Save()
 
 			// then
-			Expect(saveErr).To(Succeed())
+			Expect(saveErr).NotTo(HaveOccurred())
 			Expect(readFileContent(path)).To(Equal(`bundles:
   - name: go-starter
     description: Go projects
@@ -439,7 +442,7 @@ var _ = Describe("Bundles", func() {
 			err := appConfig.CreateBundle(config.Bundle{Name: "x", Source: url, Skills: []config.BundleSkill{pdf}})
 
 			// then
-			Expect(err).NotTo(Succeed())
+			Expect(err).To(HaveOccurred())
 		})
 	})
 
@@ -559,7 +562,7 @@ var _ = Describe("Bundles", func() {
 			err := appConfig.PutBundle(config.Bundle{Name: "a", Source: url, RepoBundle: "go"})
 
 			// then
-			Expect(err).To(Succeed())
+			Expect(err).NotTo(HaveOccurred())
 		})
 
 		It("is rejected without a source", func() {

@@ -69,25 +69,25 @@ type installFlags struct {
 	frozen         bool
 }
 
-func (flags *installFlags) register(cmd *cobra.Command) {
-	flags.scope.register(cmd)
-	cmd.Flags().StringSliceVarP(&flags.agents, "agent", "a", nil, "target agents (comma separated, see `faehigkeiten agents`)")
-	cmd.Flags().StringVarP(&flags.track, "track", "t", "", "tracking mode: version, hash or none")
-	cmd.Flags().StringVar(&flags.ref, "ref", "", "branch or tag to install from")
-	cmd.Flags().BoolVar(&flags.all, "all", false, "install every skill in the source")
-	cmd.Flags().BoolVarP(&flags.force, "force", "f", false, "overwrite existing skill directories")
-	cmd.Flags().BoolVarP(&flags.listOnly, "list", "l", false, "list skills in the source without installing")
-	cmd.Flags().BoolVar(&flags.favouritesOnly, "favourites", false, "with --list, only show favourite skills")
-	cmd.Flags().BoolVar(&flags.versions, "versions", false, "list the versions of a skill without installing")
-	cmd.Flags().BoolVar(&flags.frozen, "frozen", false, "without a source, fail instead of restoring skills that differ from the lockfile")
+func (f *installFlags) register(cmd *cobra.Command) {
+	f.scope.register(cmd)
+	cmd.Flags().StringSliceVarP(&f.agents, "agent", "a", nil, "target agents (comma separated, see `faehigkeiten agents`)")
+	cmd.Flags().StringVarP(&f.track, "track", "t", "", "tracking mode: version, hash or none")
+	cmd.Flags().StringVar(&f.ref, "ref", "", "branch or tag to install from")
+	cmd.Flags().BoolVar(&f.all, "all", false, "install every skill in the source")
+	cmd.Flags().BoolVarP(&f.force, "force", "f", false, "overwrite existing skill directories")
+	cmd.Flags().BoolVarP(&f.listOnly, "list", "l", false, "list skills in the source without installing")
+	cmd.Flags().BoolVar(&f.favouritesOnly, "favourites", false, "with --list, only show favourite skills")
+	cmd.Flags().BoolVar(&f.versions, "versions", false, "list the versions of a skill without installing")
+	cmd.Flags().BoolVar(&f.frozen, "frozen", false, "without a source, fail instead of restoring skills that differ from the lockfile")
 	cmd.MarkFlagsMutuallyExclusive("all", "versions")
 	cmd.MarkFlagsMutuallyExclusive("list", "versions")
 }
 
 // needsSource reports whether a flag is set that only works with a source.
-func (flags *installFlags) needsSource() bool {
-	return flags.listOnly || flags.versions || flags.all || flags.favouritesOnly || flags.force ||
-		flags.ref != "" || flags.track != "" || len(flags.agents) > 0
+func (f *installFlags) needsSource() bool {
+	return f.listOnly || f.versions || f.all || f.favouritesOnly || f.force ||
+		f.ref != "" || f.track != "" || len(f.agents) > 0
 }
 
 func newInstallCommand() *cobra.Command {
@@ -1556,30 +1556,30 @@ type adoptFlags struct {
 	all       bool
 }
 
-func (flags *adoptFlags) register(cmd *cobra.Command) {
-	flags.scope.register(cmd)
-	cmd.Flags().StringVar(&flags.from, "from", "", "source repository (owner/repo, git URL or local directory)")
-	cmd.Flags().StringVar(&flags.ref, "ref", "", "branch or tag of the source")
-	cmd.Flags().StringVar(&flags.skillPath, "path", "", "path of the skill inside the source (default: found by name)")
-	cmd.Flags().StringVarP(&flags.track, "track", "t", "", "tracking mode: version, hash or none (default: version if upstream is versioned, hash otherwise)")
-	cmd.Flags().BoolVar(&flags.local, "local", false, "manage without a source; no update tracking")
-	cmd.Flags().BoolVar(&flags.all, "all", false, "adopt every unmanaged skill in the target")
+func (f *adoptFlags) register(cmd *cobra.Command) {
+	f.scope.register(cmd)
+	cmd.Flags().StringVar(&f.from, "from", "", "source repository (owner/repo, git URL or local directory)")
+	cmd.Flags().StringVar(&f.ref, "ref", "", "branch or tag of the source")
+	cmd.Flags().StringVar(&f.skillPath, "path", "", "path of the skill inside the source (default: found by name)")
+	cmd.Flags().StringVarP(&f.track, "track", "t", "", "tracking mode: version, hash or none (default: version if upstream is versioned, hash otherwise)")
+	cmd.Flags().BoolVar(&f.local, "local", false, "manage without a source; no update tracking")
+	cmd.Flags().BoolVar(&f.all, "all", false, "adopt every unmanaged skill in the target")
 }
 
 // validate rejects combinations of args and flags the adopt command cannot
 // use together.
-func (flags *adoptFlags) validate(args []string) error {
-	if flags.all == (len(args) > 0) {
+func (f *adoptFlags) validate(args []string) error {
+	if f.all == (len(args) > 0) {
 		return fmt.Errorf("name the skills to adopt or use --all")
 	}
-	if flags.local && (flags.from != "" || flags.track != "") {
+	if f.local && (f.from != "" || f.track != "") {
 		return fmt.Errorf("--local cannot be combined with --from or --track")
 	}
-	if flags.all && flags.ref != "" && flags.from == "" {
+	if f.all && f.ref != "" && f.from == "" {
 		// The skills come from different repositories with their own refs.
 		return fmt.Errorf("--ref can only be used with --all together with --from")
 	}
-	if flags.skillPath != "" && (flags.all || len(args) > 1) {
+	if f.skillPath != "" && (f.all || len(args) > 1) {
 		return fmt.Errorf("--path can only be used with a single skill")
 	}
 	return nil

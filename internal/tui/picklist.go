@@ -74,12 +74,12 @@ func (l *pickList) applyFilter() {
 // Refilter applies the filter again after items changed in place.
 // The cursor stays on its item while that is visible.
 func (l *pickList) Refilter() {
-	currentItem := -1
+	currentIndex := -1
 	if len(l.visible) > 0 {
-		currentItem = l.visible[l.cursor]
+		currentIndex = l.visible[l.cursor]
 	}
 	l.applyFilter()
-	if visibleIndex := slices.Index(l.visible, currentItem); visibleIndex >= 0 {
+	if visibleIndex := slices.Index(l.visible, currentIndex); visibleIndex >= 0 {
 		l.cursor = visibleIndex
 	}
 }

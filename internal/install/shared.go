@@ -213,8 +213,8 @@ func (sh *Shared) refreshed(previous, shared lock.Entry) lock.Entry {
 	return entry
 }
 
-// adopted completes entry, a skill only the shared lockfile records as
-// recorded, from its copies on disk found, if any.
+// adopted completes entry, a skill only the shared lockfile records
+// (recorded), from found, its copies on disk, if any.
 func (sh *Shared) adopted(entry lock.Entry, found Found, recorded skillslock.Entry, defaults []string) lock.Entry {
 	entry.InstalledAt = sh.installer.now()
 	if installedAt, err := time.Parse(time.RFC3339, recorded.InstalledAt); err == nil {

@@ -458,7 +458,7 @@ var _ = Describe("CLI", func() {
 					Expect(out).To(ContainSubstring("Run the new helper."))
 				})
 
-				It("previews older versions", func() {
+				It("previews older versions of a fetched source", func() {
 					// when
 					code, out, errOut := run("preview", url, "alpha@2.0.0")
 
@@ -1316,6 +1316,7 @@ var _ = Describe("CLI", func() {
 				// then
 				Expect(code).To(Equal(1))
 				Expect(errOut).To(ContainSubstring("--all"))
+				Expect(lockedNames()).To(BeEmpty())
 			})
 
 			It("adopts all it can resolve with --all and explains the others", func() {
@@ -1370,6 +1371,28 @@ var _ = Describe("CLI", func() {
 				// then
 				Expect(code).To(Equal(0), errOut)
 				Expect(out).To(ContainSubstring("adopted mine (local only"))
+				Expect(out).To(Equal("adopted alpha (local only, untracked)\n" +
+					"adopted beta (local only, untracked)\n" +
+					"adopted mine (local only, untracked)\n"))
+			})
+
+			Context("with alpha and beta adopted from their source", func() {
+				BeforeEach(func() {
+					succeed("adopt", "alpha", "-p", project)
+					succeed("adopt", "beta", "beta", "-p", project)
+				})
+
+				It("adopts only the remaining skill without a source with --all --local", func() {
+					// when
+					code, out, errOut := run("adopt", "--all", "--local", "-p", project)
+
+					// then
+					Expect(code).To(Equal(0), errOut)
+					Expect(out).To(Equal("adopted mine (local only, untracked)\n"))
+					Expect(projectEntry("alpha").Source).To(Equal(origin))
+					Expect(projectEntry("beta").Source).To(Equal(origin))
+					Expect(projectEntry("mine").Source).To(BeEmpty())
+				})
 			})
 		})
 	})
@@ -1570,6 +1593,9 @@ var _ = Describe("CLI", func() {
 				// then
 				Expect(code).To(Equal(1))
 				Expect(errOut).To(ContainSubstring("not a favourite"))
+				appConfig, err := config.Load()
+				Expect(err).NotTo(HaveOccurred())
+				Expect(appConfig.FavouriteList()).To(Equal([]config.Favourite{{Name: "beta", URL: origin, Path: "skills/beta"}}))
 			})
 		})
 
@@ -1786,6 +1812,7 @@ var _ = Describe("CLI", func() {
 				// then
 				Expect(code).To(Equal(1))
 				Expect(errOut).To(ContainSubstring("beta is not in bundle go-starter"))
+				Expect(savedBundles()).To(HaveExactElements(HaveField("Skills", Equal([]config.BundleSkill{{Name: "alpha", URL: origin, Path: "skills/alpha"}}))))
 			})
 
 			It("renames it", func() {
@@ -2237,12 +2264,16 @@ var _ = Describe("CLI", func() {
 				})
 
 				It("rejects versions that do not exist", func() {
+					// given
+					before := readFile()
+
 					// when
 					code, _, errOut := repoCmd("add", origin, "alpha@9.0.0")
 
 					// then
 					Expect(code).To(Equal(1))
 					Expect(errOut).To(ContainSubstring("version 9.0.0 of alpha not found"))
+					Expect(readFile()).To(Equal(before))
 				})
 
 				It("explains how to name a bundle once there are several", func() {
@@ -2262,12 +2293,16 @@ var _ = Describe("CLI", func() {
 					})
 
 					It("asks which bundle to add to", func() {
+						// given
+						before := readFile()
+
 						// when
 						code, _, errOut := repoCmd("add", "--local")
 
 						// then
 						Expect(code).To(Equal(1))
 						Expect(errOut).To(ContainSubstring("defines several bundles (team-bundle, web): name one with --bundle"))
+						Expect(readFile()).To(Equal(before))
 					})
 
 					It("adds the skills of the repository itself with --local", func() {

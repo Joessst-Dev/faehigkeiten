@@ -48,7 +48,7 @@ var _ = Describe("EditableBundleFile", func() {
 			saveErr := file.Save()
 
 			// then
-			Expect(saveErr).To(Succeed())
+			Expect(saveErr).NotTo(HaveOccurred())
 			Expect(read(".bundle.yaml")).To(Equal("# Bundle file of a faehigkeiten bundle repository, see\n" +
 				"# https://joessst-dev.github.io/faehigkeiten/guide/bundle-repositories\n\n" +
 				"name: team\ndescription: Our skills\nskills: []\n"))
@@ -87,7 +87,7 @@ var _ = Describe("EditableBundleFile", func() {
 			err := file.Save()
 
 			// then
-			Expect(err).To(Succeed())
+			Expect(err).NotTo(HaveOccurred())
 			Expect(read(".bundle.yml")).To(Equal("# our bundle\ndescription: Go # inline\nskills:\n" +
 				"  # first\n  - path: skills/ours\n    name: ours\n" +
 				"  - name: golang-cli\n    url: samber/cc-skills-golang\n    path: skills/golang-cli\n    version: 1.2.0\n"))
@@ -154,7 +154,7 @@ var _ = Describe("EditableBundleFile", func() {
 		err := file.Save()
 
 		// then
-		Expect(err).To(Succeed())
+		Expect(err).NotTo(HaveOccurred())
 		Expect(read(".bundle.yaml")).To(Equal("skills:\n  - name: golang-cli\n    source: samber/cc-skills-golang\n    path: skills/golang-cli\n    version: 2.0.0\n"))
 	})
 
@@ -205,24 +205,30 @@ var _ = Describe("EditableBundleFile", func() {
 			// given
 			file := open()
 			Expect(file.CreateBundle(web)).To(BeTrue())
+			before, err := file.Parse()
+			Expect(err).NotTo(HaveOccurred())
 
 			// when
-			_, err := file.PutSkill("", local)
+			_, err = file.PutSkill("", local)
 
 			// then
 			Expect(err).To(MatchError(config.ErrBundleAmbiguous))
+			Expect(file.Parse()).To(Equal(before))
 		})
 
 		It("does not create a bundle twice", func() {
 			// given
 			file := open()
 			Expect(file.CreateBundle(web)).To(BeTrue())
+			before, err := file.Parse()
+			Expect(err).NotTo(HaveOccurred())
 
 			// when
-			_, err := file.CreateBundle(config.Bundle{Name: "WEB"})
+			_, err = file.CreateBundle(config.Bundle{Name: "WEB"})
 
 			// then
 			Expect(err).To(MatchError(config.ErrBundleExists))
+			Expect(file.Parse()).To(Equal(before))
 		})
 
 		It("saves the list of bundles", func() {
@@ -235,7 +241,7 @@ var _ = Describe("EditableBundleFile", func() {
 			err := file.Save()
 
 			// then
-			Expect(err).To(Succeed())
+			Expect(err).NotTo(HaveOccurred())
 			Expect(read(".bundle.yaml")).To(Equal("# header\n\nbundles:\n" +
 				"  - name: team-bundle\n    description: Go\n    skills:\n      - name: ours\n        path: skills/ours\n" +
 				"  - name: web\n    description: Frontend\n    skills:\n      - name: ours\n        path: skills/ours\n"))
@@ -267,7 +273,7 @@ var _ = Describe("EditableBundleFile", func() {
 		err := file.Save()
 
 		// then
-		Expect(err).To(Succeed())
+		Expect(err).NotTo(HaveOccurred())
 		Expect(read(".bundle.yaml")).To(Equal("# header\nbundles:\n  - name: go\n    skills: []\n  - name: web\n    skills: []\n"))
 	})
 
@@ -295,7 +301,7 @@ var _ = Describe("EditableBundleFile", func() {
 			err := file.Save()
 
 			// then
-			Expect(err).To(Succeed())
+			Expect(err).NotTo(HaveOccurred())
 			Expect(read(".bundle.yaml")).To(Equal("name: go\nskills:\n  - name: ours\n    path: skills/ours\n"))
 		})
 
@@ -325,7 +331,7 @@ var _ = Describe("EditableBundleFile", func() {
 			err := file.Save()
 
 			// then
-			Expect(err).To(Succeed())
+			Expect(err).NotTo(HaveOccurred())
 			Expect(read(".bundle.yaml")).To(Equal("name: x\nskills:\n  - name: ours\n    path: skills/ours\n"))
 		})
 
@@ -339,7 +345,7 @@ var _ = Describe("EditableBundleFile", func() {
 			err := file.Save()
 
 			// then
-			Expect(err).To(Succeed())
+			Expect(err).NotTo(HaveOccurred())
 			Expect(read(".bundle.yaml")).To(Equal("name: x\nskills:\n  - name: ours\n    path: skills/ours\n"))
 		})
 	})
@@ -414,7 +420,7 @@ var _ = Describe("EditableBundleFile", func() {
 			err := file.Save()
 
 			// then
-			Expect(err).To(Succeed())
+			Expect(err).NotTo(HaveOccurred())
 			Expect(read(".bundle.yaml")).To(Equal("name: go\ndescription: Go services\nskills: []\n"))
 		})
 
@@ -422,12 +428,15 @@ var _ = Describe("EditableBundleFile", func() {
 			// given
 			file := open()
 			Expect(file.RenameBundle("", "go")).To(Succeed())
+			before, err := file.Parse()
+			Expect(err).NotTo(HaveOccurred())
 
 			// when
-			err := file.DeleteBundle("go")
+			err = file.DeleteBundle("go")
 
 			// then
 			Expect(err).To(MatchError(ContainSubstring("only bundle")))
+			Expect(file.Parse()).To(Equal(before))
 		})
 	})
 
@@ -442,19 +451,29 @@ var _ = Describe("EditableBundleFile", func() {
 		})
 
 		It("does not rename a bundle to the name of another", func() {
+			// given
+			before, err := file.Parse()
+			Expect(err).NotTo(HaveOccurred())
+
 			// when
-			err := file.RenameBundle("web", "GO")
+			err = file.RenameBundle("web", "GO")
 
 			// then
 			Expect(err).To(MatchError(config.ErrBundleExists))
+			Expect(file.Parse()).To(Equal(before))
 		})
 
 		It("does not rename a missing bundle", func() {
+			// given
+			before, err := file.Parse()
+			Expect(err).NotTo(HaveOccurred())
+
 			// when
-			err := file.RenameBundle("missing", "x")
+			err = file.RenameBundle("missing", "x")
 
 			// then
 			Expect(err).To(MatchError(config.ErrBundleNotFound))
+			Expect(file.Parse()).To(Equal(before))
 		})
 
 		It("removes a description and deletes a bundle", func() {
@@ -466,7 +485,7 @@ var _ = Describe("EditableBundleFile", func() {
 			err := file.Save()
 
 			// then
-			Expect(err).To(Succeed())
+			Expect(err).NotTo(HaveOccurred())
 			Expect(read(".bundle.yaml")).To(Equal("bundles:\n  - name: go\n    skills: []\n"))
 		})
 	})
@@ -480,7 +499,7 @@ var _ = Describe("EditableBundleFile", func() {
 		err := file.SetSkills("go", []config.BundleSkill{remote})
 
 		// then
-		Expect(err).To(Succeed())
+		Expect(err).NotTo(HaveOccurred())
 		Expect(file.Bundle("go")).To(HaveField("Skills", Equal([]config.BundleSkill{remote})))
 	})
 
@@ -496,7 +515,7 @@ var _ = Describe("EditableBundleFile", func() {
 		err := file.Save()
 
 		// then
-		Expect(err).To(Succeed())
+		Expect(err).NotTo(HaveOccurred())
 		Expect(read(".bundle.json")).To(Equal(`{
   "skills": [
     {

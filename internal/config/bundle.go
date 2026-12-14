@@ -357,7 +357,7 @@ func ParseBundle(data []byte) (Bundle, error) {
 	if err := cmp.Or(ValidateBundleName(bundle.Name), checkLinked(bundle), checkExtends(&bundle)); err != nil {
 		return Bundle{}, err
 	}
-	if err := normalizeBundleSources(&bundle); err != nil {
+	if err := normalizeParsedSources(&bundle); err != nil {
 		return Bundle{}, err
 	}
 	if bundle.Linked() {
@@ -371,9 +371,9 @@ func ParseBundle(data []byte) (Bundle, error) {
 	return bundle, nil
 }
 
-// normalizeBundleSources normalises the sources of the parents, exclusions
+// normalizeParsedSources normalises the sources of the parents, exclusions
 // and, for a linked bundle, the link of a parsed bundle.
-func normalizeBundleSources(bundle *Bundle) error {
+func normalizeParsedSources(bundle *Bundle) error {
 	for i, parent := range bundle.Extends {
 		if parent.Local() {
 			continue

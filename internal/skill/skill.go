@@ -149,7 +149,7 @@ func extractFrontmatter(data []byte) ([]byte, bool) {
 
 var skippedDirs = map[string]bool{".git": true, "node_modules": true}
 
-// walkRegularFiles walks root and calls fn for every regular file, skipping
+// walkRegularFiles walks root and calls visit for every regular file, skipping
 // the directories in skippedDirs below root. As with filepath.WalkDir,
 // filepath.SkipDir from visit skips the rest of the file's directory.
 func walkRegularFiles(root string, visit func(filePath string, entry fs.DirEntry) error) error {

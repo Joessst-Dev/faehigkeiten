@@ -1160,7 +1160,7 @@ func (s *updatesScreen) Update(msg tea.Msg) tea.Cmd {
 	case spinner.TickMsg:
 		return tick(&s.spin, s.busy != "", msg)
 	case checkedMsg:
-		s.checked(msg)
+		s.statusesLoaded(msg)
 		return nil
 	case appliedMsg:
 		s.applied(msg)
@@ -1171,8 +1171,8 @@ func (s *updatesScreen) Update(msg tea.Msg) tea.Cmd {
 	return nil
 }
 
-// checked lists the statuses of the tracked skills.
-func (s *updatesScreen) checked(msg checkedMsg) {
+// statusesLoaded lists the statuses of the tracked skills.
+func (s *updatesScreen) statusesLoaded(msg checkedMsg) {
 	s.busy, s.err, s.statuses, s.installer = "", msg.err, msg.statuses, msg.installer
 	items := make([]pickItem, 0, len(msg.statuses))
 	for i, status := range msg.statuses {

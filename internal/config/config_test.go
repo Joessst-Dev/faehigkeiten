@@ -85,7 +85,7 @@ var _ = Describe("Config", func() {
 			saveErr := appConfig.Save()
 
 			// then
-			Expect(saveErr).To(Succeed())
+			Expect(saveErr).NotTo(HaveOccurred())
 			Expect(readFileContent(path)).To(Equal(`repos:
   - name: mine
     url: https://example.com/a.git
@@ -139,6 +139,7 @@ favourites:
 
 			// then
 			Expect(added).To(BeFalse())
+			Expect(appConfig.RepoList()).To(Equal([]config.Repo{{URL: "u"}}))
 		})
 
 		It("removes a repo by URL", func() {
@@ -162,6 +163,7 @@ favourites:
 
 			// then
 			Expect(removed).To(BeFalse())
+			Expect(appConfig.RepoList()).To(BeEmpty())
 		})
 
 		Describe("updating", func() {
@@ -176,6 +178,7 @@ favourites:
 
 				// then
 				Expect(err).To(MatchError(config.ErrRepoExists))
+				Expect(appConfig.RepoList()).To(Equal([]config.Repo{{URL: "a"}, {URL: "b"}}))
 			})
 
 			It("rejects a repo that is not configured", func() {
@@ -184,6 +187,7 @@ favourites:
 
 				// then
 				Expect(err).To(MatchError(config.ErrRepoNotFound))
+				Expect(appConfig.RepoList()).To(Equal([]config.Repo{{URL: "a"}, {URL: "b"}}))
 			})
 
 			It("changes a repo, keeping its URL or giving it a free one", func() {
@@ -194,7 +198,7 @@ favourites:
 				err := appConfig.UpdateRepo("b", config.Repo{URL: "c"})
 
 				// then
-				Expect(err).To(Succeed())
+				Expect(err).NotTo(HaveOccurred())
 				Expect(appConfig.RepoList()).To(Equal([]config.Repo{{Name: "x", URL: "a", Ref: "dev"}, {URL: "c"}}))
 			})
 		})
@@ -214,6 +218,7 @@ favourites:
 
 			// then
 			Expect(added).To(BeFalse())
+			Expect(appConfig.FavouriteList()).To(Equal([]config.Favourite{{Name: "a", URL: "u", Path: "a"}}))
 		})
 
 		It("adds a favourite with another path", func() {
@@ -261,6 +266,7 @@ favourites:
 
 			// then
 			Expect(removed).To(BeFalse())
+			Expect(appConfig.FavouriteList()).To(BeEmpty())
 		})
 	})
 

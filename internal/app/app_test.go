@@ -262,12 +262,12 @@ var _ = Describe("Resolver", func() {
 	It("loads each repository and hashes each directory once per run", func() {
 		// given
 		resolver := application.NewResolver()
-		resolveEach(resolver, identical())
 
 		// when
-		loads, hashes := resolver.Counts()
+		resolveEach(resolver, identical())
 
 		// then
+		loads, hashes := resolver.Counts()
 		Expect(loads).To(Equal(1))
 		Expect(hashes).To(Equal(5), "three local copies and two upstream skills")
 	})
@@ -358,12 +358,12 @@ var _ = Describe("Resolver.ResolveAll", func() {
 	It("loads a repository once for all skills", func() {
 		// given
 		resolver := application.NewResolver()
-		resolver.ResolveAll(context.Background(), all(), app.AdoptOptions{IdenticalOnly: true})
 
 		// when
-		loads, _ := resolver.Counts()
+		resolver.ResolveAll(context.Background(), all(), app.AdoptOptions{IdenticalOnly: true})
 
 		// then
+		loads, _ := resolver.Counts()
 		Expect(loads).To(Equal(1))
 	})
 

@@ -704,8 +704,8 @@ func (s *bundleFileScreen) importRepo(sourceURL string) tea.Cmd {
 	s.loading, s.form.err = true, nil
 	screenEnv, ref := s.env, s.form.value(2)
 	return tea.Batch(s.spin.Tick, async(s, func() tea.Msg {
-		repo, err := screenEnv.app.ReadBundleRepo(screenEnv.ctx, repo, ref, true)
-		return bundleRepoMsg{repo: repo, pick: pick, err: err}
+		bundleRepo, err := screenEnv.app.ReadBundleRepo(screenEnv.ctx, repo, ref, true)
+		return bundleRepoMsg{repo: bundleRepo, pick: pick, err: err}
 	}))
 }
 

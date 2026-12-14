@@ -264,7 +264,7 @@ func (in *Installer) replacedDirs(request Request, previous lock.Entry, managed 
 }
 
 // copyIntoDirs copies the skill of request as name into every directory of dirs
-// and removes the copies in prevDirs that are no longer selected.
+// and removes the copies in previousDirs that are no longer selected.
 func copyIntoDirs(request Request, name string, dirs, previousDirs []string) error {
 	targets := make([]string, len(dirs))
 	for i, dir := range dirs {
@@ -291,7 +291,7 @@ func copyIntoDirs(request Request, name string, dirs, previousDirs []string) err
 }
 
 // checkUnmanagedTargets fails for the first of targets, the copies to write
-// into dirs, that exists in a directory not in prevDirs.
+// into dirs, that exists in a directory not in previousDirs.
 func checkUnmanagedTargets(dirs, targets, previousDirs []string) error {
 	for i, dir := range dirs {
 		if exists(targets[i]) && !slices.Contains(previousDirs, dir) {

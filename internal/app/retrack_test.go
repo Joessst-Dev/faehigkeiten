@@ -106,13 +106,13 @@ var _ = Describe("Retracker", func() {
 		// given
 		entry := installHashed("beta")
 		versionBetaUpstream()
-		_, err := application.NewRetracker(installer).Retracked(ctx, entry, lock.TrackVersion)
-		Expect(err).NotTo(HaveOccurred())
 
 		// when
-		recorded, _ := installer.Lock.Get("beta")
+		_, err := application.NewRetracker(installer).Retracked(ctx, entry, lock.TrackVersion)
 
 		// then
+		Expect(err).NotTo(HaveOccurred())
+		recorded, _ := installer.Lock.Get("beta")
 		Expect(recorded.Tracking).To(Equal(lock.TrackHash), "the lockfile is not changed")
 	})
 
