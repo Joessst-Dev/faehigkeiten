@@ -37,38 +37,42 @@ type licenseScreen struct {
 	err     error
 }
 
-func newLicenseScreen(e *env, name string, load func() (text, note string, err error)) *licenseScreen {
-	return &licenseScreen{env: e, name: name, load: load, spin: newSpinner(), view: viewport.New(0, 0)}
+func newLicenseScreen(screenEnv *env, name string, load func() (text, note string, err error)) *licenseScreen {
+	return &licenseScreen{env: screenEnv, name: name, load: load, spin: newSpinner(), view: viewport.New(0, 0)}
 }
 
 // licenseOfSkill shows the license of a skill in a checkout.
-func licenseOfSkill(e *env, co *source.Checkout, s skill.Skill) *licenseScreen {
-	return newLicenseScreen(e, s.Name, noNote(func() (string, error) { return app.LicenseText(co.Dir, s.License) }))
+func licenseOfSkill(screenEnv *env, checkout *source.Checkout, found skill.Skill) *licenseScreen {
+	return newLicenseScreen(screenEnv, found.Name, noNote(func() (string, error) { return app.LicenseText(checkout.Dir, found.License) }))
 }
 
 // licenseOfInstalled shows the license of a lockfile entry or unmanaged skill.
-func licenseOfInstalled(e *env, in *install.Installer, v any) *licenseScreen {
-	switch v := v.(type) {
+func licenseOfInstalled(screenEnv *env, installer *install.Installer, installed any) *licenseScreen {
+	switch installed := installed.(type) {
 	case lock.Entry:
-		return newLicenseScreen(e, v.Name, func() (string, string, error) { return e.app.EntryLicenseText(e.ctx, in, v) })
+		return newLicenseScreen(screenEnv, installed.Name, func() (string, string, error) {
+			return screenEnv.app.EntryLicenseText(screenEnv.ctx, installer, installed)
+		})
 	case install.Found:
-		return newLicenseScreen(e, v.Name, noNote(func() (string, error) { return app.FoundLicenseText(v) }))
+		return newLicenseScreen(screenEnv, installed.Name, noNote(func() (string, error) { return app.FoundLicenseText(installed) }))
 	}
 	return nil
 }
 
 // licenseOfHit shows the license of a search result, fetching its repository.
-func licenseOfHit(e *env, v any) *licenseScreen {
+func licenseOfHit(screenEnv *env, hit any) *licenseScreen {
 	var src, ref, sel, name string
-	switch v := v.(type) {
+	switch hit := hit.(type) {
 	case registry.Entry:
-		src, ref, sel, name = v.Repo.URL, v.Repo.Ref, v.Path, v.Name
+		src, ref, sel, name = hit.Repo.URL, hit.Repo.Ref, hit.Path, hit.Name
 	case registry.RemoteSkill:
-		src, sel, name = "https://github.com/"+v.Source, v.Name, v.Name
+		src, sel, name = "https://github.com/"+hit.Source, hit.Name, hit.Name
 	default:
 		return nil
 	}
-	return newLicenseScreen(e, name, noNote(func() (string, error) { return e.app.SkillLicenseText(e.ctx, src, ref, sel) }))
+	return newLicenseScreen(screenEnv, name, noNote(func() (string, error) {
+		return screenEnv.app.SkillLicenseText(screenEnv.ctx, src, ref, sel)
+	}))
 }
 
 // noNote adapts loaders of texts that always describe the shown version.
@@ -126,15 +130,15 @@ func (s *licenseScreen) View() string {
 	if s.err != nil {
 		return errStyle.Render("Could not load the license: " + s.err.Error())
 	}
-	w := s.env.bodyWidth()
+	width := s.env.bodyWidth()
 	head := ""
 	if s.note != "" {
-		head = warnStyle.Width(w).Render("Note: "+s.note) + "\n\n"
+		head = warnStyle.Width(width).Render("Note: "+s.note) + "\n\n"
 	}
-	s.view.Width, s.view.Height = w, max(1, s.env.bodyHeight()-lipgloss.Height(head)+1)
-	if s.width != w {
-		s.width = w
-		s.view.SetContent(lipgloss.NewStyle().Width(w).Render(s.text))
+	s.view.Width, s.view.Height = width, max(1, s.env.bodyHeight()-lipgloss.Height(head)+1)
+	if s.width != width {
+		s.width = width
+		s.view.SetContent(lipgloss.NewStyle().Width(width).Render(s.text))
 	}
 	return head + s.view.View()
 }

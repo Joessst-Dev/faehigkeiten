@@ -49,13 +49,13 @@ type env struct {
 	version string
 }
 
-func push(s screen) tea.Cmd    { return func() tea.Msg { return pushMsg{s} } }
-func replace(s screen) tea.Cmd { return func() tea.Msg { return replaceMsg{s} } }
-func pop() tea.Msg             { return popMsg{} }
+func push(next screen) tea.Cmd    { return func() tea.Msg { return pushMsg{next} } }
+func replace(next screen) tea.Cmd { return func() tea.Msg { return replaceMsg{next} } }
+func pop() tea.Msg                { return popMsg{} }
 
-// async runs f in the background and routes its result to s.
-func async(s screen, f func() tea.Msg) tea.Cmd {
-	return func() tea.Msg { return routed{to: s, msg: f()} }
+// async runs work in the background and routes its result to origin.
+func async(origin screen, work func() tea.Msg) tea.Cmd {
+	return func() tea.Msg { return routed{to: origin, msg: work()} }
 }
 
 // Model is the root bubbletea model.
@@ -66,26 +66,26 @@ type Model struct {
 
 // New creates the root model with the default target (project at the
 // working directory's git root, or global if that fails).
-func New(ctx context.Context, a *app.App, version string) *Model {
-	t, err := a.Target(agent.ScopeProject, "")
+func New(ctx context.Context, application *app.App, version string) *Model {
+	target, err := application.Target(agent.ScopeProject, "")
 	if err != nil {
-		t, _ = a.Target(agent.ScopeGlobal, "")
+		target, _ = application.Target(agent.ScopeGlobal, "")
 	}
-	return newModel(ctx, a, version, t)
+	return newModel(ctx, application, version, target)
 }
 
-func newModel(ctx context.Context, a *app.App, version string, t install.Target) *Model {
-	e := &env{app: a, ctx: ctx, version: version, target: t, width: 100, height: 40}
-	return &Model{env: e, stack: []screen{newMenu(e)}}
+func newModel(ctx context.Context, application *app.App, version string, target install.Target) *Model {
+	screenEnv := &env{app: application, ctx: ctx, version: version, target: target, width: 100, height: 40}
+	return &Model{env: screenEnv, stack: []screen{newMenu(screenEnv)}}
 }
 
 // Run starts the TUI.
-func Run(ctx context.Context, a *app.App, version string) error {
+func Run(ctx context.Context, application *app.App, version string) error {
 	// Index in the background right away, so search is ready (or at least
 	// partially populated) by the time it is opened.
-	a.Indexer().Start(ctx, false, nil)
-	p := tea.NewProgram(New(ctx, a, version), tea.WithAltScreen(), tea.WithContext(ctx))
-	_, err := p.Run()
+	application.Indexer().Start(ctx, false, nil)
+	program := tea.NewProgram(New(ctx, application, version), tea.WithAltScreen(), tea.WithContext(ctx))
+	_, err := program.Run()
 	return err
 }
 
@@ -115,19 +115,25 @@ func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			return m, tea.Quit
 		}
 		m.stack = m.stack[:len(m.stack)-1]
-		if r, ok := m.top().(resumer); ok {
-			return m, r.Resume()
+		if resumable, ok := m.top().(resumer); ok {
+			return m, resumable.Resume()
 		}
 		return m, nil
 	case routed:
-		for _, s := range m.stack {
-			if s == msg.to {
-				return m, s.Update(msg.msg)
-			}
-		}
-		return m, nil // screen was closed meanwhile
+		return m, m.deliver(msg)
 	}
 	return m, m.top().Update(msg)
+}
+
+// deliver passes an async result to the screen that started it, unless that
+// screen was closed meanwhile.
+func (m *Model) deliver(msg routed) tea.Cmd {
+	for _, stacked := range m.stack {
+		if stacked == msg.to {
+			return stacked.Update(msg.msg)
+		}
+	}
+	return nil
 }
 
 var (
@@ -155,44 +161,44 @@ const chromeLines = 5
 // View implements tea.Model. It always fills the whole terminal: the body is
 // padded or clipped to the space between the title bar and the help bar.
 func (m *Model) View() string {
-	w := m.env.width
+	width := m.env.width
 	var crumbs []string
-	for _, s := range m.stack[1:] {
-		crumbs = append(crumbs, s.Title())
+	for _, stacked := range m.stack[1:] {
+		crumbs = append(crumbs, stacked.Title())
 	}
 	left := titleStyle.Render("faehigkeiten") + " " + crumbStyle.Render(strings.Join(crumbs, " › "))
 	right := barStyle.Render(m.env.version + " ")
-	gap := max(0, w-lipgloss.Width(left)-lipgloss.Width(right))
-	header := barStyle.MaxWidth(w).Render(left + barStyle.Render(strings.Repeat(" ", gap)) + right)
+	gap := max(0, width-lipgloss.Width(left)-lipgloss.Width(right))
+	header := barStyle.MaxWidth(width).Render(left + barStyle.Render(strings.Repeat(" ", gap)) + right)
 
-	target := subtleStyle.MaxWidth(w).Render(" target: " + describeTarget(m.env.target))
+	target := subtleStyle.MaxWidth(width).Render(" target: " + describeTarget(m.env.target))
 
 	help := "ctrl+c quit"
 	if len(m.stack) > 1 {
 		help = "esc back • " + help
 	}
-	if hl := m.top().Help(); strings.HasSuffix(hl, " quit") {
-		help = hl // the screen already explains how to quit
-	} else if hl != "" {
-		help = fitHelp(hl, help, w-footerStyle.GetHorizontalPadding())
+	if screenHelp := m.top().Help(); strings.HasSuffix(screenHelp, " quit") {
+		help = screenHelp // the screen already explains how to quit
+	} else if screenHelp != "" {
+		help = fitHelp(screenHelp, help, width-footerStyle.GetHorizontalPadding())
 	}
-	footer := footerStyle.Width(w).MaxWidth(w).MaxHeight(1).Render(help)
+	footer := footerStyle.Width(width).MaxWidth(width).MaxHeight(1).Render(help)
 
 	body := lipgloss.NewStyle().
 		Padding(0, 1).
-		Width(w).MaxWidth(w).
+		Width(width).MaxWidth(width).
 		Height(m.env.bodyHeight()).MaxHeight(m.env.bodyHeight()).
 		Render(m.top().View())
 
 	return lipgloss.JoinVertical(lipgloss.Left, header, target, "", body, "", footer)
 }
 
-// fitHelp joins a screen's help hl and the global keys in base into one line
-// of at most width columns. It drops keys from the end of hl, marking the gap
+// fitHelp joins a screen's help screenHelp and the global keys in base into
+// one line of at most width columns. It drops keys from the end of screenHelp, marking the gap
 // with "…", so that base stays visible, unless that leaves less than half the
-// line for hl; then the line is clipped as a whole.
-func fitHelp(hl, base string, width int) string {
-	full := hl + " • " + base
+// line for screenHelp; then the line is clipped as a whole.
+func fitHelp(screenHelp, base string, width int) string {
+	full := screenHelp + " • " + base
 	if lipgloss.Width(full) <= width {
 		return full
 	}
@@ -201,7 +207,7 @@ func fitHelp(hl, base string, width int) string {
 	if room < width/2 {
 		return full
 	}
-	keys := strings.Split(hl, " • ")
+	keys := strings.Split(screenHelp, " • ")
 	for len(keys) > 0 && lipgloss.Width(strings.Join(keys, " • ")) > room {
 		keys = keys[:len(keys)-1]
 	}
@@ -221,9 +227,9 @@ func (e *env) bodyWidth() int {
 	return max(20, e.width-2)
 }
 
-func describeTarget(t install.Target) string {
-	if t.Scope == agent.ScopeGlobal {
-		return "global (" + t.Home + ")"
+func describeTarget(target install.Target) string {
+	if target.Scope == agent.ScopeGlobal {
+		return "global (" + target.Home + ")"
 	}
-	return "project " + t.ProjectRoot
+	return "project " + target.ProjectRoot
 }

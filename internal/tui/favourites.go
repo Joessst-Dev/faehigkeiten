@@ -7,26 +7,26 @@ import (
 	"github.com/Joessst-Dev/faehigkeiten/internal/source"
 )
 
-// toggleStar marks f, the skill of the list item it, as a favourite, or
+// toggleStar marks favourite, the skill of the list item, as a favourite, or
 // unmarks it when it is one. It updates the item and returns a message for
 // the user.
-func toggleStar(e *env, l *pickList, it *pickItem, f config.Favourite) (string, error) {
+func toggleStar(screenEnv *env, list *pickList, item *pickItem, favourite config.Favourite) (string, error) {
 	added := false
-	err := commit(e, func(cfg *config.Config) error {
-		if !cfg.RemoveFavourite(f.URL, f.Path) {
-			added = cfg.AddFavourite(f)
+	err := commit(screenEnv, func(appConfig *config.Config) error {
+		if !appConfig.RemoveFavourite(favourite.URL, favourite.Path) {
+			added = appConfig.AddFavourite(favourite)
 		}
 		return nil
 	})
 	if err != nil {
 		return "", err
 	}
-	it.Starred = added
-	l.Refilter()
+	item.Starred = added
+	list.Refilter()
 	if added {
-		return "added " + f.Name + " to favourites", nil
+		return "added " + favourite.Name + " to favourites", nil
 	}
-	return "removed " + f.Name + " from favourites", nil
+	return "removed " + favourite.Name + " from favourites", nil
 }
 
 // ---- favourite skills ----
@@ -37,23 +37,23 @@ type favouritesScreen struct {
 	msg  string
 }
 
-func newFavouritesScreen(e *env) *favouritesScreen {
-	s := &favouritesScreen{env: e, list: newPickList(nil, false)}
-	s.list.emptyMsg = "no favourites yet — press f on a skill to mark it"
-	s.reload()
-	return s
+func newFavouritesScreen(screenEnv *env) *favouritesScreen {
+	favourites := &favouritesScreen{env: screenEnv, list: newPickList(nil, false)}
+	favourites.list.emptyMsg = "no favourites yet — press f on a skill to mark it"
+	favourites.reload()
+	return favourites
 }
 
 func (s *favouritesScreen) reload() {
-	favs := s.env.app.Config.FavouriteList()
-	config.SortFavourites(favs)
-	items := make([]pickItem, 0, len(favs))
-	for _, f := range favs {
-		desc := source.DisplayName(f.URL)
-		if f.Path != "." { // not the repository root
-			desc += " • " + f.Path
+	favourites := s.env.app.Config.FavouriteList()
+	config.SortFavourites(favourites)
+	items := make([]pickItem, 0, len(favourites))
+	for _, favourite := range favourites {
+		desc := source.DisplayName(favourite.URL)
+		if favourite.Path != "." { // not the repository root
+			desc += " • " + favourite.Path
 		}
-		items = append(items, pickItem{Title: f.Name, Desc: desc, Value: f})
+		items = append(items, pickItem{Title: favourite.Name, Desc: desc, Value: favourite})
 	}
 	s.list.SetItems(items)
 }
@@ -66,47 +66,47 @@ func (s *favouritesScreen) Help() string {
 }
 
 func (s *favouritesScreen) Update(msg tea.Msg) tea.Cmd {
-	k, ok := msg.(tea.KeyMsg)
+	key, ok := msg.(tea.KeyMsg)
 	if !ok {
 		return nil
 	}
-	if handled, cmd := s.list.Update(k); handled {
+	if handled, cmd := s.list.Update(key); handled {
 		return cmd
 	}
-	switch k.String() {
+	switch key.String() {
 	case "esc":
 		return pop
 	case "d", "f":
-		it, ok := s.list.Current()
+		item, ok := s.list.Current()
 		if !ok {
 			return nil
 		}
-		f := it.Value.(config.Favourite)
-		err := commit(s.env, func(cfg *config.Config) error {
-			cfg.RemoveFavourite(f.URL, f.Path)
+		favourite := item.Value.(config.Favourite)
+		err := commit(s.env, func(appConfig *config.Config) error {
+			appConfig.RemoveFavourite(favourite.URL, favourite.Path)
 			return nil
 		})
 		if err != nil {
 			s.msg = err.Error()
 			return nil
 		}
-		s.msg = "removed " + f.Name + " from favourites"
+		s.msg = "removed " + favourite.Name + " from favourites"
 		s.reload()
 	case "b":
-		it, ok := s.list.Current()
+		item, ok := s.list.Current()
 		if !ok {
 			return nil
 		}
-		f := it.Value.(config.Favourite)
-		bs := config.BundleSkill{Name: f.Name, URL: f.URL, Ref: f.Ref, Path: f.Path}
-		return push(newBundlePicker(s.env, []config.BundleSkill{bs}, func(msg string) { s.msg = msg }))
+		favourite := item.Value.(config.Favourite)
+		bundleSkill := config.BundleSkill{Name: favourite.Name, URL: favourite.URL, Ref: favourite.Ref, Path: favourite.Path}
+		return push(newBundlePicker(s.env, []config.BundleSkill{bundleSkill}, func(msg string) { s.msg = msg }))
 	case "enter":
-		it, ok := s.list.Current()
+		item, ok := s.list.Current()
 		if !ok {
 			return nil
 		}
-		f := it.Value.(config.Favourite)
-		return push(newSkillsScreen(s.env, source.DisplayName(f.URL), f.URL, f.Ref, f.Path))
+		favourite := item.Value.(config.Favourite)
+		return push(newSkillsScreen(s.env, source.DisplayName(favourite.URL), favourite.URL, favourite.Ref, favourite.Path))
 	}
 	return nil
 }

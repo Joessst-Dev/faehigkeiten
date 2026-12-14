@@ -53,19 +53,19 @@ func (d *driver) run(cmd tea.Cmd) []tea.Msg {
 		d.quit = true
 		return nil
 	case tea.BatchMsg:
-		var out []tea.Msg
-		for _, c := range msg {
-			out = append(out, d.run(c)...)
+		var msgs []tea.Msg
+		for _, batched := range msg {
+			msgs = append(msgs, d.run(batched)...)
 		}
-		return out
+		return msgs
 	default:
 		return []tea.Msg{msg}
 	}
 }
 
 func (d *driver) keys(keys ...string) {
-	for _, k := range keys {
-		switch k {
+	for _, key := range keys {
+		switch key {
 		case "enter":
 			d.send(tea.KeyMsg{Type: tea.KeyEnter})
 		case "esc":
@@ -79,7 +79,7 @@ func (d *driver) keys(keys ...string) {
 		case "space":
 			d.send(tea.KeyMsg{Type: tea.KeySpace, Runes: []rune{' '}})
 		default:
-			d.send(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune(k)})
+			d.send(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune(key)})
 		}
 	}
 }
@@ -98,11 +98,11 @@ var absDir, _ = filepath.Abs(filepath.Join(string(filepath.Separator), "abs", "x
 
 var _ = Describe("TUI", func() {
 	var (
-		d       *driver
-		a       *app.App
-		project string
-		origin  string
-		repo    *git.Repository
+		session     *driver
+		application *app.App
+		project     string
+		origin      string
+		repo        *git.Repository
 	)
 
 	BeforeEach(func() {
@@ -123,359 +123,831 @@ var _ = Describe("TUI", func() {
 		Expect(err).NotTo(HaveOccurred())
 		Expect(testutil.WriteFiles(project, map[string]string{"README.md": "x"})).To(Succeed())
 
-		a, err = app.New()
+		application, err = app.New()
 		Expect(err).NotTo(HaveOccurred())
-		t := install.Target{Scope: agent.ScopeProject, ProjectRoot: project, Home: a.Home}
-		d = &driver{m: newModel(context.Background(), a, "test", t)}
-		d.send(d.m.Init())
+		target := install.Target{Scope: agent.ScopeProject, ProjectRoot: project, Home: application.Home}
+		session = &driver{m: newModel(context.Background(), application, "test", target)}
+		session.send(session.m.Init())
 	})
 
+	// addRepo adds the origin repository from the menu, which leaves the
+	// cursor of the menu on "Add repository", and shows its skills.
 	addRepo := func() {
-		d.keys("down", "down", "enter") // Add repository
-		Expect(d.view()).To(ContainSubstring("Add a skill repository"))
-		d.keys(origin, "enter")
-		Expect(d.view()).To(ContainSubstring("alpha"))
-		Expect(d.view()).To(ContainSubstring("beta"))
+		GinkgoHelper()
+		session.keys("down", "down", "enter") // Add repository
+		Expect(session.view()).To(ContainSubstring("Add a skill repository"))
+		session.keys(origin, "enter")
+		Expect(session.view()).To(ContainSubstring("alpha"))
+		Expect(session.view()).To(ContainSubstring("beta"))
 	}
 
-	lockfile := func() *lock.File {
-		lf, err := lock.Load(filepath.Join(project, lock.FileName))
+	projectLock := func() *lock.File {
+		GinkgoHelper()
+		lockfile, err := lock.Load(filepath.Join(project, lock.FileName))
 		Expect(err).NotTo(HaveOccurred())
-		return lf
+		return lockfile
+	}
+
+	globalLock := func() *lock.File {
+		GinkgoHelper()
+		lockfile, err := lock.Load(filepath.Join(application.ConfigDir, lock.GlobalFileName))
+		Expect(err).NotTo(HaveOccurred())
+		return lockfile
 	}
 
 	alphaPinned := func() bool {
-		e, _ := lockfile().Get("alpha")
-		return e.Pinned
+		entry, _ := projectLock().Get("alpha")
+		return entry.Pinned
 	}
 
+	commitAlpha := func(description, version, message string) {
+		GinkgoHelper()
+		Expect(testutil.Commit(repo, origin, map[string]string{
+			"skills/alpha/SKILL.md": testutil.SkillMD("alpha", description, version),
+		}, message)).To(Succeed())
+	}
+
+	// installAlphaPinned installs alpha at 1.0.0 from the versions screen of
+	// the added repository and returns to its skills.
+	installAlphaPinned := func() {
+		session.keys("v", "down", "enter", "enter", "enter", "enter", "enter", "enter")
+	}
+
+	// openInstalled opens the installed skills from the menu as it is at start.
+	openInstalled := func() { session.keys("down", "down", "down", "enter") }
+
+	// openUpdates goes from the skills of the added repository to the updates.
+	openUpdates := func() { session.keys("esc", "esc", "down", "down", "enter") }
+
+	copyHandmade := func(body string) {
+		GinkgoHelper()
+		Expect(testutil.WriteFiles(project, map[string]string{
+			".claude/skills/handmade/SKILL.md": testutil.SkillMD("handmade", "Copied manually", "") + body,
+		})).To(Succeed())
+	}
+
+	seedIndex := func(repos ...registry.Repo) {
+		GinkgoHelper()
+		Expect(testutil.SeedIndex(application.Config, os.Getenv(config.EnvCacheDir), repos...)).To(Succeed())
+	}
+
+	fixtureRepo := func() registry.Repo { return registry.Repo{Name: "fixture/skills", URL: origin} }
+
 	It("shows the main menu and the current target", func() {
-		v := d.view()
-		Expect(v).To(ContainSubstring("Browse repositories"))
-		Expect(v).To(ContainSubstring("project " + project))
+		// when
+		view := session.view()
+
+		// then
+		Expect(view).To(ContainSubstring("Browse repositories"))
+		Expect(view).To(ContainSubstring("project " + project))
 	})
 
 	It("lists the builtin repositories", func() {
-		d.keys("enter")
-		Expect(d.view()).To(ContainSubstring("anthropics/skills"))
-		d.keys("esc")
-		Expect(d.view()).To(ContainSubstring("Browse repositories"))
+		// when
+		session.keys("enter")
+
+		// then
+		Expect(session.view()).To(ContainSubstring("anthropics/skills"))
 	})
 
-	It("indexes newly added repositories when searching", func() {
-		Expect(testutil.SeedIndex(a.Config, os.Getenv(config.EnvCacheDir))).To(Succeed())
-		addRepo()
-		d.keys("esc", "esc", "up", "enter") // Search skills
-		Expect(d.view()).To(ContainSubstring("search:"))
-		d.keys("alpha")
-		v := d.view()
-		Expect(v).To(ContainSubstring("Versioned skill"))
-		Expect(v).NotTo(ContainSubstring("indexing repositories"))
+	It("returns from the repositories to the menu", func() {
+		// given
+		session.keys("enter")
+
+		// when
+		session.keys("esc")
+
+		// then
+		Expect(session.view()).To(ContainSubstring("Browse repositories"))
 	})
 
-	It("shows indexing progress above the results", func() {
-		s := newSearchScreen(d.m.env)
-		s.idx = registry.NewIndex()
-		s.ist = registry.IndexStatus{Building: true, Done: 3, Total: 19}
-		Expect(s.View()).To(ContainSubstring("indexing repositories 3/19"))
-		s.ist.Building = false
-		Expect(s.View()).NotTo(ContainSubstring("indexing repositories"))
-	})
-
-	It("adds a repository, installs with version tracking and updates it", func() {
-		addRepo()
-		Expect(a.Config.RepoList()).To(HaveLen(1))
-
-		d.keys("enter") // install alpha (cursor on first skill)
-		Expect(d.view()).To(ContainSubstring("Where should skills be installed?"))
-		d.keys("enter") // Project
-		Expect(d.view()).To(ContainSubstring("project directory"))
-		d.keys("enter") // keep prefilled directory
-		Expect(d.view()).To(ContainSubstring("Which agents"))
-		Expect(d.view()).To(ContainSubstring("[x] Claude Code"))
-		d.keys("enter")
-		Expect(d.view()).To(ContainSubstring("Track version"))
-		d.keys("enter", "enter")
-		Expect(d.view()).To(ContainSubstring("✓ alpha"))
-		d.keys("enter")
-
-		Expect(filepath.Join(project, ".claude", "skills", "alpha", "SKILL.md")).To(BeAnExistingFile())
-		e, ok := lockfile().Get("alpha")
-		Expect(ok).To(BeTrue())
-		Expect(e.Tracking).To(Equal(lock.TrackVersion))
-		Expect(e.Version).To(Equal("1.0.0"))
-
-		Expect(testutil.Commit(repo, origin, map[string]string{
-			"skills/alpha/SKILL.md": testutil.SkillMD("alpha", "Versioned skill", "1.1.0"),
-		}, "bump")).To(Succeed())
-
-		d.keys("esc", "esc") // back to menu
-		Expect(d.view()).To(ContainSubstring("Browse repositories"))
-		d.keys("down", "down", "enter") // Check for updates (cursor stays on "Add repository")
-		Expect(d.view()).To(ContainSubstring("1.0.0 → 1.1.0"))
-		d.keys("enter")
-		Expect(d.view()).To(ContainSubstring("updated 1 skill(s)"))
-		e, _ = lockfile().Get("alpha")
-		Expect(e.Version).To(Equal("1.1.0"))
-	})
-
-	It("installs an older version pinned and unpins it from the updates screen", func() {
-		Expect(testutil.Commit(repo, origin, map[string]string{
-			"skills/alpha/SKILL.md": testutil.SkillMD("alpha", "Versioned skill", "2.0.0"),
-		}, "bump")).To(Succeed())
+	It("adds a repository to the configuration", func() {
+		// when
 		addRepo()
 
-		d.keys("v") // versions of alpha
-		Expect(d.view()).To(ContainSubstring("v2.0.0"))
-		Expect(d.view()).To(ContainSubstring("latest"))
-		d.keys("down", "enter") // v1.0.0
-		Expect(d.view()).To(ContainSubstring("Where should skills be installed?"))
-		d.keys("enter", "enter") // Project, prefilled directory
-		d.keys("enter")          // agents; no tracking step for pinned installs
-		Expect(d.view()).To(ContainSubstring("pinned at 1.0.0"))
-		d.keys("enter")
-		Expect(d.view()).To(ContainSubstring("✓ alpha"))
-		d.keys("enter")
-
-		Expect(os.ReadFile(filepath.Join(project, ".claude", "skills", "alpha", "SKILL.md"))).To(ContainSubstring("version: 1.0.0"))
-		e, _ := lockfile().Get("alpha")
-		Expect(e.Pinned).To(BeTrue())
-		Expect(e.Version).To(Equal("1.0.0"))
-
-		d.keys("esc", "esc")
-		d.keys("down", "down", "enter") // Check for updates
-		Expect(d.view()).To(ContainSubstring("pinned • newer version available"))
-		d.keys("enter") // nothing is selected
-		e, _ = lockfile().Get("alpha")
-		Expect(e.Version).To(Equal("1.0.0"))
-
-		d.keys("u")
-		Expect(d.view()).To(ContainSubstring("updated 1 skill(s)"))
-		e, _ = lockfile().Get("alpha")
-		Expect(e.Pinned).To(BeFalse())
-		Expect(e.Version).To(Equal("2.0.0"))
+		// then
+		Expect(application.Config.RepoList()).To(HaveLen(1))
 	})
 
-	It("asks before unpinning a locally modified skill", func() {
-		Expect(testutil.Commit(repo, origin, map[string]string{
-			"skills/alpha/SKILL.md": testutil.SkillMD("alpha", "Versioned skill", "2.0.0"),
-		}, "bump")).To(Succeed())
-		addRepo()
-		d.keys("v", "down", "enter", "enter", "enter", "enter", "enter", "enter") // pin 1.0.0
-		Expect(alphaPinned()).To(BeTrue())
-		Expect(testutil.WriteFiles(project, map[string]string{".claude/skills/alpha/notes.md": "mine"})).To(Succeed())
+	Context("searching after adding a repository", func() {
+		BeforeEach(func() {
+			seedIndex()
+			addRepo()
+		})
 
-		d.keys("esc", "esc", "down", "down", "enter") // Check for updates
-		Expect(d.view()).To(ContainSubstring("pinned • newer version available • locally modified"))
-		d.keys("u")
-		Expect(d.view()).To(ContainSubstring("overwriting your changes? (y/n)"))
-		d.keys("n")
-		Expect(alphaPinned()).To(BeTrue())
-		Expect(filepath.Join(project, ".claude", "skills", "alpha", "notes.md")).To(BeAnExistingFile())
+		It("opens the search from the menu", func() {
+			// when
+			session.keys("esc", "esc", "up", "enter") // Search skills
 
-		d.keys("u", "y")
-		Expect(d.view()).To(ContainSubstring("updated 1 skill(s)"))
-		Expect(alphaPinned()).To(BeFalse())
+			// then
+			Expect(session.view()).To(ContainSubstring("search:"))
+		})
+
+		It("indexes newly added repositories when searching", func() {
+			// given
+			session.keys("esc", "esc", "up", "enter") // Search skills
+
+			// when
+			session.keys("alpha")
+
+			// then
+			view := session.view()
+			Expect(view).To(ContainSubstring("Versioned skill"))
+			Expect(view).NotTo(ContainSubstring("indexing repositories"))
+		})
+
+		It("previews search results", func() {
+			// given
+			session.keys("esc", "esc", "up", "enter") // Search skills
+			session.keys("beta")
+
+			// when
+			session.send(tea.KeyMsg{Type: tea.KeyCtrlP})
+
+			// then
+			view := session.view()
+			Expect(view).To(ContainSubstring("beta preview"))
+			Expect(view).To(ContainSubstring("Unversioned skill"))
+		})
 	})
 
-	It("reports unpinning a skill that is already at the latest version", func() {
-		Expect(testutil.Commit(repo, origin, map[string]string{
-			"skills/alpha/SKILL.md": testutil.SkillMD("alpha", "Versioned skill", "2.0.0"),
-		}, "bump")).To(Succeed())
-		addRepo()
-		d.keys("v", "down", "enter", "enter", "enter", "enter", "enter", "enter") // pin 1.0.0
-		Expect(testutil.Commit(repo, origin, map[string]string{
-			"skills/alpha/SKILL.md": testutil.SkillMD("alpha", "Versioned skill", "1.0.0"),
-		}, "revert")).To(Succeed())
-		d.keys("esc", "esc", "down", "down", "enter") // Check for updates
-		Expect(d.view()).To(ContainSubstring("press u to unpin"))
-		d.keys("u")
-		Expect(d.view()).To(ContainSubstring("unpinned alpha"))
-		Expect(alphaPinned()).To(BeFalse())
+	Context("on a search screen with an index", func() {
+		var search *searchScreen
+
+		BeforeEach(func() {
+			search = newSearchScreen(session.m.env)
+			search.idx = registry.NewIndex()
+		})
+
+		It("shows indexing progress above the results", func() {
+			// given
+			search.ist = registry.IndexStatus{Building: true, Done: 3, Total: 19}
+
+			// when
+			view := search.View()
+
+			// then
+			Expect(view).To(ContainSubstring("indexing repositories 3/19"))
+		})
+
+		It("hides the indexing progress once the index is built", func() {
+			// given
+			search.ist = registry.IndexStatus{Building: false, Done: 3, Total: 19}
+
+			// when
+			view := search.View()
+
+			// then
+			Expect(view).NotTo(ContainSubstring("indexing repositories"))
+		})
 	})
 
-	It("installs the newest commit of the latest version even when the skills screen is older", func() {
-		addRepo()
-		Expect(testutil.Commit(repo, origin, map[string]string{"skills/alpha/fix.md": "fixed"}, "fix without a bump")).To(Succeed())
-		d.keys("v")
-		Expect(d.view()).To(ContainSubstring("latest (unpinned)"))
-		d.keys("enter", "enter", "enter", "enter", "enter", "enter")
-		Expect(d.view()).To(ContainSubstring("✓ alpha"))
-		Expect(filepath.Join(project, ".claude", "skills", "alpha", "fix.md")).To(BeAnExistingFile())
-		Expect(alphaPinned()).To(BeFalse())
+	Context("installing a skill of an added repository", func() {
+		BeforeEach(func() { addRepo() })
+
+		It("asks where to install it", func() {
+			// when
+			session.keys("enter") // install alpha (cursor on first skill)
+
+			// then
+			Expect(session.view()).To(ContainSubstring("Where should skills be installed?"))
+		})
+
+		It("asks for the project directory", func() {
+			// given
+			session.keys("enter")
+
+			// when
+			session.keys("enter") // Project
+
+			// then
+			Expect(session.view()).To(ContainSubstring("project directory"))
+		})
+
+		It("asks which agents should get it, with Claude Code preselected", func() {
+			// given
+			session.keys("enter", "enter")
+
+			// when
+			session.keys("enter") // keep prefilled directory
+
+			// then
+			Expect(session.view()).To(ContainSubstring("Which agents"))
+			Expect(session.view()).To(ContainSubstring("[x] Claude Code"))
+		})
+
+		It("offers version tracking for a versioned skill", func() {
+			// given
+			session.keys("enter", "enter", "enter")
+
+			// when
+			session.keys("enter") // agents
+
+			// then
+			Expect(session.view()).To(ContainSubstring("Track version"))
+		})
+
+		It("installs it with version tracking", func() {
+			// given
+			session.keys("enter", "enter", "enter", "enter")
+
+			// when
+			session.keys("enter", "enter") // tracking + confirm
+
+			// then
+			Expect(session.view()).To(ContainSubstring("✓ alpha"))
+			Expect(filepath.Join(project, ".claude", "skills", "alpha", "SKILL.md")).To(BeAnExistingFile())
+			entry, ok := projectLock().Get("alpha")
+			Expect(ok).To(BeTrue())
+			Expect(entry.Tracking).To(Equal(lock.TrackVersion))
+			Expect(entry.Version).To(Equal("1.0.0"))
+		})
+
+		It("keeps lockfile changes made while the wizard is open", func() {
+			// given
+			session.keys("enter", "enter", "enter") // install alpha: target, directory
+			Expect(session.view()).To(ContainSubstring("Which agents"))
+			lockfile := projectLock()
+			lockfile.Upsert(lock.Entry{Name: "other", Source: "x", Path: "x", Agents: []string{"claude-code"}, Tracking: lock.TrackNone})
+			Expect(lockfile.Save()).To(Succeed())
+
+			// when
+			session.keys("enter", "enter", "enter")
+
+			// then
+			Expect(session.view()).To(ContainSubstring("✓ alpha"))
+			_, ok := projectLock().Get("other")
+			Expect(ok).To(BeTrue(), "the install must not write back a stale lockfile")
+		})
+
+		It("cancels the wizard when the target picker is closed", func() {
+			// given
+			session.keys("enter")
+
+			// when
+			session.keys("esc")
+
+			// then
+			Expect(session.view()).To(ContainSubstring("space select"))
+		})
+
+		It("filters lists", func() {
+			// when
+			session.keys("/", "bet")
+
+			// then
+			view := session.view()
+			Expect(view).To(ContainSubstring("beta"))
+			Expect(strings.Count(view, "alpha")).To(BeZero())
+		})
+
+		Context("with alpha installed with version tracking and a newer version upstream", func() {
+			BeforeEach(func() {
+				session.keys("enter", "enter", "enter", "enter", "enter", "enter", "enter")
+				commitAlpha("Versioned skill", "1.1.0", "bump")
+				session.keys("esc", "esc") // back to menu
+				Expect(session.view()).To(ContainSubstring("Browse repositories"))
+			})
+
+			It("offers the newer version", func() {
+				// when
+				session.keys("down", "down", "enter") // Check for updates (cursor stays on "Add repository")
+
+				// then
+				Expect(session.view()).To(ContainSubstring("1.0.0 → 1.1.0"))
+			})
+
+			It("updates the skill", func() {
+				// given
+				session.keys("down", "down", "enter")
+
+				// when
+				session.keys("enter")
+
+				// then
+				Expect(session.view()).To(ContainSubstring("updated 1 skill(s)"))
+				entry, _ := projectLock().Get("alpha")
+				Expect(entry.Version).To(Equal("1.1.0"))
+			})
+		})
 	})
 
-	It("keeps lockfile changes made while the wizard is open", func() {
-		addRepo()
-		d.keys("enter", "enter", "enter") // install alpha: target, directory
-		Expect(d.view()).To(ContainSubstring("Which agents"))
-		lf := lockfile()
-		lf.Upsert(lock.Entry{Name: "other", Source: "x", Path: "x", Agents: []string{"claude-code"}, Tracking: lock.TrackNone})
-		Expect(lf.Save()).To(Succeed())
-		d.keys("enter", "enter", "enter")
-		Expect(d.view()).To(ContainSubstring("✓ alpha"))
-		_, ok := lockfile().Get("other")
-		Expect(ok).To(BeTrue(), "the install must not write back a stale lockfile")
+	Context("with a newer version of alpha upstream", func() {
+		BeforeEach(func() {
+			commitAlpha("Versioned skill", "2.0.0", "bump")
+			addRepo()
+		})
+
+		It("lists the versions of a skill", func() {
+			// when
+			session.keys("v") // versions of alpha
+
+			// then
+			Expect(session.view()).To(ContainSubstring("v2.0.0"))
+			Expect(session.view()).To(ContainSubstring("latest"))
+		})
+
+		It("asks where to install an older version", func() {
+			// given
+			session.keys("v")
+
+			// when
+			session.keys("down", "enter") // v1.0.0
+
+			// then
+			Expect(session.view()).To(ContainSubstring("Where should skills be installed?"))
+		})
+
+		It("has no tracking step for pinned installs", func() {
+			// given
+			session.keys("v", "down", "enter")
+			session.keys("enter", "enter") // Project, prefilled directory
+
+			// when
+			session.keys("enter") // agents
+
+			// then
+			Expect(session.view()).To(ContainSubstring("pinned at 1.0.0"))
+		})
+
+		It("installs an older version pinned", func() {
+			// given
+			session.keys("v", "down", "enter", "enter", "enter", "enter")
+
+			// when
+			session.keys("enter")
+
+			// then
+			Expect(session.view()).To(ContainSubstring("✓ alpha"))
+			Expect(os.ReadFile(filepath.Join(project, ".claude", "skills", "alpha", "SKILL.md"))).To(ContainSubstring("version: 1.0.0"))
+			entry, _ := projectLock().Get("alpha")
+			Expect(entry.Pinned).To(BeTrue())
+			Expect(entry.Version).To(Equal("1.0.0"))
+		})
+
+		Context("with alpha installed pinned at 1.0.0", func() {
+			BeforeEach(func() {
+				installAlphaPinned()
+				Expect(alphaPinned()).To(BeTrue())
+			})
+
+			It("shows the pin and the newer version on the updates screen", func() {
+				// when
+				openUpdates()
+
+				// then
+				Expect(session.view()).To(ContainSubstring("pinned • newer version available"))
+			})
+
+			It("does not update a pinned skill that is not selected", func() {
+				// given
+				openUpdates()
+
+				// when
+				session.keys("enter") // nothing is selected
+
+				// then
+				entry, _ := projectLock().Get("alpha")
+				Expect(entry.Version).To(Equal("1.0.0"))
+			})
+
+			It("unpins and updates it from the updates screen", func() {
+				// given
+				openUpdates()
+				session.keys("enter")
+
+				// when
+				session.keys("u")
+
+				// then
+				Expect(session.view()).To(ContainSubstring("updated 1 skill(s)"))
+				entry, _ := projectLock().Get("alpha")
+				Expect(entry.Pinned).To(BeFalse())
+				Expect(entry.Version).To(Equal("2.0.0"))
+			})
+
+			It("offers the latest version on the versions screen", func() {
+				// when
+				session.keys("v")
+
+				// then
+				Expect(session.view()).To(ContainSubstring("latest"))
+			})
+
+			It("asks for a tracking mode when installing the latest version", func() {
+				// given
+				session.keys("v")
+
+				// when
+				session.keys("enter", "enter", "enter", "enter") // latest; target, directory, agents
+
+				// then
+				Expect(session.view()).To(ContainSubstring("Track version"))
+			})
+
+			It("installs the latest version unpinned from the versions screen", func() {
+				// given
+				session.keys("v", "enter", "enter", "enter", "enter")
+
+				// when
+				session.keys("enter", "enter")
+
+				// then
+				Expect(session.view()).To(ContainSubstring("✓ alpha"))
+				Expect(session.view()).To(ContainSubstring("version 2.0.0"))
+				entry, _ := projectLock().Get("alpha")
+				Expect(entry.Pinned).To(BeFalse())
+				Expect(entry.Version).To(Equal("2.0.0"))
+			})
+
+			It("shows the kept pin instead of a tracking step when it is installed again", func() {
+				// when
+				session.keys("enter", "enter", "enter", "enter") // install alpha from the skills screen: target, directory, agents
+
+				// then
+				Expect(session.view()).To(ContainSubstring("pinned at 1.0.0"), "the summary shows the kept pin, no tracking step")
+			})
+
+			It("keeps a pinned skill at its version when it is installed again", func() {
+				// given
+				session.keys("enter", "enter", "enter", "enter")
+
+				// when
+				session.keys("enter")
+
+				// then
+				Expect(session.view()).To(ContainSubstring("✓ alpha"))
+				entry, _ := projectLock().Get("alpha")
+				Expect(entry.Pinned).To(BeTrue())
+				Expect(entry.Version).To(Equal("1.0.0"))
+			})
+
+			Context("and modified locally", func() {
+				var notes string
+
+				BeforeEach(func() {
+					notes = filepath.Join(project, ".claude", "skills", "alpha", "notes.md")
+					Expect(testutil.WriteFiles(project, map[string]string{".claude/skills/alpha/notes.md": "mine"})).To(Succeed())
+				})
+
+				It("shows that the pinned skill is modified locally", func() {
+					// when
+					openUpdates()
+
+					// then
+					Expect(session.view()).To(ContainSubstring("pinned • newer version available • locally modified"))
+				})
+
+				It("asks before unpinning it", func() {
+					// given
+					openUpdates()
+
+					// when
+					session.keys("u")
+
+					// then
+					Expect(session.view()).To(ContainSubstring("overwriting your changes? (y/n)"))
+				})
+
+				It("keeps the pin and the local changes when unpinning is declined", func() {
+					// given
+					openUpdates()
+					session.keys("u")
+
+					// when
+					session.keys("n")
+
+					// then
+					Expect(alphaPinned()).To(BeTrue())
+					Expect(notes).To(BeAnExistingFile())
+				})
+
+				It("unpins it once confirmed", func() {
+					// given
+					openUpdates()
+					session.keys("u", "n")
+
+					// when
+					session.keys("u", "y")
+
+					// then
+					Expect(session.view()).To(ContainSubstring("updated 1 skill(s)"))
+					Expect(alphaPinned()).To(BeFalse())
+				})
+			})
+
+			Context("and upstream back at the pinned version", func() {
+				BeforeEach(func() { commitAlpha("Versioned skill", "1.0.0", "revert") })
+
+				It("offers to unpin it", func() {
+					// when
+					openUpdates()
+
+					// then
+					Expect(session.view()).To(ContainSubstring("press u to unpin"))
+				})
+
+				It("reports unpinning a skill that is already at the latest version", func() {
+					// given
+					openUpdates()
+
+					// when
+					session.keys("u")
+
+					// then
+					Expect(session.view()).To(ContainSubstring("unpinned alpha"))
+					Expect(alphaPinned()).To(BeFalse())
+				})
+			})
+		})
 	})
 
-	It("installs the latest version unpinned from the versions screen", func() {
-		Expect(testutil.Commit(repo, origin, map[string]string{
-			"skills/alpha/SKILL.md": testutil.SkillMD("alpha", "Versioned skill", "2.0.0"),
-		}, "bump")).To(Succeed())
-		addRepo()
-		d.keys("v", "down", "enter", "enter", "enter", "enter", "enter", "enter") // pin 1.0.0
-		Expect(alphaPinned()).To(BeTrue())
+	Context("with a commit after the repository was opened", func() {
+		BeforeEach(func() {
+			addRepo()
+			Expect(testutil.Commit(repo, origin, map[string]string{"skills/alpha/fix.md": "fixed"}, "fix without a bump")).To(Succeed())
+		})
 
-		d.keys("v")
-		Expect(d.view()).To(ContainSubstring("latest"))
-		d.keys("enter", "enter", "enter", "enter") // latest; target, directory, agents
-		Expect(d.view()).To(ContainSubstring("Track version"))
-		d.keys("enter", "enter")
-		Expect(d.view()).To(ContainSubstring("✓ alpha"))
-		Expect(d.view()).To(ContainSubstring("version 2.0.0"))
-		e, _ := lockfile().Get("alpha")
-		Expect(e.Pinned).To(BeFalse())
-		Expect(e.Version).To(Equal("2.0.0"))
+		It("offers the latest version unpinned", func() {
+			// when
+			session.keys("v")
+
+			// then
+			Expect(session.view()).To(ContainSubstring("latest (unpinned)"))
+		})
+
+		It("installs the newest commit of the latest version even when the skills screen is older", func() {
+			// given
+			session.keys("v")
+
+			// when
+			session.keys("enter", "enter", "enter", "enter", "enter", "enter")
+
+			// then
+			Expect(session.view()).To(ContainSubstring("✓ alpha"))
+			Expect(filepath.Join(project, ".claude", "skills", "alpha", "fix.md")).To(BeAnExistingFile())
+			Expect(alphaPinned()).To(BeFalse())
+		})
 	})
 
-	It("keeps a pinned skill at its version when it is installed again", func() {
-		Expect(testutil.Commit(repo, origin, map[string]string{
-			"skills/alpha/SKILL.md": testutil.SkillMD("alpha", "Versioned skill", "2.0.0"),
-		}, "bump")).To(Succeed())
-		addRepo()
-		d.keys("v", "down", "enter", "enter", "enter", "enter", "enter", "enter") // pin 1.0.0
-		d.keys("enter", "enter", "enter", "enter")                                // install alpha from the skills screen: target, directory, agents
-		Expect(d.view()).To(ContainSubstring("pinned at 1.0.0"), "the summary shows the kept pin, no tracking step")
-		d.keys("enter")
-		Expect(d.view()).To(ContainSubstring("✓ alpha"))
-		e, _ := lockfile().Get("alpha")
-		Expect(e.Pinned).To(BeTrue())
-		Expect(e.Version).To(Equal("1.0.0"))
+	Context("installing several skills globally", func() {
+		BeforeEach(func() {
+			addRepo()
+			session.keys("a", "enter")    // select all, install
+			session.keys("down", "enter") // Global
+		})
+
+		It("offers tracking policies", func() {
+			// when
+			session.keys("enter") // agents (default claude-code)
+
+			// then
+			Expect(session.view()).To(ContainSubstring("Version, otherwise hash"))
+		})
+
+		It("installs them with hash tracking for unversioned ones", func() {
+			// given
+			session.keys("enter")
+
+			// when
+			session.keys("enter", "enter") // policy + confirm
+
+			// then
+			Expect(session.view()).To(ContainSubstring("✓ beta"))
+			beta, ok := globalLock().Get("beta")
+			Expect(ok).To(BeTrue())
+			Expect(beta.Tracking).To(Equal(lock.TrackHash))
+			Expect(beta.Hash).To(HavePrefix("sha256:"))
+			Expect(filepath.Join(application.Home, ".claude", "skills", "beta", "SKILL.md")).To(BeAnExistingFile())
+		})
 	})
 
-	It("installs several skills globally with hash tracking for unversioned ones", func() {
-		addRepo()
-		d.keys("a", "enter")    // select all, install
-		d.keys("down", "enter") // Global
-		d.keys("enter")         // agents (default claude-code)
-		Expect(d.view()).To(ContainSubstring("Version, otherwise hash"))
-		d.keys("enter", "enter") // policy + confirm
-		Expect(d.view()).To(ContainSubstring("✓ beta"))
+	Context("with a license in the repository", func() {
+		BeforeEach(func() {
+			Expect(testutil.Commit(repo, origin, map[string]string{
+				"LICENSE": "Apache License\nVersion 2.0, January 2004\nfull terms",
+			}, "license")).To(Succeed())
+			addRepo()
+		})
 
-		lf, err := lock.Load(filepath.Join(a.ConfigDir, lock.GlobalFileName))
-		Expect(err).NotTo(HaveOccurred())
-		beta, ok := lf.Get("beta")
-		Expect(ok).To(BeTrue())
-		Expect(beta.Tracking).To(Equal(lock.TrackHash))
-		Expect(beta.Hash).To(HavePrefix("sha256:"))
-		Expect(filepath.Join(a.Home, ".claude", "skills", "beta", "SKILL.md")).To(BeAnExistingFile())
+		It("shows the license of repository skills in the list", func() {
+			// when
+			view := session.view()
+
+			// then
+			Expect(view).To(ContainSubstring("Versioned skill • Apache-2.0"))
+		})
+
+		It("shows the license text of a repository skill", func() {
+			// when
+			session.keys("l")
+
+			// then
+			Expect(session.view()).To(ContainSubstring("full terms"))
+		})
+
+		Context("with alpha installed", func() {
+			BeforeEach(func() {
+				session.keys("enter", "enter", "enter", "enter", "enter", "enter") // install alpha
+				Expect(session.view()).To(ContainSubstring("✓ alpha"))
+				session.keys("enter", "esc", "esc")
+			})
+
+			It("shows the license of installed skills in the list", func() {
+				// when
+				session.keys("down", "enter") // Installed skills
+
+				// then
+				Expect(session.view()).To(ContainSubstring("Apache-2.0"))
+			})
+
+			It("shows the license text of an installed skill", func() {
+				// given
+				session.keys("down", "enter")
+
+				// when
+				session.keys("l")
+
+				// then
+				Expect(session.view()).To(ContainSubstring("alpha license"))
+				Expect(session.view()).To(ContainSubstring("full terms"))
+			})
+
+			It("returns from the license to the installed skills", func() {
+				// given
+				session.keys("down", "enter", "l")
+
+				// when
+				session.keys("esc")
+
+				// then
+				Expect(session.view()).To(ContainSubstring("lockfile:"))
+			})
+		})
 	})
 
-	It("shows licenses of repository and installed skills", func() {
-		Expect(testutil.Commit(repo, origin, map[string]string{
-			"LICENSE": "Apache License\nVersion 2.0, January 2004\nfull terms",
-		}, "license")).To(Succeed())
-		addRepo()
-		Expect(d.view()).To(ContainSubstring("Versioned skill • Apache-2.0"))
-		d.keys("l")
-		Expect(d.view()).To(ContainSubstring("full terms"))
-		d.keys("esc", "enter", "enter", "enter", "enter", "enter", "enter") // install alpha
-		Expect(d.view()).To(ContainSubstring("✓ alpha"))
-		d.keys("enter", "esc", "esc")
+	Context("with several files in a skill", func() {
+		BeforeEach(func() {
+			Expect(testutil.Commit(repo, origin, map[string]string{
+				"skills/alpha/SKILL.md":          testutil.SkillMD("alpha", "Versioned skill", "1.0.0") + "Use the helper script.\n",
+				"skills/alpha/scripts/helper.sh": "#!/bin/sh\necho \x1b[2Jcleared\n",
+				"skills/alpha/logo.png":          "\x89PNG\x00\x00",
+			}, "files")).To(Succeed())
+			addRepo()
+		})
 
-		d.keys("down", "enter") // Installed skills
-		Expect(d.view()).To(ContainSubstring("Apache-2.0"))
-		d.keys("l")
-		Expect(d.view()).To(ContainSubstring("alpha license"))
-		Expect(d.view()).To(ContainSubstring("full terms"))
-		d.keys("esc")
-		Expect(d.view()).To(ContainSubstring("lockfile:"))
+		It("previews a skill and its files before installing it", func() {
+			// when
+			session.keys("p")
+
+			// then
+			view := session.view()
+			Expect(view).To(ContainSubstring("alpha preview"))
+			Expect(view).To(ContainSubstring("3 files"))
+			Expect(view).To(ContainSubstring("Use the helper script."))
+			Expect(view).To(ContainSubstring("scripts/helper.sh"))
+		})
+
+		It("does not show binary files", func() {
+			// given
+			session.keys("p")
+
+			// when
+			session.keys("down") // logo.png
+
+			// then
+			Expect(session.view()).To(ContainSubstring("Binary file"))
+		})
+
+		It("reads the next file with control characters escaped", func() {
+			// given
+			session.keys("p", "down")
+
+			// when
+			session.keys("tab", "]") // read, next file
+
+			// then
+			view := session.view()
+			Expect(view).To(ContainSubstring("echo  [2Jcleared"))
+			Expect(view).NotTo(ContainSubstring("\x1b[2J"))
+			Expect(view).To(ContainSubstring("[/] previous/next file"))
+		})
+
+		It("returns from the preview to the skills", func() {
+			// given
+			session.keys("p", "down", "tab", "]")
+
+			// when
+			session.keys("tab", "esc")
+
+			// then
+			Expect(session.view()).To(ContainSubstring("enter install"))
+		})
+
+		It("installs from the preview", func() {
+			// given
+			session.keys("p")
+
+			// when
+			session.keys("i")
+
+			// then
+			Expect(session.view()).To(ContainSubstring("Where should skills be installed?"))
+		})
+
+		It("returns to the skills, not the preview, when the install is cancelled", func() {
+			// given
+			session.keys("p", "i")
+
+			// when
+			session.keys("esc")
+
+			// then
+			Expect(session.view()).To(ContainSubstring("p preview"))
+		})
 	})
 
-	It("previews a skill and its files before installing it", func() {
-		Expect(testutil.Commit(repo, origin, map[string]string{
-			"skills/alpha/SKILL.md":          testutil.SkillMD("alpha", "Versioned skill", "1.0.0") + "Use the helper script.\n",
-			"skills/alpha/scripts/helper.sh": "#!/bin/sh\necho \x1b[2Jcleared\n",
-			"skills/alpha/logo.png":          "\x89PNG\x00\x00",
-		}, "files")).To(Succeed())
-		addRepo()
-		d.keys("p")
-		v := d.view()
-		Expect(v).To(ContainSubstring("alpha preview"))
-		Expect(v).To(ContainSubstring("3 files"))
-		Expect(v).To(ContainSubstring("Use the helper script."))
-		Expect(v).To(ContainSubstring("scripts/helper.sh"))
+	Context("with alpha pinned at 1.0.0 in the target and a newer version upstream", func() {
+		BeforeEach(func() {
+			ctx := context.Background()
+			installer, err := application.Installer(session.m.env.target)
+			Expect(err).NotTo(HaveOccurred())
+			checkout, found, err := application.FindSkill(ctx, origin, "", "alpha", false)
+			Expect(err).NotTo(HaveOccurred())
+			request, err := application.Prepare(ctx, installer, checkout, found, app.Selector{Version: "1.0.0"}, true)
+			Expect(err).NotTo(HaveOccurred())
+			claude, _ := application.Agents.Get("claude-code")
+			request.Agents, request.Tracking = []agent.Agent{claude}, lock.TrackVersion
+			_, err = installer.Install(request)
+			Expect(err).NotTo(HaveOccurred())
+			Expect(installer.Lock.Save()).To(Succeed())
+			commitAlpha("Second version", "2.0.0", "v2")
 
-		d.keys("down") // logo.png
-		Expect(d.view()).To(ContainSubstring("Binary file"))
-		d.keys("tab", "]") // read, next file
-		v = d.view()
-		Expect(v).To(ContainSubstring("echo  [2Jcleared"))
-		Expect(v).NotTo(ContainSubstring("\x1b[2J"))
-		Expect(v).To(ContainSubstring("[/] previous/next file"))
+			addRepo()
+			Expect(session.view()).To(ContainSubstring("Second version"))
+		})
 
-		d.keys("tab", "esc")
-		Expect(d.view()).To(ContainSubstring("enter install"))
-		d.keys("p", "i")
-		Expect(d.view()).To(ContainSubstring("Where should skills be installed?"))
-		d.keys("esc")
-		Expect(d.view()).To(ContainSubstring("p preview")) // back on the skills, not the preview
-	})
+		It("previews the version a pin in the target keeps", func() {
+			// when
+			session.keys("p")
 
-	It("previews the version a pin in the target keeps", func() {
-		ctx := context.Background()
-		in, err := a.Installer(d.m.env.target)
-		Expect(err).NotTo(HaveOccurred())
-		co, sk, err := a.FindSkill(ctx, origin, "", "alpha", false)
-		Expect(err).NotTo(HaveOccurred())
-		req, err := a.Prepare(ctx, in, co, sk, app.Selector{Version: "1.0.0"}, true)
-		Expect(err).NotTo(HaveOccurred())
-		claude, _ := a.Agents.Get("claude-code")
-		req.Agents, req.Tracking = []agent.Agent{claude}, lock.TrackVersion
-		_, err = in.Install(req)
-		Expect(err).NotTo(HaveOccurred())
-		Expect(in.Lock.Save()).To(Succeed())
-		Expect(testutil.Commit(repo, origin, map[string]string{
-			"skills/alpha/SKILL.md": testutil.SkillMD("alpha", "Second version", "2.0.0"),
-		}, "v2")).To(Succeed())
+			// then
+			view := session.flatView()
+			Expect(view).To(ContainSubstring("alpha is pinned at 1.0.0 in this target"))
+			Expect(view).To(ContainSubstring("Versioned skill"))
+			Expect(view).NotTo(ContainSubstring("Second version"))
+		})
 
-		addRepo()
-		Expect(d.view()).To(ContainSubstring("Second version"))
-		d.keys("p")
-		v := d.flatView()
-		Expect(v).To(ContainSubstring("alpha is pinned at 1.0.0 in this target"))
-		Expect(v).To(ContainSubstring("Versioned skill"))
-		Expect(v).NotTo(ContainSubstring("Second version"))
+		It("asks where to install the previewed skill", func() {
+			// given
+			session.keys("p")
+
+			// when
+			session.keys("i")
+
+			// then
+			Expect(session.view()).To(ContainSubstring("Where should skills be installed?"))
+		})
 
 		// Installing into another target, which has no pin, gives the newest
 		// version unpinned, as enter on the skills screen does.
-		d.keys("i")
-		Expect(d.view()).To(ContainSubstring("Where should skills be installed?"))
-		d.keys("down", "enter")  // Global
-		d.keys("enter")          // agents (default claude-code)
-		d.keys("enter", "enter") // tracking + confirm
-		Expect(d.view()).To(ContainSubstring("✓ alpha"))
-		lf, err := lock.Load(filepath.Join(a.ConfigDir, lock.GlobalFileName))
-		Expect(err).NotTo(HaveOccurred())
-		e, ok := lf.Get("alpha")
-		Expect(ok).To(BeTrue())
-		Expect(e.Version).To(Equal("2.0.0"))
-		Expect(e.Pinned).To(BeFalse())
-		latest, _, err := a.FindSkill(ctx, origin, "", "alpha", false)
-		Expect(err).NotTo(HaveOccurred())
-		Expect(e.Commit).To(Equal(latest.Commit))
+		It("installs the newest version unpinned into a target without the pin", func() {
+			// given
+			session.keys("p", "i")
+			session.keys("down", "enter") // Global
+			session.keys("enter")         // agents (default claude-code)
+
+			// when
+			session.keys("enter", "enter") // tracking + confirm
+
+			// then
+			Expect(session.view()).To(ContainSubstring("✓ alpha"))
+			entry, ok := globalLock().Get("alpha")
+			Expect(ok).To(BeTrue())
+			Expect(entry.Version).To(Equal("2.0.0"))
+			Expect(entry.Pinned).To(BeFalse())
+			latestCheckout, _, err := application.FindSkill(context.Background(), origin, "", "alpha", false)
+			Expect(err).NotTo(HaveOccurred())
+			Expect(entry.Commit).To(Equal(latestCheckout.Commit))
+		})
 	})
 
 	It("warns when the lockfile of the target cannot be read", func() {
+		// given
 		addRepo()
 		Expect(os.WriteFile(filepath.Join(project, lock.FileName), []byte("skills: [unclosed\n"), 0o644)).To(Succeed())
-		d.keys("p")
-		v := d.flatView()
-		Expect(v).To(ContainSubstring("the lockfile of this target could not be read"))
-		Expect(v).To(ContainSubstring("Versioned skill"))
+
+		// when
+		session.keys("p")
+
+		// then
+		view := session.flatView()
+		Expect(view).To(ContainSubstring("the lockfile of this target could not be read"))
+		Expect(view).To(ContainSubstring("Versioned skill"))
 	})
 
 	It("marks files with unprintable names", func() {
+		// given
 		if runtime.GOOS == "windows" {
 			Skip("Windows does not allow control characters in file names")
 		}
@@ -484,1086 +956,2366 @@ var _ = Describe("TUI", func() {
 			"evil/SKILL.md":         testutil.SkillMD("evil", "", ""),
 			"evil/scripts/\x01x.sh": "hidden",
 		})).To(Succeed())
-		d.keys("down", "down", "enter", local, "enter", "p") // Add repository
+		session.keys("down", "down", "enter", local, "enter") // Add repository
 
-		v := d.flatView()
-		Expect(v).To(ContainSubstring(`"scripts/\x01x.sh" unprintable`))
-		Expect(v).To(ContainSubstring("1 file with control characters in the name"))
-		Expect(v).NotTo(ContainSubstring("\x01"))
+		// when
+		session.keys("p")
+
+		// then
+		view := session.flatView()
+		Expect(view).To(ContainSubstring(`"scripts/\x01x.sh" unprintable`))
+		Expect(view).To(ContainSubstring("1 file with control characters in the name"))
+		Expect(view).NotTo(ContainSubstring("\x01"))
 	})
 
 	It("previews an older version", func() {
-		Expect(testutil.Commit(repo, origin, map[string]string{
-			"skills/alpha/SKILL.md": testutil.SkillMD("alpha", "Second version", "2.0.0"),
-		}, "v2")).To(Succeed())
+		// given
+		commitAlpha("Second version", "2.0.0", "v2")
 		addRepo()
-		d.keys("v")
-		Expect(d.view()).To(ContainSubstring("v1.0.0"))
-		d.keys("down", "p")
-		v := d.view()
-		Expect(v).To(ContainSubstring("Versioned skill"))
-		Expect(v).NotTo(ContainSubstring("Second version"))
+		session.keys("v")
+		Expect(session.view()).To(ContainSubstring("v1.0.0"))
+
+		// when
+		session.keys("down", "p")
+
+		// then
+		view := session.view()
+		Expect(view).To(ContainSubstring("Versioned skill"))
+		Expect(view).NotTo(ContainSubstring("Second version"))
 	})
 
-	It("previews installed skills", func() {
-		Expect(testutil.WriteFiles(project, map[string]string{
-			".claude/skills/handmade/SKILL.md": testutil.SkillMD("handmade", "Copied manually", "") + "handmade body\n",
-		})).To(Succeed())
-		d.keys("down", "down", "down", "enter", "p") // Installed skills
-		v := d.view()
-		Expect(v).To(ContainSubstring("handmade preview"))
-		Expect(v).To(ContainSubstring("handmade body"))
-		Expect(v).NotTo(ContainSubstring("i install"))
-		d.keys("i")
-		Expect(d.view()).To(ContainSubstring("handmade preview"))
+	Context("with a skill copied by hand with a body", func() {
+		BeforeEach(func() {
+			copyHandmade("handmade body\n")
+			openInstalled()
+		})
+
+		It("previews installed skills", func() {
+			// when
+			session.keys("p")
+
+			// then
+			view := session.view()
+			Expect(view).To(ContainSubstring("handmade preview"))
+			Expect(view).To(ContainSubstring("handmade body"))
+			Expect(view).NotTo(ContainSubstring("i install"))
+		})
+
+		It("does not install from the preview of an installed skill", func() {
+			// given
+			session.keys("p")
+
+			// when
+			session.keys("i")
+
+			// then
+			Expect(session.view()).To(ContainSubstring("handmade preview"))
+		})
 	})
 
-	It("previews search results", func() {
-		Expect(testutil.SeedIndex(a.Config, os.Getenv(config.EnvCacheDir))).To(Succeed())
-		addRepo()
-		d.keys("esc", "esc", "up", "enter") // Search skills
-		d.keys("beta")
-		d.send(tea.KeyMsg{Type: tea.KeyCtrlP})
-		v := d.view()
-		Expect(v).To(ContainSubstring("beta preview"))
-		Expect(v).To(ContainSubstring("Unversioned skill"))
+	Context("with a skill copied by hand", func() {
+		BeforeEach(func() {
+			copyHandmade("")
+			openInstalled()
+		})
+
+		It("reports skills without a license", func() {
+			// when
+			session.keys("l")
+
+			// then
+			Expect(session.view()).To(ContainSubstring("declares no license"))
+		})
+
+		It("shows skills that were not installed by faehigkeiten", func() {
+			// when
+			view := session.view()
+
+			// then
+			Expect(view).To(ContainSubstring("handmade"))
+			Expect(view).To(ContainSubstring("not managed"))
+		})
+
+		It("asks before deleting a skill that was not installed by faehigkeiten", func() {
+			// when
+			session.keys("d")
+
+			// then
+			Expect(session.view()).To(ContainSubstring("not installed by faehigkeiten"))
+		})
+
+		It("keeps the skill when deleting is declined", func() {
+			// given
+			session.keys("d")
+
+			// when
+			session.keys("n")
+
+			// then
+			Expect(filepath.Join(project, ".claude", "skills", "handmade")).To(BeADirectory())
+		})
+
+		It("removes skills that were not installed by faehigkeiten once confirmed", func() {
+			// given
+			session.keys("d", "n")
+
+			// when
+			session.keys("d", "y")
+
+			// then
+			Expect(session.view()).To(ContainSubstring("removed handmade"))
+			Expect(filepath.Join(project, ".claude", "skills", "handmade")).NotTo(BeAnExistingFile())
+		})
 	})
 
-	It("reports skills without a license", func() {
-		Expect(testutil.WriteFiles(project, map[string]string{
-			".claude/skills/handmade/SKILL.md": testutil.SkillMD("handmade", "Copied manually", ""),
-		})).To(Succeed())
-		d.keys("down", "down", "down", "enter", "l") // Installed skills
-		Expect(d.view()).To(ContainSubstring("declares no license"))
+	Context("with beta installed", func() {
+		BeforeEach(func() {
+			addRepo()
+			session.keys("down", "enter", "enter", "enter", "enter") // beta → project → dir → agents
+			session.keys("enter", "enter")                           // tracking (hash) + confirm
+			Expect(session.view()).To(ContainSubstring("✓ beta"))
+			session.keys("enter", "esc", "esc")
+		})
+
+		It("shows installed skills, managed ones without a checkbox column", func() {
+			// when
+			session.keys("down", "enter") // Installed skills (cursor stays on "Add repository")
+
+			// then
+			Expect(session.view()).To(ContainSubstring("› beta hash "))
+		})
+
+		It("asks before removing an installed skill", func() {
+			// given
+			session.keys("down", "enter")
+
+			// when
+			session.keys("d")
+
+			// then
+			Expect(session.view()).To(ContainSubstring("Remove beta"))
+		})
+
+		It("removes an installed skill", func() {
+			// given
+			session.keys("down", "enter", "d")
+
+			// when
+			session.keys("y")
+
+			// then
+			Expect(session.view()).To(ContainSubstring("removed beta"))
+			Expect(filepath.Join(project, ".claude", "skills", "beta")).NotTo(BeAnExistingFile())
+		})
+
+		Context("changing its tracking mode", func() {
+			BeforeEach(func() { session.keys("down", "enter") }) // Installed skills
+
+			It("lists the tracking modes of an installed skill", func() {
+				// when
+				session.keys("c")
+
+				// then
+				view := session.view()
+				Expect(view).To(ContainSubstring("How should beta be checked for updates?"))
+				Expect(view).To(ContainSubstring("checks whether upstream declares one"))
+			})
+
+			It("explains that version tracking needs a version", func() {
+				// given
+				session.keys("c")
+
+				// when
+				session.keys("up", "enter") // version tracking: upstream has no version either
+
+				// then
+				view := session.view()
+				Expect(view).To(ContainSubstring("How should beta be checked for updates?"))
+				Expect(view).To(ContainSubstring("no version, installed or upstream"))
+			})
+
+			It("switches to untracked", func() {
+				// given
+				session.keys("c", "up", "enter")
+
+				// when
+				session.keys("down", "down", "enter") // Untracked
+
+				// then
+				Expect(session.view()).To(ContainSubstring("beta now uses untracked"))
+				entry, _ := projectLock().Get("beta")
+				Expect(entry.Tracking).To(Equal(lock.TrackNone))
+				Expect(entry.Hash).To(BeEmpty())
+			})
+
+			It("switches back to hash tracking", func() {
+				// given
+				session.keys("c", "up", "enter", "down", "down", "enter")
+
+				// when
+				session.keys("c", "up", "enter")
+
+				// then
+				entry, _ := projectLock().Get("beta")
+				Expect(entry.Tracking).To(Equal(lock.TrackHash))
+				Expect(entry.Hash).NotTo(BeEmpty())
+			})
+
+			It("switches to version tracking once upstream declares a version", func() {
+				// given
+				session.keys("c", "up", "enter", "down", "down", "enter", "c", "up", "enter")
+				Expect(testutil.Commit(repo, origin, map[string]string{
+					"skills/beta/SKILL.md": testutil.SkillMD("beta", "Unversioned skill", "2.0.0"),
+				}, "version beta")).To(Succeed())
+
+				// when
+				session.keys("c", "up", "enter") // version tracking, now that upstream declares one
+
+				// then
+				Expect(session.view()).To(ContainSubstring("beta now uses version 0.0.0"))
+				entry, _ := projectLock().Get("beta")
+				Expect(entry.Tracking).To(Equal(lock.TrackVersion))
+				Expect(entry.Version).To(Equal(install.UnknownVersion))
+			})
+		})
 	})
 
-	It("shows and removes installed skills", func() {
-		addRepo()
-		d.keys("down", "enter", "enter", "enter", "enter") // beta → project → dir → agents
-		d.keys("enter", "enter")                           // tracking (hash) + confirm
-		Expect(d.view()).To(ContainSubstring("✓ beta"))
-		d.keys("enter", "esc", "esc")
+	Context("with alpha pinned in the lockfile", func() {
+		BeforeEach(func() {
+			lockfile := projectLock()
+			lockfile.Upsert(lock.Entry{Name: "alpha", Source: origin, Path: "skills/alpha", Agents: []string{"claude-code"}, Tracking: lock.TrackVersion, Version: "1.0.0", Pinned: true})
+			Expect(lockfile.Save()).To(Succeed())
+			openInstalled()
+		})
 
-		d.keys("down", "enter") // Installed skills (cursor stays on "Add repository")
-		// managed rows have no checkbox column
-		Expect(d.view()).To(ContainSubstring("› beta hash "))
-		d.keys("d")
-		Expect(d.view()).To(ContainSubstring("Remove beta"))
-		d.keys("y")
-		Expect(d.view()).To(ContainSubstring("removed beta"))
-		Expect(filepath.Join(project, ".claude", "skills", "beta")).NotTo(BeAnExistingFile())
+		It("explains why a pinned skill cannot change its tracking mode", func() {
+			// when
+			session.keys("c")
+
+			// then
+			Expect(session.view()).To(ContainSubstring("unpin it first"))
+		})
+
+		It("keeps the tracking mode of a pinned skill", func() {
+			// given
+			session.keys("c")
+
+			// when
+			session.keys("down", "enter")
+
+			// then
+			entry, _ := projectLock().Get("alpha")
+			Expect(entry.Tracking).To(Equal(lock.TrackVersion))
+		})
 	})
 
-	It("changes the tracking mode of an installed skill", func() {
-		addRepo()
-		d.keys("down", "enter", "enter", "enter", "enter") // beta → project → dir → agents
-		d.keys("enter", "enter")                           // tracking (hash) + confirm
-		d.keys("enter", "esc", "esc")
+	Context("on the installed skills screen without a lockfile", func() {
+		BeforeEach(func() { openInstalled() })
 
-		d.keys("down", "enter") // Installed skills
-		d.keys("c")
-		v := d.view()
-		Expect(v).To(ContainSubstring("How should beta be checked for updates?"))
-		Expect(v).To(ContainSubstring("checks whether upstream declares one"))
-		d.keys("up", "enter") // version tracking: upstream has no version either
-		v = d.view()
-		Expect(v).To(ContainSubstring("How should beta be checked for updates?"))
-		Expect(v).To(ContainSubstring("no version, installed or upstream"))
+		It("notes that the lockfile is not created yet", func() {
+			// when
+			view := session.flatView()
 
-		d.keys("down", "down", "enter") // Untracked
-		Expect(d.view()).To(ContainSubstring("beta now uses untracked"))
-		e, _ := lockfile().Get("beta")
-		Expect(e.Tracking).To(Equal(lock.TrackNone))
-		Expect(e.Hash).To(BeEmpty())
+			// then
+			// The lockfile path comes first, so the note can wrap.
+			Expect(view).To(ContainSubstring("(not created yet)"))
+		})
 
-		d.keys("c", "up", "enter")
-		e, _ = lockfile().Get("beta")
-		Expect(e.Tracking).To(Equal(lock.TrackHash))
-		Expect(e.Hash).NotTo(BeEmpty())
+		It("creates the lockfile", func() {
+			// when
+			session.keys("i")
 
-		Expect(testutil.Commit(repo, origin, map[string]string{
-			"skills/beta/SKILL.md": testutil.SkillMD("beta", "Unversioned skill", "2.0.0"),
-		}, "version beta")).To(Succeed())
-		d.keys("c", "up", "enter") // version tracking, now that upstream declares one
-		Expect(d.view()).To(ContainSubstring("beta now uses version 0.0.0"))
-		e, _ = lockfile().Get("beta")
-		Expect(e.Tracking).To(Equal(lock.TrackVersion))
-		Expect(e.Version).To(Equal(install.UnknownVersion))
+			// then
+			Expect(session.flatView()).To(ContainSubstring("created the lockfile"))
+			Expect(projectLock().Exists()).To(BeTrue())
+			Expect(session.flatView()).NotTo(ContainSubstring("(not created yet)"))
+		})
+
+		It("keeps a lockfile created elsewhere while the screen was open", func() {
+			// given
+			lockfile := projectLock()
+			lockfile.Upsert(lock.Entry{Name: "alpha", Source: origin, Path: "skills/alpha", Agents: []string{"claude-code"}, Tracking: lock.TrackNone})
+			Expect(lockfile.Save()).To(Succeed())
+
+			// when
+			session.keys("i")
+
+			// then
+			view := session.view()
+			Expect(view).To(ContainSubstring("already exists"))
+			Expect(view).To(ContainSubstring("alpha"))
+			Expect(projectLock().Skills).To(HaveLen(1))
+		})
+
+		It("shows why a lockfile created elsewhere cannot be loaded", func() {
+			// given
+			Expect(os.WriteFile(filepath.Join(project, lock.FileName), []byte("version: 99\n"), 0o644)).To(Succeed())
+
+			// when
+			session.keys("i")
+
+			// then
+			Expect(session.view()).To(ContainSubstring("please upgrade"))
+		})
+
+		It("ignores creating the lockfile once it could not be loaded", func() {
+			// given
+			Expect(os.WriteFile(filepath.Join(project, lock.FileName), []byte("version: 99\n"), 0o644)).To(Succeed())
+			session.keys("i")
+
+			// when
+			session.keys("i") // nothing loaded: ignored
+
+			// then
+			Expect(session.view()).To(ContainSubstring("please upgrade"))
+		})
 	})
 
-	It("explains why a pinned skill cannot change its tracking mode", func() {
-		lf := lockfile()
-		lf.Upsert(lock.Entry{Name: "alpha", Source: origin, Path: "skills/alpha", Agents: []string{"claude-code"}, Tracking: lock.TrackVersion, Version: "1.0.0", Pinned: true})
-		Expect(lf.Save()).To(Succeed())
-		d.keys("down", "down", "down", "enter", "c") // Installed skills
-		Expect(d.view()).To(ContainSubstring("unpin it first"))
-		d.keys("down", "enter")
-		e, _ := lockfile().Get("alpha")
-		Expect(e.Tracking).To(Equal(lock.TrackVersion))
+	Context("with a lockfile that cannot be loaded", func() {
+		BeforeEach(func() {
+			Expect(os.WriteFile(filepath.Join(project, lock.FileName), []byte("version: 99\n"), 0o644)).To(Succeed())
+		})
+
+		It("shows why the lockfile cannot be loaded", func() {
+			// when
+			openInstalled()
+
+			// then
+			Expect(session.view()).To(ContainSubstring("please upgrade"))
+		})
+
+		It("does not crash creating a lockfile when it could not be loaded", func() {
+			// given
+			openInstalled()
+
+			// when
+			session.keys("i")
+
+			// then
+			Expect(session.view()).To(ContainSubstring("please upgrade"))
+		})
 	})
 
-	It("creates the lockfile from the installed skills screen", func() {
-		d.keys("down", "down", "down", "enter") // Installed skills
-		// The lockfile path comes first, so the note can wrap.
-		Expect(d.flatView()).To(ContainSubstring("(not created yet)"))
-		d.keys("i")
-		Expect(d.flatView()).To(ContainSubstring("created the lockfile"))
-		Expect(lockfile().Exists()).To(BeTrue())
-		Expect(d.flatView()).NotTo(ContainSubstring("(not created yet)"))
-	})
-
-	It("shows and restores the skills of a skills CLI lockfile", func() {
-		head, err := repo.Head()
-		Expect(err).NotTo(HaveOccurred())
-		Expect(os.WriteFile(filepath.Join(project, "skills-lock.json"), []byte(`{"version":2,"skills":{
-			"alpha":{"source":"`+testutil.FileURL(origin)+`","sourceType":"git","commit":"`+head.Hash().String()+`","skillPath":"skills/alpha/SKILL.md","computedHash":"x"},
-			"docs":{"source":"https://example.com","sourceType":"well-known","computedHash":"y"}}}`), 0o644)).To(Succeed())
-		d.keys("down", "down", "down", "enter") // Installed skills
-		v := d.view()
-		Expect(v).To(ContainSubstring("skills-lock.json"))
-		Expect(v).To(MatchRegexp(`alpha.*missing`))
-		Expect(v).To(MatchRegexp(`docs.*skills CLI only`))
-		d.keys("r")
-		Expect(d.view()).To(ContainSubstring("restored alpha"))
-		Expect(filepath.Join(project, ".agents", "skills", "alpha", "SKILL.md")).To(BeAnExistingFile())
-		Expect(d.view()).NotTo(MatchRegexp(`alpha.*missing`))
-		d.keys("down", "d") // docs
-		Expect(d.view()).To(ContainSubstring("npx skills remove docs"))
-	})
-
-	It("renders while missing skills are restored in the background", func() {
-		head, err := repo.Head()
-		Expect(err).NotTo(HaveOccurred())
-		Expect(os.WriteFile(filepath.Join(project, "skills-lock.json"), []byte(`{"version":2,"skills":{
-			"alpha":{"source":"`+testutil.FileURL(origin)+`","sourceType":"git","commit":"`+head.Hash().String()+`","skillPath":"skills/alpha/SKILL.md","computedHash":"x"}}}`), 0o644)).To(Succeed())
-		d.keys("down", "down", "down", "enter") // Installed skills
-		_, cmd := d.m.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune("r")})
-		Expect(cmd).NotTo(BeNil())
-		done := make(chan tea.Msg)
-		go func() { done <- cmd() }()
-		var msg tea.Msg
-		for msg == nil {
-			Expect(d.view()).To(ContainSubstring("restoring"), "rendering must not read the lockfile the restore changes")
-			select {
-			case msg = <-done:
-			default:
-			}
+	Context("with a skills CLI lockfile", func() {
+		// writeSkillsLock writes a skills CLI lockfile with alpha at the head
+		// of the origin and the given further skills.
+		writeSkillsLock := func(moreSkills string) {
+			GinkgoHelper()
+			head, err := repo.Head()
+			Expect(err).NotTo(HaveOccurred())
+			Expect(os.WriteFile(filepath.Join(project, "skills-lock.json"), []byte(`{"version":2,"skills":{
+				"alpha":{"source":"`+testutil.FileURL(origin)+`","sourceType":"git","commit":"`+head.Hash().String()+`","skillPath":"skills/alpha/SKILL.md","computedHash":"x"}`+
+				moreSkills+`}}`), 0o644)).To(Succeed())
 		}
-		d.send(msg)
-		Expect(d.view()).To(ContainSubstring("restored alpha"))
-	})
+		docs := `,
+				"docs":{"source":"https://example.com","sourceType":"well-known","computedHash":"y"}`
 
-	It("keeps a lockfile created elsewhere while the screen was open", func() {
-		d.keys("down", "down", "down", "enter") // Installed skills
-		lf := lockfile()
-		lf.Upsert(lock.Entry{Name: "alpha", Source: origin, Path: "skills/alpha", Agents: []string{"claude-code"}, Tracking: lock.TrackNone})
-		Expect(lf.Save()).To(Succeed())
-		d.keys("i")
-		v := d.view()
-		Expect(v).To(ContainSubstring("already exists"))
-		Expect(v).To(ContainSubstring("alpha"))
-		Expect(lockfile().Skills).To(HaveLen(1))
-	})
+		It("shows the skills of a skills CLI lockfile", func() {
+			// given
+			writeSkillsLock(docs)
 
-	It("shows why a lockfile created elsewhere cannot be loaded", func() {
-		d.keys("down", "down", "down", "enter") // Installed skills
-		Expect(os.WriteFile(filepath.Join(project, lock.FileName), []byte("version: 99\n"), 0o644)).To(Succeed())
-		d.keys("i")
-		Expect(d.view()).To(ContainSubstring("please upgrade"))
-		d.keys("i") // nothing loaded: ignored
-		Expect(d.view()).To(ContainSubstring("please upgrade"))
-	})
+			// when
+			openInstalled()
 
-	It("does not crash creating a lockfile when it could not be loaded", func() {
-		Expect(os.WriteFile(filepath.Join(project, lock.FileName), []byte("version: 99\n"), 0o644)).To(Succeed())
-		d.keys("down", "down", "down", "enter") // Installed skills
-		Expect(d.view()).To(ContainSubstring("please upgrade"))
-		d.keys("i")
-		Expect(d.view()).To(ContainSubstring("please upgrade"))
-	})
+			// then
+			view := session.view()
+			Expect(view).To(ContainSubstring("skills-lock.json"))
+			Expect(view).To(MatchRegexp(`alpha.*missing`))
+			Expect(view).To(MatchRegexp(`docs.*skills CLI only`))
+		})
 
-	It("shows and removes skills that were not installed by faehigkeiten", func() {
-		Expect(testutil.WriteFiles(project, map[string]string{
-			".claude/skills/handmade/SKILL.md": testutil.SkillMD("handmade", "Copied manually", ""),
-		})).To(Succeed())
-		d.keys("down", "down", "down", "enter") // Installed skills
-		v := d.view()
-		Expect(v).To(ContainSubstring("handmade"))
-		Expect(v).To(ContainSubstring("not managed"))
-		d.keys("d")
-		Expect(d.view()).To(ContainSubstring("not installed by faehigkeiten"))
-		d.keys("n")
-		Expect(filepath.Join(project, ".claude", "skills", "handmade")).To(BeADirectory())
-		d.keys("d", "y")
-		Expect(d.view()).To(ContainSubstring("removed handmade"))
-		Expect(filepath.Join(project, ".claude", "skills", "handmade")).NotTo(BeAnExistingFile())
+		It("restores the missing skills of a skills CLI lockfile", func() {
+			// given
+			writeSkillsLock(docs)
+			openInstalled()
+
+			// when
+			session.keys("r")
+
+			// then
+			Expect(session.view()).To(ContainSubstring("restored alpha"))
+			Expect(filepath.Join(project, ".agents", "skills", "alpha", "SKILL.md")).To(BeAnExistingFile())
+			Expect(session.view()).NotTo(MatchRegexp(`alpha.*missing`))
+		})
+
+		It("explains how to remove skills that only the skills CLI manages", func() {
+			// given
+			writeSkillsLock(docs)
+			openInstalled()
+			session.keys("r")
+
+			// when
+			session.keys("down", "d") // docs
+
+			// then
+			Expect(session.view()).To(ContainSubstring("npx skills remove docs"))
+		})
+
+		It("renders while missing skills are restored in the background", func() {
+			// given
+			writeSkillsLock("")
+			openInstalled()
+
+			// when / then
+			_, restore := session.m.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune("r")})
+			Expect(restore).NotTo(BeNil())
+			done := make(chan tea.Msg)
+			go func() { done <- restore() }()
+			var restored tea.Msg
+			for restored == nil {
+				Expect(session.view()).To(ContainSubstring("restoring"), "rendering must not read the lockfile the restore changes")
+				select {
+				case restored = <-done:
+				default:
+				}
+			}
+			session.send(restored)
+			Expect(session.view()).To(ContainSubstring("restored alpha"))
+		})
 	})
 
 	Describe("managing unmanaged skills", func() {
 		BeforeEach(func() {
-			Expect(testutil.SeedIndex(a.Config, os.Getenv(config.EnvCacheDir), registry.Repo{Name: "fixture/skills", URL: origin})).To(Succeed())
+			seedIndex(fixtureRepo())
 			Expect(testutil.WriteFiles(project, map[string]string{
 				".claude/skills/alpha/SKILL.md": testutil.SkillMD("alpha", "Versioned skill", "1.0.0"),
 				".claude/skills/beta/SKILL.md":  testutil.SkillMD("beta", "changed by hand", ""),
 			})).To(Succeed())
-			d.keys("down", "down", "down", "enter") // Installed skills
-			Expect(d.view()).To(ContainSubstring("m manage"))
+			openInstalled()
+			Expect(session.view()).To(ContainSubstring("m manage"))
+		})
+
+		unmanagedAlpha := func() (*install.Installer, install.Found) {
+			GinkgoHelper()
+			installer, err := application.Installer(session.m.env.target)
+			Expect(err).NotTo(HaveOccurred())
+			found, err := app.FindUnmanaged(installer, "alpha")
+			Expect(err).NotTo(HaveOccurred())
+			return installer, found
+		}
+
+		// lookUp runs the lookup of a screen like Bubble Tea would, on its own
+		// goroutine, while this goroutine changes the configuration as the UI
+		// does. Under -race this fails if a lookup reads Config.
+		lookUp := func(lookupScreen screen) tea.Msg {
+			cmds := tea.BatchMsg{lookupScreen.Init()}
+			if batch, ok := cmds[0]().(tea.BatchMsg); ok {
+				cmds = batch
+			}
+			// Run every command at once so the spinner tick does not
+			// delay the lookup; the routed message is its result.
+			got := make(chan tea.Msg, len(cmds))
+			for _, cmd := range cmds {
+				if cmd == nil {
+					continue
+				}
+				go func() {
+					defer GinkgoRecover()
+					if result, ok := cmd().(routed); ok {
+						got <- result.msg
+					}
+				}()
+			}
+			// A missing local repository, so an index build that sees it
+			// fails at once instead of going to the network.
+			other := filepath.Join(GinkgoT().TempDir(), "missing")
+			timeout := time.After(time.Minute)
+			ticker := time.NewTicker(time.Millisecond)
+			defer ticker.Stop()
+			for {
+				select {
+				case msg := <-got:
+					return msg
+				case <-timeout:
+					Fail("the lookup did not finish")
+				case <-ticker.C:
+					application.Config.AddRepo(config.Repo{URL: other})
+					application.Config.RemoveRepo(other)
+				}
+			}
+		}
+
+		It("lists the identical sources found in the known repositories", func() {
+			// when
+			session.keys("m")
+
+			// then
+			view := session.view()
+			Expect(view).To(ContainSubstring("Where does this skill come from?"))
+			Expect(view).To(ContainSubstring("fixture/skills"))
+			Expect(view).To(ContainSubstring("identical"))
+		})
+
+		It("compares the copy with the chosen source", func() {
+			// given
+			session.keys("m")
+
+			// when
+			session.keys("enter")
+
+			// then
+			Expect(session.view()).To(ContainSubstring("Your copy is identical to upstream"))
 		})
 
 		It("adopts from an identical source found in the known repositories", func() {
-			d.keys("m")
-			v := d.view()
-			Expect(v).To(ContainSubstring("Where does this skill come from?"))
-			Expect(v).To(ContainSubstring("fixture/skills"))
-			Expect(v).To(ContainSubstring("identical"))
-			d.keys("enter")
-			Expect(d.view()).To(ContainSubstring("Your copy is identical to upstream"))
-			d.keys("enter") // Track version
-			Expect(d.view()).To(ContainSubstring("alpha is now managed from origin (Track version)"))
-			d.keys("enter")
-			Expect(d.view()).To(ContainSubstring("version 1.0.0"))
+			// given
+			session.keys("m", "enter")
 
-			e, ok := lockfile().Get("alpha")
+			// when
+			session.keys("enter") // Track version
+
+			// then
+			Expect(session.view()).To(ContainSubstring("alpha is now managed from origin (Track version)"))
+		})
+
+		It("records the adopted skill with its source and version", func() {
+			// given
+			session.keys("m", "enter", "enter")
+
+			// when
+			session.keys("enter")
+
+			// then
+			Expect(session.view()).To(ContainSubstring("version 1.0.0"))
+			entry, ok := projectLock().Get("alpha")
 			Expect(ok).To(BeTrue())
-			Expect(e.Path).To(Equal("skills/alpha"))
-			Expect(e.Version).To(Equal("1.0.0"))
+			Expect(entry.Path).To(Equal("skills/alpha"))
+			Expect(entry.Version).To(Equal("1.0.0"))
+		})
+
+		It("shows that the only known source differs from the local copy", func() {
+			// when
+			session.keys("down", "m") // beta
+
+			// then
+			Expect(session.view()).To(ContainSubstring("differs from local copy"))
+		})
+
+		It("asks which skill of a repository entered by hand it is", func() {
+			// given
+			session.keys("down", "m")
+			session.keys("down", "enter") // Other repository…
+
+			// when
+			session.keys(origin, "enter")
+
+			// then
+			Expect(session.view()).To(ContainSubstring("Which skill in origin is it?"))
+		})
+
+		It("compares the copy with the skill chosen in the repository entered by hand", func() {
+			// given
+			session.keys("down", "m", "down", "enter", origin, "enter")
+
+			// when
+			session.keys("enter") // cursor is on beta
+
+			// then
+			Expect(session.view()).To(ContainSubstring("Your copy differs from upstream"))
 		})
 
 		It("adopts from a repository entered by hand and keeps local changes", func() {
-			d.keys("down", "m") // beta
-			Expect(d.view()).To(ContainSubstring("differs from local copy"))
-			d.keys("down", "enter") // Other repository…
-			d.keys(origin, "enter")
-			Expect(d.view()).To(ContainSubstring("Which skill in origin is it?"))
-			d.keys("enter") // cursor is on beta
-			Expect(d.view()).To(ContainSubstring("Your copy differs from upstream"))
-			d.keys("enter") // Track content hash
-			Expect(d.view()).To(ContainSubstring("beta is now managed"))
+			// given
+			session.keys("down", "m", "down", "enter", origin, "enter", "enter")
 
-			e, _ := lockfile().Get("beta")
-			Expect(e.Tracking).To(Equal(lock.TrackHash))
+			// when
+			session.keys("enter") // Track content hash
+
+			// then
+			Expect(session.view()).To(ContainSubstring("beta is now managed"))
+			entry, _ := projectLock().Get("beta")
+			Expect(entry.Tracking).To(Equal(lock.TrackHash))
 			data, err := os.ReadFile(filepath.Join(project, ".claude", "skills", "beta", "SKILL.md"))
 			Expect(err).NotTo(HaveOccurred())
 			Expect(string(data)).To(ContainSubstring("changed by hand"))
 		})
 
-		It("looks up sources while repositories are added or removed", func() {
-			in, err := a.Installer(d.m.env.target)
-			Expect(err).NotTo(HaveOccurred())
-			f, err := app.FindUnmanaged(in, "alpha")
-			Expect(err).NotTo(HaveOccurred())
+		It("looks up the sources of one skill while repositories are added or removed", func() {
+			// given
+			installer, found := unmanagedAlpha()
 
-			// Run each lookup like Bubble Tea would, on its own goroutine,
-			// while this goroutine changes the configuration as the UI
-			// does. Under -race this fails if a lookup reads Config.
-			lookup := func(s screen) tea.Msg {
-				cmds := tea.BatchMsg{s.Init()}
-				if b, ok := cmds[0]().(tea.BatchMsg); ok {
-					cmds = b
-				}
-				// Run every command at once so the spinner tick does not
-				// delay the lookup; the routed message is its result.
-				got := make(chan tea.Msg, len(cmds))
-				for _, c := range cmds {
-					if c == nil {
-						continue
-					}
-					go func() {
-						defer GinkgoRecover()
-						if r, ok := c().(routed); ok {
-							got <- r.msg
-						}
-					}()
-				}
-				// A missing local repository, so an index build that sees it
-				// fails at once instead of going to the network.
-				other := filepath.Join(GinkgoT().TempDir(), "missing")
-				timeout := time.After(time.Minute)
-				tick := time.NewTicker(time.Millisecond)
-				defer tick.Stop()
-				for {
-					select {
-					case msg := <-got:
-						return msg
-					case <-timeout:
-						Fail("the lookup did not finish")
-					case <-tick.C:
-						a.Config.AddRepo(config.Repo{URL: other})
-						a.Config.RemoveRepo(other)
-					}
-				}
-			}
+			// when
+			msg := lookUp(newAdoptScreen(session.m.env, installer, found))
 
-			msg := lookup(newAdoptScreen(d.m.env, in, f))
+			// then
 			Expect(msg).To(BeAssignableToTypeOf(candidatesMsg{}))
-			cands := msg.(candidatesMsg)
-			Expect(cands.err).NotTo(HaveOccurred())
-			Expect(cands.cands).NotTo(BeEmpty())
-			Expect(cands.cands[0].Entry.Repo.Name).To(Equal("fixture/skills"))
+			candidates := msg.(candidatesMsg)
+			Expect(candidates.err).NotTo(HaveOccurred())
+			Expect(candidates.cands).NotTo(BeEmpty())
+			Expect(candidates.cands[0].Entry.Repo.Name).To(Equal("fixture/skills"))
+		})
 
-			msg = lookup(newAdoptManyScreen(d.m.env, in, []install.Found{f}))
+		It("looks up the sources of several skills while repositories are added or removed", func() {
+			// given
+			installer, found := unmanagedAlpha()
+
+			// when
+			msg := lookUp(newAdoptManyScreen(session.m.env, installer, []install.Found{found}))
+
+			// then
 			Expect(msg).To(BeAssignableToTypeOf(plansMsg{}))
 			plans := msg.(plansMsg)
 			Expect(plans.plans).To(HaveLen(1))
 			Expect(plans.plans[0].resolved).To(BeTrue(), plans.plans[0].reason)
 		})
 
-		It("adopts several selected skills at once, choosing only identical sources", func() {
-			Expect(testutil.WriteFiles(project, map[string]string{
-				".claude/skills/mine/SKILL.md": testutil.SkillMD("mine", "", ""),
-			})).To(Succeed())
-			d.keys("esc", "enter") // reopen Installed to pick up mine
-			d.keys("a")            // select all unmanaged skills
-			Expect(d.view()).To(ContainSubstring("3 selected"))
-			d.keys("m")
-			v := d.view()
-			Expect(v).To(ContainSubstring("from origin • Track version"))
-			Expect(v).To(ContainSubstring("beta differs from its only source"))
-			Expect(v).To(ContainSubstring("no known repository contains a skill named mine"))
-			d.keys("l")
-			v = d.view()
-			Expect(v).To(ContainSubstring("alpha is now managed from origin (Track version)"))
-			Expect(v).To(ContainSubstring("beta is now managed (local only)"))
-			Expect(v).To(ContainSubstring("mine is now managed (local only)"))
-			d.keys("enter")
-			Expect(d.view()).NotTo(ContainSubstring("not managed"))
+		Context("with a third skill without a known source", func() {
+			BeforeEach(func() {
+				Expect(testutil.WriteFiles(project, map[string]string{
+					".claude/skills/mine/SKILL.md": testutil.SkillMD("mine", "", ""),
+				})).To(Succeed())
+				session.keys("esc", "enter") // reopen Installed to pick up mine
+			})
 
-			lf := lockfile()
-			alpha, _ := lf.Get("alpha")
-			Expect(alpha.Tracking).To(Equal(lock.TrackVersion))
-			beta, ok := lf.Get("beta")
-			Expect(ok).To(BeTrue())
-			Expect(beta.Source).To(BeEmpty())
-		})
+			It("selects all unmanaged skills", func() {
+				// when
+				session.keys("a")
 
-		It("walks through the selected skills that need a source and can stop", func() {
-			Expect(testutil.WriteFiles(project, map[string]string{
-				".claude/skills/mine/SKILL.md": testutil.SkillMD("mine", "", ""),
-			})).To(Succeed())
-			d.keys("esc", "enter")
-			d.keys("a", "m") // beta and mine need a source
-			d.keys("enter")
-			Expect(d.view()).To(ContainSubstring("2 skill(s) still need a source"))
-			d.keys("enter")
-			Expect(d.view()).To(ContainSubstring("Manage beta"))
-			d.keys("esc") // back out: the walk stops
-			v := d.view()
-			Expect(v).To(ContainSubstring("alpha is now managed"))
-			Expect(v).To(ContainSubstring("2 skill(s) still need a source"))
-			d.keys("enter")
-			Expect(d.view()).To(ContainSubstring("Manage mine")) // beta moved to the end
-			d.keys("down", "enter", "enter")                     // mine: keep local only
-			Expect(d.view()).To(ContainSubstring("Manage beta"))
-			d.keys("down", "down", "enter", "enter") // beta: keep local only
-			v = d.view()
-			Expect(v).To(ContainSubstring("beta is now managed (local only)"))
-			Expect(v).To(ContainSubstring("mine is now managed (local only)"))
-			Expect(v).NotTo(ContainSubstring("still need a source"))
-			d.keys("enter")
-			Expect(d.view()).To(ContainSubstring("lockfile:"))
-			for _, n := range []string{"alpha", "beta", "mine"} {
-				_, ok := lockfile().Get(n)
-				Expect(ok).To(BeTrue(), n)
-			}
+				// then
+				Expect(session.view()).To(ContainSubstring("3 selected"))
+			})
+
+			It("plans to adopt the selected skills, choosing only identical sources", func() {
+				// given
+				session.keys("a")
+
+				// when
+				session.keys("m")
+
+				// then
+				view := session.view()
+				Expect(view).To(ContainSubstring("from origin • Track version"))
+				Expect(view).To(ContainSubstring("beta differs from its only source"))
+				Expect(view).To(ContainSubstring("no known repository contains a skill named mine"))
+			})
+
+			It("adopts several selected skills at once", func() {
+				// given
+				session.keys("a", "m")
+
+				// when
+				session.keys("l")
+
+				// then
+				view := session.view()
+				Expect(view).To(ContainSubstring("alpha is now managed from origin (Track version)"))
+				Expect(view).To(ContainSubstring("beta is now managed (local only)"))
+				Expect(view).To(ContainSubstring("mine is now managed (local only)"))
+			})
+
+			It("records the skills adopted at once", func() {
+				// given
+				session.keys("a", "m", "l")
+
+				// when
+				session.keys("enter")
+
+				// then
+				Expect(session.view()).NotTo(ContainSubstring("not managed"))
+				lockfile := projectLock()
+				alpha, _ := lockfile.Get("alpha")
+				Expect(alpha.Tracking).To(Equal(lock.TrackVersion))
+				beta, ok := lockfile.Get("beta")
+				Expect(ok).To(BeTrue())
+				Expect(beta.Source).To(BeEmpty())
+			})
+
+			It("reports the selected skills that still need a source", func() {
+				// given
+				session.keys("a", "m") // beta and mine need a source
+
+				// when
+				session.keys("enter")
+
+				// then
+				Expect(session.view()).To(ContainSubstring("2 skill(s) still need a source"))
+			})
+
+			It("walks to the first selected skill that needs a source", func() {
+				// given
+				session.keys("a", "m", "enter")
+
+				// when
+				session.keys("enter")
+
+				// then
+				Expect(session.view()).To(ContainSubstring("Manage beta"))
+			})
+
+			It("stops the walk when a skill is backed out of", func() {
+				// given
+				session.keys("a", "m", "enter", "enter")
+
+				// when
+				session.keys("esc") // back out: the walk stops
+
+				// then
+				view := session.view()
+				Expect(view).To(ContainSubstring("alpha is now managed"))
+				Expect(view).To(ContainSubstring("2 skill(s) still need a source"))
+			})
+
+			It("moves the skill backed out of to the end of the walk", func() {
+				// given
+				session.keys("a", "m", "enter", "enter", "esc")
+
+				// when
+				session.keys("enter")
+
+				// then
+				Expect(session.view()).To(ContainSubstring("Manage mine")) // beta moved to the end
+			})
+
+			It("walks on to the next skill", func() {
+				// given
+				session.keys("a", "m", "enter", "enter", "esc", "enter")
+
+				// when
+				session.keys("down", "enter", "enter") // mine: keep local only
+
+				// then
+				Expect(session.view()).To(ContainSubstring("Manage beta"))
+			})
+
+			It("finishes the walk with the last skill", func() {
+				// given
+				session.keys("a", "m", "enter", "enter", "esc", "enter", "down", "enter", "enter")
+
+				// when
+				session.keys("down", "down", "enter", "enter") // beta: keep local only
+
+				// then
+				view := session.view()
+				Expect(view).To(ContainSubstring("beta is now managed (local only)"))
+				Expect(view).To(ContainSubstring("mine is now managed (local only)"))
+				Expect(view).NotTo(ContainSubstring("still need a source"))
+			})
+
+			It("records every skill of the walk", func() {
+				// given
+				session.keys("a", "m", "enter", "enter", "esc", "enter", "down", "enter", "enter", "down", "down", "enter", "enter")
+
+				// when
+				session.keys("enter")
+
+				// then
+				Expect(session.view()).To(ContainSubstring("lockfile:"))
+				for _, name := range []string{"alpha", "beta", "mine"} {
+					_, ok := projectLock().Get(name)
+					Expect(ok).To(BeTrue(), name)
+				}
+			})
 		})
 
 		It("keeps the selection when the bulk screen is cancelled", func() {
-			d.keys("a", "m", "esc")
-			Expect(d.view()).To(ContainSubstring("2 selected"))
+			// given
+			session.keys("a", "m")
+
+			// when
+			session.keys("esc")
+
+			// then
+			Expect(session.view()).To(ContainSubstring("2 selected"))
+		})
+
+		It("asks before deleting the selected skills", func() {
+			// given
+			session.keys("a")
+
+			// when
+			session.keys("d")
+
+			// then
+			Expect(session.view()).To(ContainSubstring("Delete the 2 selected skills?"))
 		})
 
 		It("deletes the selected skills", func() {
-			d.keys("a", "d")
-			Expect(d.view()).To(ContainSubstring("Delete the 2 selected skills?"))
-			d.keys("y")
-			Expect(d.view()).To(ContainSubstring("removed 2 skills"))
+			// given
+			session.keys("a", "d")
+
+			// when
+			session.keys("y")
+
+			// then
+			Expect(session.view()).To(ContainSubstring("removed 2 skills"))
 			Expect(filepath.Join(project, ".claude", "skills", "alpha")).NotTo(BeAnExistingFile())
 			Expect(filepath.Join(project, ".claude", "skills", "beta")).NotTo(BeAnExistingFile())
 		})
 
 		It("notes selections hidden by the filter", func() {
-			d.keys("space", "/", "beta", "enter")
-			Expect(d.view()).To(ContainSubstring("1 selected (1 hidden by the filter)"))
+			// given
+			session.keys("space")
+
+			// when
+			session.keys("/", "beta", "enter")
+
+			// then
+			Expect(session.view()).To(ContainSubstring("1 selected (1 hidden by the filter)"))
 		})
 
 		It("keeps a skill local only", func() {
-			d.keys("m", "down", "down", "enter")
-			Expect(d.view()).To(ContainSubstring("alpha is now managed (local only)"))
-			e, _ := lockfile().Get("alpha")
-			Expect(e.Source).To(BeEmpty())
+			// when
+			session.keys("m", "down", "down", "enter")
+
+			// then
+			Expect(session.view()).To(ContainSubstring("alpha is now managed (local only)"))
+			entry, _ := projectLock().Get("alpha")
+			Expect(entry.Source).To(BeEmpty())
 		})
 	})
 
-	It("warns about updates that would overwrite local changes and does not select them", func() {
-		in, err := a.Installer(d.m.env.target)
-		Expect(err).NotTo(HaveOccurred())
-		co, skills, err := a.Load(context.Background(), origin, "", false)
-		Expect(err).NotTo(HaveOccurred())
-		claude, _ := a.Agents.Get("claude-code")
-		_, err = in.Install(install.Request{Skill: skills[0], Checkout: co, Agents: []agent.Agent{claude}})
-		Expect(err).NotTo(HaveOccurred())
-		Expect(in.Lock.Save()).To(Succeed())
+	Context("with a locally modified skill that has an update", func() {
+		var notes string
 
-		notes := filepath.Join(project, ".claude", "skills", "alpha", "NOTES.md")
-		Expect(os.WriteFile(notes, []byte("mine"), 0o644)).To(Succeed())
-		Expect(testutil.Commit(repo, origin, map[string]string{
-			"skills/alpha/SKILL.md": testutil.SkillMD("alpha", "Versioned skill", "1.1.0"),
-		}, "bump")).To(Succeed())
+		BeforeEach(func() {
+			installer, err := application.Installer(session.m.env.target)
+			Expect(err).NotTo(HaveOccurred())
+			checkout, skills, err := application.Load(context.Background(), origin, "", false)
+			Expect(err).NotTo(HaveOccurred())
+			claude, _ := application.Agents.Get("claude-code")
+			_, err = installer.Install(install.Request{Skill: skills[0], Checkout: checkout, Agents: []agent.Agent{claude}})
+			Expect(err).NotTo(HaveOccurred())
+			Expect(installer.Lock.Save()).To(Succeed())
 
-		d.keys("down", "down", "down", "down", "enter") // Check for updates
-		v := d.view()
-		Expect(v).To(ContainSubstring("Warning: 1 skill(s) with updates were modified locally"))
-		Expect(v).To(ContainSubstring("[ ] alpha"))
-		Expect(v).To(ContainSubstring("locally modified"))
-		d.keys("enter") // nothing selected: nothing happens
-		Expect(notes).To(BeAnExistingFile())
+			notes = filepath.Join(project, ".claude", "skills", "alpha", "NOTES.md")
+			Expect(os.WriteFile(notes, []byte("mine"), 0o644)).To(Succeed())
+			commitAlpha("Versioned skill", "1.1.0", "bump")
+		})
 
-		d.keys("space", "enter") // explicitly selected: overwritten
-		Expect(d.view()).To(ContainSubstring("updated 1 skill(s)"))
-		Expect(notes).NotTo(BeAnExistingFile())
-	})
+		It("warns about updates that would overwrite local changes and does not select them", func() {
+			// when
+			session.keys("down", "down", "down", "down", "enter") // Check for updates
 
-	It("cancels the wizard when the target picker is closed", func() {
-		addRepo()
-		d.keys("enter", "esc")
-		Expect(d.view()).To(ContainSubstring("space select"))
-	})
+			// then
+			view := session.view()
+			Expect(view).To(ContainSubstring("Warning: 1 skill(s) with updates were modified locally"))
+			Expect(view).To(ContainSubstring("[ ] alpha"))
+			Expect(view).To(ContainSubstring("locally modified"))
+		})
 
-	It("filters lists", func() {
-		addRepo()
-		d.keys("/", "bet")
-		v := d.view()
-		Expect(v).To(ContainSubstring("beta"))
-		Expect(strings.Count(v, "alpha")).To(BeZero())
+		It("does not update the modified skill when nothing is selected", func() {
+			// given
+			session.keys("down", "down", "down", "down", "enter")
+
+			// when
+			session.keys("enter") // nothing selected: nothing happens
+
+			// then
+			Expect(notes).To(BeAnExistingFile())
+		})
+
+		It("overwrites the local changes of an explicitly selected skill", func() {
+			// given
+			session.keys("down", "down", "down", "down", "enter", "enter")
+
+			// when
+			session.keys("space", "enter") // explicitly selected: overwritten
+
+			// then
+			Expect(session.view()).To(ContainSubstring("updated 1 skill(s)"))
+			Expect(notes).NotTo(BeAnExistingFile())
+		})
 	})
 
 	Describe("favourites", func() {
 		favourites := func() []config.Favourite {
-			cfg, err := config.Load()
+			GinkgoHelper()
+			loaded, err := config.Load()
 			Expect(err).NotTo(HaveOccurred())
-			return cfg.FavouriteList()
+			return loaded.FavouriteList()
 		}
 		alpha := config.Favourite{Name: "alpha", Path: "skills/alpha"}
 
 		BeforeEach(func() { alpha.URL = origin })
 
-		It("marks and unmarks skills of a repository", func() {
+		It("marks skills of a repository", func() {
+			// given
 			addRepo()
-			d.keys("f")
-			Expect(d.view()).To(ContainSubstring("★ alpha"))
-			Expect(d.view()).To(ContainSubstring("added alpha to favourites"))
-			Expect(favourites()).To(Equal([]config.Favourite{alpha}))
-			Expect(a.Config.IsFavourite(origin, "skills/alpha")).To(BeTrue())
 
-			d.keys("f")
-			Expect(d.view()).NotTo(ContainSubstring("★"))
+			// when
+			session.keys("f")
+
+			// then
+			Expect(session.view()).To(ContainSubstring("★ alpha"))
+			Expect(session.view()).To(ContainSubstring("added alpha to favourites"))
+			Expect(favourites()).To(Equal([]config.Favourite{alpha}))
+			Expect(application.Config.IsFavourite(origin, "skills/alpha")).To(BeTrue())
+		})
+
+		It("unmarks skills of a repository", func() {
+			// given
+			addRepo()
+			session.keys("f")
+
+			// when
+			session.keys("f")
+
+			// then
+			Expect(session.view()).NotTo(ContainSubstring("★"))
 			Expect(favourites()).To(BeEmpty())
 		})
 
 		It("shows only favourites", func() {
+			// given
 			addRepo()
-			d.keys("down", "f", "F") // beta
-			v := d.view()
-			Expect(v).To(ContainSubstring("★ favourites only"))
-			Expect(v).To(ContainSubstring("★ beta"))
-			Expect(strings.Count(v, "alpha")).To(BeZero())
+			session.keys("down", "f") // beta
 
-			d.keys("f") // the last favourite
-			Expect(d.view()).To(ContainSubstring("no favourites here"))
+			// when
+			session.keys("F")
 
-			d.keys("F")
-			Expect(d.view()).To(ContainSubstring("alpha"))
-			Expect(d.view()).NotTo(ContainSubstring("★ favourites only"))
+			// then
+			view := session.view()
+			Expect(view).To(ContainSubstring("★ favourites only"))
+			Expect(view).To(ContainSubstring("★ beta"))
+			Expect(strings.Count(view, "alpha")).To(BeZero())
 		})
 
-		It("lists favourites from the menu and opens their repository", func() {
+		It("notes when no favourites are left to show", func() {
+			// given
 			addRepo()
-			d.keys("down", "f", "esc", "esc", "down", "down", "down", "enter") // beta, Favourite skills
-			v := d.view()
-			Expect(v).To(ContainSubstring("Favourite skills"))
-			Expect(v).To(ContainSubstring("beta"))
-			Expect(v).To(ContainSubstring("skills/beta"))
+			session.keys("down", "f", "F")
 
-			d.keys("enter")
-			Expect(d.view()).To(ContainSubstring("› [ ] ★ beta"))
-			d.keys("f", "esc") // unmarked on the skills screen
-			Expect(d.view()).To(ContainSubstring("no favourites yet"))
+			// when
+			session.keys("f") // the last favourite
+
+			// then
+			Expect(session.view()).To(ContainSubstring("no favourites here"))
+		})
+
+		It("shows all skills again", func() {
+			// given
+			addRepo()
+			session.keys("down", "f", "F", "f")
+
+			// when
+			session.keys("F")
+
+			// then
+			Expect(session.view()).To(ContainSubstring("alpha"))
+			Expect(session.view()).NotTo(ContainSubstring("★ favourites only"))
+		})
+
+		It("lists favourites from the menu", func() {
+			// given
+			addRepo()
+			session.keys("down", "f", "esc", "esc") // beta
+
+			// when
+			session.keys("down", "down", "down", "enter") // Favourite skills
+
+			// then
+			view := session.view()
+			Expect(view).To(ContainSubstring("Favourite skills"))
+			Expect(view).To(ContainSubstring("beta"))
+			Expect(view).To(ContainSubstring("skills/beta"))
+		})
+
+		It("opens the repository of a favourite", func() {
+			// given
+			addRepo()
+			session.keys("down", "f", "esc", "esc", "down", "down", "down", "enter")
+
+			// when
+			session.keys("enter")
+
+			// then
+			Expect(session.view()).To(ContainSubstring("› [ ] ★ beta"))
+		})
+
+		It("drops favourites unmarked on the skills screen from the list", func() {
+			// given
+			addRepo()
+			session.keys("down", "f", "esc", "esc", "down", "down", "down", "enter", "enter")
+
+			// when
+			session.keys("f", "esc") // unmarked on the skills screen
+
+			// then
+			Expect(session.view()).To(ContainSubstring("no favourites yet"))
 		})
 
 		It("removes favourites in the favourites list", func() {
-			Expect(a.Config.AddFavourite(alpha)).To(BeTrue())
-			Expect(a.Config.Save()).To(Succeed())
-			d.keys("down", "down", "down", "down", "down", "enter", "d") // Favourite skills
-			Expect(d.view()).To(ContainSubstring("removed alpha from favourites"))
+			// given
+			Expect(application.Config.AddFavourite(alpha)).To(BeTrue())
+			Expect(application.Config.Save()).To(Succeed())
+			session.keys("down", "down", "down", "down", "down", "enter") // Favourite skills
+
+			// when
+			session.keys("d")
+
+			// then
+			Expect(session.view()).To(ContainSubstring("removed alpha from favourites"))
 			Expect(favourites()).To(BeEmpty())
 		})
 
 		It("sorts the favourites list by name and leaves out the path of root skills", func() {
-			a.Config.AddFavourite(config.Favourite{Name: "zeta", URL: origin, Path: "."})
-			a.Config.AddFavourite(alpha)
-			Expect(a.Config.Save()).To(Succeed())
-			d.keys("down", "down", "down", "down", "down", "enter") // Favourite skills
-			v := d.view()
-			Expect(strings.Index(v, "alpha")).To(BeNumerically("<", strings.Index(v, "zeta")))
-			Expect(v).To(ContainSubstring("origin • skills/alpha"))
-			Expect(v).NotTo(ContainSubstring("origin • ."))
+			// given
+			application.Config.AddFavourite(config.Favourite{Name: "zeta", URL: origin, Path: "."})
+			application.Config.AddFavourite(alpha)
+			Expect(application.Config.Save()).To(Succeed())
+
+			// when
+			session.keys("down", "down", "down", "down", "down", "enter") // Favourite skills
+
+			// then
+			view := session.view()
+			Expect(strings.Index(view, "alpha")).To(BeNumerically("<", strings.Index(view, "zeta")))
+			Expect(view).To(ContainSubstring("origin • skills/alpha"))
+			Expect(view).NotTo(ContainSubstring("origin • ."))
 		})
 
-		It("marks search results and shows only favourites", func() {
-			Expect(testutil.SeedIndex(a.Config, os.Getenv(config.EnvCacheDir), registry.Repo{Name: "fixture/skills", URL: origin})).To(Succeed())
-			d.keys("down", "enter", "skill") // Search skills
-			Expect(d.view()).To(ContainSubstring("beta"))
-			d.send(tea.KeyMsg{Type: tea.KeyCtrlF})
-			Expect(favourites()).To(Equal([]config.Favourite{alpha}))
+		Context("searching the known repositories", func() {
+			BeforeEach(func() { seedIndex(fixtureRepo()) })
 
-			d.send(tea.KeyMsg{Type: tea.KeyCtrlO})
-			v := d.view()
-			Expect(v).To(ContainSubstring("★ alpha"))
-			Expect(v).NotTo(ContainSubstring("beta"))
-		})
+			It("finds the skills of the known repositories", func() {
+				// when
+				session.keys("down", "enter", "skill") // Search skills
 
-		It("shows favourites marked on a skills screen opened from the search", func() {
-			Expect(testutil.SeedIndex(a.Config, os.Getenv(config.EnvCacheDir), registry.Repo{Name: "fixture/skills", URL: origin})).To(Succeed())
-			d.keys("down", "enter", "beta", "enter") // Search skills, open beta
-			Expect(d.view()).To(ContainSubstring("› [ ] beta"))
-			d.keys("f", "esc")
-			Expect(d.view()).To(ContainSubstring("★ beta"))
+				// then
+				Expect(session.view()).To(ContainSubstring("beta"))
+			})
+
+			It("marks search results", func() {
+				// given
+				session.keys("down", "enter", "skill")
+
+				// when
+				session.send(tea.KeyMsg{Type: tea.KeyCtrlF})
+
+				// then
+				Expect(favourites()).To(Equal([]config.Favourite{alpha}))
+			})
+
+			It("shows only favourite search results", func() {
+				// given
+				session.keys("down", "enter", "skill")
+				session.send(tea.KeyMsg{Type: tea.KeyCtrlF})
+
+				// when
+				session.send(tea.KeyMsg{Type: tea.KeyCtrlO})
+
+				// then
+				view := session.view()
+				Expect(view).To(ContainSubstring("★ alpha"))
+				Expect(view).NotTo(ContainSubstring("beta"))
+			})
+
+			It("opens the repository of a search result", func() {
+				// when
+				session.keys("down", "enter", "beta", "enter") // Search skills, open beta
+
+				// then
+				Expect(session.view()).To(ContainSubstring("› [ ] beta"))
+			})
+
+			It("shows favourites marked on a skills screen opened from the search", func() {
+				// given
+				session.keys("down", "enter", "beta", "enter")
+
+				// when
+				session.keys("f", "esc")
+
+				// then
+				Expect(session.view()).To(ContainSubstring("★ beta"))
+			})
 		})
 
 		It("marks installed skills with a source only", func() {
-			Expect(testutil.WriteFiles(project, map[string]string{
-				".claude/skills/handmade/SKILL.md": testutil.SkillMD("handmade", "Copied manually", ""),
-			})).To(Succeed())
-			d.keys("down", "down", "down", "enter", "f") // Installed skills
-			Expect(d.view()).To(ContainSubstring("manage the skill with a source"))
+			// given
+			copyHandmade("")
+			openInstalled()
+
+			// when
+			session.keys("f")
+
+			// then
+			Expect(session.view()).To(ContainSubstring("manage the skill with a source"))
 			Expect(favourites()).To(BeEmpty())
 		})
 	})
 
 	Describe("bundles", func() {
 		saved := func(name string) config.Bundle {
-			cfg, err := config.Load()
+			GinkgoHelper()
+			loaded, err := config.Load()
 			Expect(err).NotTo(HaveOccurred())
-			b, _ := cfg.Bundle(name)
-			return b
+			bundle, _ := loaded.Bundle(name)
+			return bundle
 		}
 		// openBundles goes from the menu, with the cursor at "Add
 		// repository" as addRepo leaves it, to the bundles screen.
 		openBundles := func() {
-			d.keys("down", "down", "down", "down", "enter")
-			Expect(d.view()).To(ContainSubstring("Bundles"))
+			GinkgoHelper()
+			session.keys("down", "down", "down", "down", "enter")
+			Expect(session.view()).To(ContainSubstring("Bundles"))
+		}
+		// linkSource enters source in the import form of the bundles screen.
+		linkSource := func(source string) {
+			session.keys("i")
+			session.m.top().(*bundleFileScreen).form.inputs[0].SetValue(source)
 		}
 		alpha := config.BundleSkill{Name: "alpha", Path: "skills/alpha"}
 
 		BeforeEach(func() { alpha.URL = origin })
 
-		It("creates a bundle from skills of a repository and adds more to it", func() {
-			addRepo()
-			d.keys("b") // no bundles yet: asks for a name right away
-			Expect(d.view()).To(ContainSubstring("A bundle is a named collection"))
-			d.keys("bad name", "enter")
-			Expect(d.view()).To(ContainSubstring("invalid bundle name"))
-			for range "bad name" {
-				d.send(tea.KeyMsg{Type: tea.KeyBackspace})
-			}
-			d.keys("go-starter", "tab", "Go projects", "enter")
-			Expect(d.view()).To(ContainSubstring("added alpha to go-starter"))
-			Expect(saved("go-starter")).To(Equal(config.Bundle{Name: "go-starter", Description: "Go projects", Skills: []config.BundleSkill{alpha}}))
+		Context("creating a bundle from the skills of a repository", func() {
+			BeforeEach(func() { addRepo() })
 
-			d.keys("space", "down", "space", "b") // alpha and beta
-			Expect(d.view()).To(ContainSubstring("Add alpha, beta to which bundle?"))
-			Expect(d.view()).To(ContainSubstring("1 skill • Go projects"))
-			d.keys("enter") // the cursor starts on the existing bundle
-			Expect(d.view()).To(ContainSubstring("added 1 skill to go-starter (1 already in it)"))
-			Expect(saved("go-starter").Skills).To(HaveLen(2))
+			It("asks for a name right away when there are no bundles yet", func() {
+				// when
+				session.keys("b")
 
-			d.keys("esc", "esc")
-			openBundles()
-			Expect(d.view()).To(ContainSubstring("go-starter"))
-			Expect(d.view()).To(ContainSubstring("2 skills • Go projects"))
+				// then
+				Expect(session.view()).To(ContainSubstring("A bundle is a named collection"))
+			})
+
+			It("rejects an invalid bundle name", func() {
+				// given
+				session.keys("b")
+
+				// when
+				session.keys("bad name", "enter")
+
+				// then
+				Expect(session.view()).To(ContainSubstring("invalid bundle name"))
+			})
+
+			It("creates a bundle from a skill of a repository", func() {
+				// given
+				session.keys("b", "bad name", "enter")
+				for range "bad name" {
+					session.send(tea.KeyMsg{Type: tea.KeyBackspace})
+				}
+
+				// when
+				session.keys("go-starter", "tab", "Go projects", "enter")
+
+				// then
+				Expect(session.view()).To(ContainSubstring("added alpha to go-starter"))
+				Expect(saved("go-starter")).To(Equal(config.Bundle{Name: "go-starter", Description: "Go projects", Skills: []config.BundleSkill{alpha}}))
+			})
+
+			Context("with the bundle go-starter", func() {
+				BeforeEach(func() { session.keys("b", "go-starter", "tab", "Go projects", "enter") })
+
+				It("asks which bundle to add several skills to", func() {
+					// when
+					session.keys("space", "down", "space", "b") // alpha and beta
+
+					// then
+					Expect(session.view()).To(ContainSubstring("Add alpha, beta to which bundle?"))
+					Expect(session.view()).To(ContainSubstring("1 skill • Go projects"))
+				})
+
+				It("adds the skills that are not in the bundle yet", func() {
+					// given
+					session.keys("space", "down", "space", "b")
+
+					// when
+					session.keys("enter") // the cursor starts on the existing bundle
+
+					// then
+					Expect(session.view()).To(ContainSubstring("added 1 skill to go-starter (1 already in it)"))
+					Expect(saved("go-starter").Skills).To(HaveLen(2))
+				})
+
+				It("lists the bundle with its skills", func() {
+					// given
+					session.keys("space", "down", "space", "b", "enter")
+					session.keys("esc", "esc")
+
+					// when
+					session.keys("down", "down", "down", "down", "enter")
+
+					// then
+					Expect(session.view()).To(ContainSubstring("Bundles"))
+					Expect(session.view()).To(ContainSubstring("go-starter"))
+					Expect(session.view()).To(ContainSubstring("2 skills • Go projects"))
+				})
+			})
 		})
 
-		It("adds a pinned version from the versions screen", func() {
-			Expect(testutil.Commit(repo, origin, map[string]string{
-				"skills/alpha/SKILL.md": testutil.SkillMD("alpha", "Versioned skill", "2.0.0"),
-			}, "bump")).To(Succeed())
-			Expect(a.Config.CreateBundle(config.Bundle{Name: "go"})).To(Succeed())
-			Expect(a.Config.Save()).To(Succeed())
-			addRepo()
-			d.keys("v", "down", "b") // v1.0.0
-			Expect(d.view()).To(ContainSubstring("Add alpha to which bundle?"))
-			d.keys("enter")
-			Expect(d.view()).To(ContainSubstring("added alpha to go"))
-			skills := saved("go").Skills
-			Expect(skills).To(HaveLen(1))
-			Expect(skills[0].Version).To(Equal("1.0.0"))
+		Context("adding a version of a skill", func() {
+			BeforeEach(func() {
+				commitAlpha("Versioned skill", "2.0.0", "bump")
+				Expect(application.Config.CreateBundle(config.Bundle{Name: "go"})).To(Succeed())
+				Expect(application.Config.Save()).To(Succeed())
+				addRepo()
+				session.keys("v", "down") // v1.0.0
+			})
 
-			d.keys("up", "b", "enter") // the latest version removes the pin
-			Expect(d.view()).To(ContainSubstring("updated alpha in go"))
-			Expect(saved("go").Skills).To(Equal([]config.BundleSkill{alpha}), "the default branch is stored as no ref, as on the skills screen")
+			It("asks which bundle to add the version to", func() {
+				// when
+				session.keys("b")
 
-			d.keys("esc", "b", "enter") // the same skill from the skills screen
-			Expect(d.view()).To(ContainSubstring("alpha is already in go"))
+				// then
+				Expect(session.view()).To(ContainSubstring("Add alpha to which bundle?"))
+			})
+
+			It("adds a pinned version from the versions screen", func() {
+				// given
+				session.keys("b")
+
+				// when
+				session.keys("enter")
+
+				// then
+				Expect(session.view()).To(ContainSubstring("added alpha to go"))
+				skills := saved("go").Skills
+				Expect(skills).To(HaveLen(1))
+				Expect(skills[0].Version).To(Equal("1.0.0"))
+			})
+
+			It("removes the pin when the latest version is added", func() {
+				// given
+				session.keys("b", "enter")
+
+				// when
+				session.keys("up", "b", "enter") // the latest version removes the pin
+
+				// then
+				Expect(session.view()).To(ContainSubstring("updated alpha in go"))
+				Expect(saved("go").Skills).To(Equal([]config.BundleSkill{alpha}), "the default branch is stored as no ref, as on the skills screen")
+			})
+
+			It("finds the same skill added from the skills screen in the bundle", func() {
+				// given
+				session.keys("b", "enter", "up", "b", "enter")
+
+				// when
+				session.keys("esc", "b", "enter") // the same skill from the skills screen
+
+				// then
+				Expect(session.view()).To(ContainSubstring("alpha is already in go"))
+			})
 		})
 
-		It("opens a bundle and installs it", func() {
-			Expect(testutil.Commit(repo, origin, map[string]string{
-				"skills/alpha/SKILL.md": testutil.SkillMD("alpha", "Versioned skill", "2.0.0"),
-			}, "bump")).To(Succeed())
-			pinned := alpha
-			pinned.Version = "1.0.0"
-			Expect(a.Config.AddToBundle("go", pinned)).To(Equal(config.BundleAdded))
-			Expect(a.Config.AddToBundle("go", config.BundleSkill{Name: "beta", URL: origin, Path: "skills/beta"})).To(Equal(config.BundleAdded))
-			Expect(a.Config.AddToBundle("go", config.BundleSkill{Name: "gone", URL: origin, Path: "skills/gone"})).To(Equal(config.BundleAdded))
-			Expect(a.Config.Save()).To(Succeed())
+		Context("with a bundle of a pinned, an unversioned and a missing skill", func() {
+			BeforeEach(func() {
+				commitAlpha("Versioned skill", "2.0.0", "bump")
+				pinned := alpha
+				pinned.Version = "1.0.0"
+				Expect(application.Config.AddToBundle("go", pinned)).To(Equal(config.BundleAdded))
+				Expect(application.Config.AddToBundle("go", config.BundleSkill{Name: "beta", URL: origin, Path: "skills/beta"})).To(Equal(config.BundleAdded))
+				Expect(application.Config.AddToBundle("go", config.BundleSkill{Name: "gone", URL: origin, Path: "skills/gone"})).To(Equal(config.BundleAdded))
+				Expect(application.Config.Save()).To(Succeed())
 
-			d.keys("down", "down")
-			openBundles()
-			d.keys("enter")
-			v := d.view()
-			Expect(v).To(ContainSubstring("pinned at 1.0.0"))
-			Expect(v).To(ContainSubstring("latest: no version"))
-			Expect(v).To(ContainSubstring("skill gone not found"))
+				session.keys("down", "down")
+				openBundles()
+			})
 
-			d.keys("enter")
-			Expect(d.view()).To(ContainSubstring("Where should skills be installed?"))
-			d.keys("enter", "enter", "enter") // Project, prefilled directory, agents
-			Expect(d.view()).To(ContainSubstring("Installing bundle go (2 skills)"))
-			Expect(d.view()).To(ContainSubstring("How should updates be tracked?"))
-			d.keys("enter") // version, otherwise hash
-			v = d.view()
-			Expect(v).To(MatchRegexp(`alpha\s+pinned at 1.0.0`))
-			Expect(v).To(MatchRegexp(`beta\s+Track content hash`))
-			d.keys("enter")
-			Expect(d.view()).To(ContainSubstring("✓ alpha"))
-			Expect(d.view()).To(ContainSubstring("✓ beta"))
-			d.keys("enter")
-			Expect(d.view()).To(ContainSubstring("left out 1 skill that could not be loaded"))
+			It("opens a bundle", func() {
+				// when
+				session.keys("enter")
 
-			e, _ := lockfile().Get("alpha")
-			Expect(e.Pinned).To(BeTrue())
-			Expect(e.Version).To(Equal("1.0.0"))
-			Expect(e.Bundles).To(Equal([]string{"go"}))
-			e, _ = lockfile().Get("beta")
-			Expect(e.Tracking).To(Equal(lock.TrackHash))
-			Expect(e.Bundles).To(Equal([]string{"go"}))
+				// then
+				view := session.view()
+				Expect(view).To(ContainSubstring("pinned at 1.0.0"))
+				Expect(view).To(ContainSubstring("latest: no version"))
+				Expect(view).To(ContainSubstring("skill gone not found"))
+			})
+
+			It("asks where to install the bundle", func() {
+				// given
+				session.keys("enter")
+
+				// when
+				session.keys("enter")
+
+				// then
+				Expect(session.view()).To(ContainSubstring("Where should skills be installed?"))
+			})
+
+			It("installs the skills of the bundle that could be loaded", func() {
+				// given
+				session.keys("enter", "enter")
+
+				// when
+				session.keys("enter", "enter", "enter") // Project, prefilled directory, agents
+
+				// then
+				Expect(session.view()).To(ContainSubstring("Installing bundle go (2 skills)"))
+				Expect(session.view()).To(ContainSubstring("How should updates be tracked?"))
+			})
+
+			It("keeps the pins of the bundle and tracks the other skills by the policy", func() {
+				// given
+				session.keys("enter", "enter", "enter", "enter", "enter")
+
+				// when
+				session.keys("enter") // version, otherwise hash
+
+				// then
+				view := session.view()
+				Expect(view).To(MatchRegexp(`alpha\s+pinned at 1.0.0`))
+				Expect(view).To(MatchRegexp(`beta\s+Track content hash`))
+			})
+
+			It("installs the bundle", func() {
+				// given
+				session.keys("enter", "enter", "enter", "enter", "enter", "enter")
+
+				// when
+				session.keys("enter")
+
+				// then
+				Expect(session.view()).To(ContainSubstring("✓ alpha"))
+				Expect(session.view()).To(ContainSubstring("✓ beta"))
+			})
+
+			It("reports the skills left out and records the bundle of the installed ones", func() {
+				// given
+				session.keys("enter", "enter", "enter", "enter", "enter", "enter", "enter")
+
+				// when
+				session.keys("enter")
+
+				// then
+				Expect(session.view()).To(ContainSubstring("left out 1 skill that could not be loaded"))
+				entry, _ := projectLock().Get("alpha")
+				Expect(entry.Pinned).To(BeTrue())
+				Expect(entry.Version).To(Equal("1.0.0"))
+				Expect(entry.Bundles).To(Equal([]string{"go"}))
+				entry, _ = projectLock().Get("beta")
+				Expect(entry.Tracking).To(Equal(lock.TrackHash))
+				Expect(entry.Bundles).To(Equal([]string{"go"}))
+			})
 		})
 
-		It("removes skills from a bundle and deletes bundles", func() {
-			Expect(a.Config.AddToBundle("go", alpha)).To(Equal(config.BundleAdded))
-			Expect(a.Config.Save()).To(Succeed())
-			d.keys("down", "down")
-			openBundles()
-			d.keys("enter", "d")
-			Expect(d.view()).To(ContainSubstring("removed alpha from go"))
-			Expect(d.view()).To(ContainSubstring("no skills yet"))
-			Expect(saved("go").Skills).To(BeEmpty())
+		Context("with a bundle of one skill", func() {
+			BeforeEach(func() {
+				Expect(application.Config.AddToBundle("go", alpha)).To(Equal(config.BundleAdded))
+				Expect(application.Config.Save()).To(Succeed())
+				session.keys("down", "down")
+				openBundles()
+			})
 
-			d.keys("esc")
-			Expect(d.view()).To(ContainSubstring("0 skills"))
-			d.keys("d")
-			Expect(d.view()).To(ContainSubstring("Delete bundle go?"))
-			d.keys("n")
-			Expect(saved("go").Name).To(Equal("go"))
-			d.keys("d", "y")
-			Expect(d.view()).To(ContainSubstring("deleted go"))
-			Expect(d.view()).To(ContainSubstring("no bundles yet"))
-			Expect(saved("go").Name).To(BeEmpty())
+			It("removes skills from a bundle", func() {
+				// given
+				session.keys("enter")
+
+				// when
+				session.keys("d")
+
+				// then
+				Expect(session.view()).To(ContainSubstring("removed alpha from go"))
+				Expect(session.view()).To(ContainSubstring("no skills yet"))
+				Expect(saved("go").Skills).To(BeEmpty())
+			})
+
+			It("lists the emptied bundle", func() {
+				// given
+				session.keys("enter", "d")
+
+				// when
+				session.keys("esc")
+
+				// then
+				Expect(session.view()).To(ContainSubstring("0 skills"))
+			})
+
+			It("asks before deleting a bundle", func() {
+				// given
+				session.keys("enter", "d", "esc")
+
+				// when
+				session.keys("d")
+
+				// then
+				Expect(session.view()).To(ContainSubstring("Delete bundle go?"))
+			})
+
+			It("keeps the bundle when deleting is declined", func() {
+				// given
+				session.keys("enter", "d", "esc", "d")
+
+				// when
+				session.keys("n")
+
+				// then
+				Expect(saved("go").Name).To(Equal("go"))
+			})
+
+			It("deletes bundles", func() {
+				// given
+				session.keys("enter", "d", "esc", "d", "n")
+
+				// when
+				session.keys("d", "y")
+
+				// then
+				Expect(session.view()).To(ContainSubstring("deleted go"))
+				Expect(session.view()).To(ContainSubstring("no bundles yet"))
+				Expect(saved("go").Name).To(BeEmpty())
+			})
 		})
 
-		It("extends bundles and excludes inherited skills", func() {
-			beta := config.BundleSkill{Name: "beta", URL: origin, Path: "skills/beta"}
-			Expect(a.Config.AddToBundle("base", alpha)).To(Equal(config.BundleAdded))
-			Expect(a.Config.AddToBundle("base", beta)).To(Equal(config.BundleAdded))
-			Expect(a.Config.Save()).To(Succeed())
-			d.keys("down", "down")
-			openBundles()
-			d.keys("n", "go", "tab", "tab", "base, typo", "enter")
-			Expect(d.flatView()).To(ContainSubstring("bundle go: go extends typo"), "parents are read before saving, as the CLI does")
-			Expect(saved("go").Name).To(BeEmpty())
-			d.keys("ctrl+u", "base", "enter")
-			Expect(d.view()).To(ContainSubstring("created go"))
-			Expect(saved("go").Extends).To(Equal([]config.BundleRef{{Bundle: "base"}}))
-			d.keys("down", "e", "tab", "Go services", "enter")
-			Expect(d.view()).To(ContainSubstring("saved go"))
-			Expect(saved("go").Description).To(Equal("Go services"))
-			Expect(d.flatView()).To(ContainSubstring("0 skills • extends base"))
-			d.keys("e", "tab", "tab", "ctrl+u", "go", "enter")
-			Expect(d.view()).To(ContainSubstring("cannot extend itself"))
-			d.keys("esc")
+		Context("extending a bundle", func() {
+			// The steps of the walk through extending a bundle, in order.
+			var (
+				createWithTypo = []string{"n", "go", "tab", "tab", "base, typo", "enter"}
+				fixParents     = []string{"ctrl+u", "base", "enter"}
+				describeGo     = []string{"down", "e", "tab", "Go services", "enter"}
+				extendItself   = []string{"e", "tab", "tab", "ctrl+u", "go", "enter"}
+			)
 
-			d.keys("enter") // open go
-			Expect(d.flatView()).To(ContainSubstring("2 skills • extends base"))
-			Expect(d.flatView()).To(ContainSubstring("from base"))
-			d.keys("d")
-			Expect(d.view()).To(ContainSubstring("excluded alpha (from base)"))
-			Expect(saved("go").Exclude).To(Equal([]config.BundleExclude{{Name: "alpha"}}))
-			Expect(d.view()).To(ContainSubstring("excluded"))
-			Expect(d.flatView()).To(ContainSubstring("1 skill • extends base"))
+			BeforeEach(func() {
+				beta := config.BundleSkill{Name: "beta", URL: origin, Path: "skills/beta"}
+				Expect(application.Config.AddToBundle("base", alpha)).To(Equal(config.BundleAdded))
+				Expect(application.Config.AddToBundle("base", beta)).To(Equal(config.BundleAdded))
+				Expect(application.Config.Save()).To(Succeed())
+				session.keys("down", "down")
+				openBundles()
+			})
 
-			d.keys("enter")
-			Expect(d.view()).To(ContainSubstring("Where should skills be installed?"))
-			d.keys("enter", "enter", "enter", "enter", "enter")
-			Expect(d.view()).To(ContainSubstring("✓ beta"))
-			Expect(d.view()).NotTo(ContainSubstring("✓ alpha"))
-			d.keys("enter")
-			_, ok := lockfile().Get("alpha")
-			Expect(ok).To(BeFalse(), "excluded skills are not installed")
-			e, _ := lockfile().Get("beta")
-			Expect(e.Bundles).To(Equal([]string{"go"}))
+			It("reads the parents before saving a bundle", func() {
+				// when
+				session.keys(createWithTypo...)
 
-			d.keys("end", "d") // the excluded row is last
-			Expect(d.view()).To(ContainSubstring("included alpha again"))
-			Expect(saved("go").Exclude).To(BeEmpty())
+				// then
+				Expect(session.flatView()).To(ContainSubstring("bundle go: go extends typo"), "parents are read before saving, as the CLI does")
+				Expect(saved("go").Name).To(BeEmpty())
+			})
+
+			It("creates a bundle that extends another", func() {
+				// given
+				session.keys(createWithTypo...)
+
+				// when
+				session.keys(fixParents...)
+
+				// then
+				Expect(session.view()).To(ContainSubstring("created go"))
+				Expect(saved("go").Extends).To(Equal([]config.BundleRef{{Bundle: "base"}}))
+			})
+
+			It("edits a bundle that extends another", func() {
+				// given
+				session.keys(createWithTypo...)
+				session.keys(fixParents...)
+
+				// when
+				session.keys(describeGo...)
+
+				// then
+				Expect(session.view()).To(ContainSubstring("saved go"))
+				Expect(saved("go").Description).To(Equal("Go services"))
+				Expect(session.flatView()).To(ContainSubstring("0 skills • extends base"))
+			})
+
+			It("rejects a bundle that extends itself", func() {
+				// given
+				session.keys(createWithTypo...)
+				session.keys(fixParents...)
+				session.keys(describeGo...)
+
+				// when
+				session.keys(extendItself...)
+
+				// then
+				Expect(session.view()).To(ContainSubstring("cannot extend itself"))
+			})
+
+			Context("with the bundle go extending base", func() {
+				BeforeEach(func() {
+					session.keys(createWithTypo...)
+					session.keys(fixParents...)
+					session.keys(describeGo...)
+					session.keys(extendItself...)
+					session.keys("esc")
+				})
+
+				It("lists the skills a bundle inherits", func() {
+					// when
+					session.keys("enter") // open go
+
+					// then
+					Expect(session.flatView()).To(ContainSubstring("2 skills • extends base"))
+					Expect(session.flatView()).To(ContainSubstring("from base"))
+				})
+
+				It("excludes inherited skills", func() {
+					// given
+					session.keys("enter")
+
+					// when
+					session.keys("d")
+
+					// then
+					Expect(session.view()).To(ContainSubstring("excluded alpha (from base)"))
+					Expect(saved("go").Exclude).To(Equal([]config.BundleExclude{{Name: "alpha"}}))
+					Expect(session.view()).To(ContainSubstring("excluded"))
+					Expect(session.flatView()).To(ContainSubstring("1 skill • extends base"))
+				})
+
+				It("asks where to install a bundle with an excluded skill", func() {
+					// given
+					session.keys("enter", "d")
+
+					// when
+					session.keys("enter")
+
+					// then
+					Expect(session.view()).To(ContainSubstring("Where should skills be installed?"))
+				})
+
+				It("installs the inherited skills that are not excluded", func() {
+					// given
+					session.keys("enter", "d", "enter")
+
+					// when
+					session.keys("enter", "enter", "enter", "enter", "enter")
+
+					// then
+					Expect(session.view()).To(ContainSubstring("✓ beta"))
+					Expect(session.view()).NotTo(ContainSubstring("✓ alpha"))
+				})
+
+				It("records the bundle of the inherited skills and not the excluded ones", func() {
+					// given
+					session.keys("enter", "d", "enter", "enter", "enter", "enter", "enter", "enter")
+
+					// when
+					session.keys("enter")
+
+					// then
+					_, ok := projectLock().Get("alpha")
+					Expect(ok).To(BeFalse(), "excluded skills are not installed")
+					entry, _ := projectLock().Get("beta")
+					Expect(entry.Bundles).To(Equal([]string{"go"}))
+				})
+
+				It("includes an excluded skill again", func() {
+					// given
+					session.keys("enter", "d", "enter", "enter", "enter", "enter", "enter", "enter", "enter")
+
+					// when
+					session.keys("end", "d") // the excluded row is last
+
+					// then
+					Expect(session.view()).To(ContainSubstring("included alpha again"))
+					Expect(saved("go").Exclude).To(BeEmpty())
+				})
+			})
 		})
 
-		It("creates, edits, exports and imports bundles", func() {
-			d.keys("down", "down")
-			openBundles()
-			d.keys("n", "web", "enter")
-			Expect(d.view()).To(ContainSubstring("created web"))
-			d.keys("e")
-			Expect(d.view()).To(ContainSubstring("Edit bundle"))
-			d.keys("-ui", "tab", "Frontend", "enter")
-			Expect(d.view()).To(ContainSubstring("saved web-ui"))
-			Expect(saved("web-ui").Description).To(Equal("Frontend"))
-			Expect(a.Config.AddToBundle("web-ui", alpha)).To(Equal(config.BundleAdded))
-			Expect(a.Config.Save()).To(Succeed())
+		Context("on the bundles screen", func() {
+			BeforeEach(func() {
+				session.keys("down", "down")
+				openBundles()
+			})
 
-			d.keys("x")
-			file := filepath.Join(project, "web-ui.bundle.yaml")
-			// Temporary paths can be longer than the view is wide, so the path is
-			// checked on the form rather than on the screen.
-			Expect(d.m.top().(*bundleFileScreen).form.value(0)).To(Equal(file))
-			d.keys("enter")
-			Expect(d.view()).To(ContainSubstring("exported web-ui to "))
-			Expect(file).To(BeAnExistingFile())
+			It("creates bundles", func() {
+				// when
+				session.keys("n", "web", "enter")
 
-			d.keys("i", file, "enter")
-			Expect(d.view()).To(ContainSubstring("bundle already exists: web-ui; enter another name"))
-			d.keys("tab", "copy", "enter")
-			Expect(d.view()).To(ContainSubstring("imported copy (1 skill)"))
-			Expect(saved("copy").Skills).To(Equal(saved("web-ui").Skills))
+				// then
+				Expect(session.view()).To(ContainSubstring("created web"))
+			})
+
+			It("opens a bundle for editing", func() {
+				// given
+				session.keys("n", "web", "enter")
+
+				// when
+				session.keys("e")
+
+				// then
+				Expect(session.view()).To(ContainSubstring("Edit bundle"))
+			})
+
+			It("edits bundles", func() {
+				// given
+				session.keys("n", "web", "enter", "e")
+
+				// when
+				session.keys("-ui", "tab", "Frontend", "enter")
+
+				// then
+				Expect(session.view()).To(ContainSubstring("saved web-ui"))
+				Expect(saved("web-ui").Description).To(Equal("Frontend"))
+			})
+
+			Context("with the bundle web-ui", func() {
+				var file string
+
+				BeforeEach(func() {
+					session.keys("n", "web", "enter", "e", "-ui", "tab", "Frontend", "enter")
+					Expect(application.Config.AddToBundle("web-ui", alpha)).To(Equal(config.BundleAdded))
+					Expect(application.Config.Save()).To(Succeed())
+					file = filepath.Join(project, "web-ui.bundle.yaml")
+				})
+
+				It("proposes a file in the project to export to", func() {
+					// when
+					session.keys("x")
+
+					// then
+					// Temporary paths can be longer than the view is wide, so the path is
+					// checked on the form rather than on the screen.
+					Expect(session.m.top().(*bundleFileScreen).form.value(0)).To(Equal(file))
+				})
+
+				It("exports bundles", func() {
+					// given
+					session.keys("x")
+
+					// when
+					session.keys("enter")
+
+					// then
+					Expect(session.view()).To(ContainSubstring("exported web-ui to "))
+					Expect(file).To(BeAnExistingFile())
+				})
+
+				It("asks for another name when an imported bundle exists", func() {
+					// given
+					session.keys("x", "enter")
+
+					// when
+					session.keys("i", file, "enter")
+
+					// then
+					Expect(session.view()).To(ContainSubstring("bundle already exists: web-ui; enter another name"))
+				})
+
+				It("imports bundles", func() {
+					// given
+					session.keys("x", "enter", "i", file, "enter")
+
+					// when
+					session.keys("tab", "copy", "enter")
+
+					// then
+					Expect(session.view()).To(ContainSubstring("imported copy (1 skill)"))
+					Expect(saved("copy").Skills).To(Equal(saved("web-ui").Skills))
+				})
+			})
 		})
 
-		It("links a bundle repository and installs its skills", func() {
-			bundleDir := filepath.Join(filepath.Dir(origin), "team-bundle")
-			_, err := testutil.InitRepo(bundleDir, map[string]string{
-				".bundle.json": `{"name": "team", "skills": [{"name": "ours", "path": "skills/ours"},
+		Context("with a bundle repository", func() {
+			var bundleDir string
+
+			BeforeEach(func() {
+				bundleDir = filepath.Join(filepath.Dir(origin), "team-bundle")
+				_, err := testutil.InitRepo(bundleDir, map[string]string{
+					".bundle.json": `{"name": "team", "skills": [{"name": "ours", "path": "skills/ours"},
 					{"name": "beta", "source": "` + filepath.ToSlash(origin) + `", "path": "skills/beta"}]}`,
-				"skills/ours/SKILL.md": testutil.SkillMD("ours", "Our skill", "1.0.0"),
+					"skills/ours/SKILL.md": testutil.SkillMD("ours", "Our skill", "1.0.0"),
+				})
+				Expect(err).NotTo(HaveOccurred())
+				session.keys("down", "down")
+				openBundles()
 			})
-			Expect(err).NotTo(HaveOccurred())
 
-			d.keys("down", "down")
-			openBundles()
-			d.keys("i", "not a source", "enter")
-			Expect(d.view()).To(ContainSubstring("neither a file nor a bundle repository"))
-			d.m.top().(*bundleFileScreen).form.inputs[0].SetValue(bundleDir)
-			d.keys("enter")
-			Expect(d.view()).To(ContainSubstring("imported team from team-bundle (2 skills)"))
-			Expect(saved("team")).To(Equal(config.Bundle{Name: "team", Source: bundleDir}))
-			Expect(d.view()).To(ContainSubstring("from team-bundle"))
+			It("rejects a source that is neither a file nor a bundle repository", func() {
+				// when
+				session.keys("i", "not a source", "enter")
 
-			d.keys("enter")
-			v := d.view()
-			Expect(v).To(ContainSubstring("2 skills from team-bundle"))
-			Expect(v).To(ContainSubstring("team-bundle • skills/ours"))
-			d.keys("d")
-			Expect(d.view()).To(ContainSubstring("linked bundle team comes from team-bundle"))
+				// then
+				Expect(session.view()).To(ContainSubstring("neither a file nor a bundle repository"))
+			})
 
-			d.keys("enter")
-			Expect(d.view()).To(ContainSubstring("Where should skills be installed?"))
-			d.keys("enter", "enter", "enter") // Project, prefilled directory, agents
-			Expect(d.view()).To(ContainSubstring("Installing bundle team (2 skills)"))
-			d.keys("enter", "enter") // tracking, install
-			Expect(d.view()).To(ContainSubstring("✓ ours"))
-			e, ok := lockfile().Get("ours")
-			Expect(ok).To(BeTrue())
-			Expect(e.Source).To(Equal(bundleDir))
-			Expect(e.Bundles).To(Equal([]string{"team"}))
+			It("links a bundle repository", func() {
+				// given
+				session.keys("i", "not a source", "enter")
+				session.m.top().(*bundleFileScreen).form.inputs[0].SetValue(bundleDir)
 
-			By("not offering linked bundles to add skills to")
-			Expect(a.Config.CreateBundle(config.Bundle{Name: "go"})).To(Succeed())
-			picker := newBundlePicker(d.m.env, []config.BundleSkill{alpha}, func(string) {})
-			Expect(picker.View()).To(ContainSubstring("go"))
-			Expect(picker.View()).NotTo(ContainSubstring("team"))
+				// when
+				session.keys("enter")
+
+				// then
+				Expect(session.view()).To(ContainSubstring("imported team from team-bundle (2 skills)"))
+				Expect(saved("team")).To(Equal(config.Bundle{Name: "team", Source: bundleDir}))
+				Expect(session.view()).To(ContainSubstring("from team-bundle"))
+			})
+
+			Context("linked", func() {
+				BeforeEach(func() {
+					linkSource(bundleDir)
+					session.keys("enter")
+				})
+
+				It("lists the skills of a linked bundle", func() {
+					// when
+					session.keys("enter")
+
+					// then
+					view := session.view()
+					Expect(view).To(ContainSubstring("2 skills from team-bundle"))
+					Expect(view).To(ContainSubstring("team-bundle • skills/ours"))
+				})
+
+				It("keeps the skills of a linked bundle in its repository", func() {
+					// given
+					session.keys("enter")
+
+					// when
+					session.keys("d")
+
+					// then
+					Expect(session.view()).To(ContainSubstring("linked bundle team comes from team-bundle"))
+				})
+
+				It("asks where to install a linked bundle", func() {
+					// given
+					session.keys("enter", "d")
+
+					// when
+					session.keys("enter")
+
+					// then
+					Expect(session.view()).To(ContainSubstring("Where should skills be installed?"))
+				})
+
+				It("installs the skills of a linked bundle", func() {
+					// given
+					session.keys("enter", "d", "enter")
+
+					// when
+					session.keys("enter", "enter", "enter") // Project, prefilled directory, agents
+
+					// then
+					Expect(session.view()).To(ContainSubstring("Installing bundle team (2 skills)"))
+				})
+
+				It("installs the skills of a linked bundle from its repository", func() {
+					// given
+					session.keys("enter", "d", "enter", "enter", "enter", "enter")
+
+					// when
+					session.keys("enter", "enter") // tracking, install
+
+					// then
+					Expect(session.view()).To(ContainSubstring("✓ ours"))
+					entry, ok := projectLock().Get("ours")
+					Expect(ok).To(BeTrue())
+					Expect(entry.Source).To(Equal(bundleDir))
+					Expect(entry.Bundles).To(Equal([]string{"team"}))
+				})
+
+				It("does not offer linked bundles to add skills to", func() {
+					// given
+					Expect(application.Config.CreateBundle(config.Bundle{Name: "go"})).To(Succeed())
+					picker := newBundlePicker(session.m.env, []config.BundleSkill{alpha}, func(string) {})
+
+					// when
+					view := picker.View()
+
+					// then
+					Expect(view).To(ContainSubstring("go"))
+					Expect(view).NotTo(ContainSubstring("team"))
+				})
+			})
 		})
 
-		It("picks the bundles to link from a repository that defines several", func() {
-			bundleDir := filepath.Join(filepath.Dir(origin), "bundles")
-			_, err := testutil.InitRepo(bundleDir, map[string]string{
-				".bundle.yaml": "bundles:\n" +
-					"  - {name: go, skills: [{name: ours, path: skills/ours}]}\n" +
-					"  - {name: web, skills: [{name: ours, path: skills/ours}]}\n" +
-					"  - {name: docs, skills: []}\n",
-				"skills/ours/SKILL.md": testutil.SkillMD("ours", "Our skill", "1.0.0"),
+		Context("with a repository that defines several bundles", func() {
+			var bundleDir string
+
+			BeforeEach(func() {
+				bundleDir = filepath.Join(filepath.Dir(origin), "bundles")
+				_, err := testutil.InitRepo(bundleDir, map[string]string{
+					".bundle.yaml": "bundles:\n" +
+						"  - {name: go, skills: [{name: ours, path: skills/ours}]}\n" +
+						"  - {name: web, skills: [{name: ours, path: skills/ours}]}\n" +
+						"  - {name: docs, skills: []}\n",
+					"skills/ours/SKILL.md": testutil.SkillMD("ours", "Our skill", "1.0.0"),
+				})
+				Expect(err).NotTo(HaveOccurred())
+				Expect(application.Config.CreateBundle(config.Bundle{Name: "docs"})).To(Succeed())
+				Expect(application.Config.Save()).To(Succeed())
+				session.keys("down", "down")
+				openBundles()
 			})
-			Expect(err).NotTo(HaveOccurred())
-			Expect(a.Config.CreateBundle(config.Bundle{Name: "docs"})).To(Succeed())
-			Expect(a.Config.Save()).To(Succeed())
 
-			d.keys("down", "down")
-			openBundles()
-			d.keys("i")
-			d.m.top().(*bundleFileScreen).form.inputs[0].SetValue(bundleDir + "#web")
-			d.keys("enter")
-			Expect(d.view()).To(ContainSubstring("imported web from bundles#web (1 skill)"))
-			Expect(saved("web")).To(Equal(config.Bundle{Name: "web", Source: bundleDir, RepoBundle: "web"}))
+			It("links the bundle named in the source", func() {
+				// given
+				linkSource(bundleDir + "#web")
 
-			d.keys("i")
-			d.m.top().(*bundleFileScreen).form.inputs[0].SetValue(bundleDir)
-			d.keys("enter")
-			v := d.view()
-			Expect(v).To(ContainSubstring("bundles defines 3 bundles. Which should be linked?"))
-			Expect(v).To(MatchRegexp(`docs.*name taken`))
-			d.keys("space", "down", "space", "enter") // go and web
-			Expect(d.view()).To(ContainSubstring("bundle already exists: web"))
-			d.keys("space", "enter") // go only
-			Expect(d.view()).To(ContainSubstring("imported go from bundles#go (1 skill)"))
-			Expect(saved("go").RepoBundle).To(Equal("go"))
+				// when
+				session.keys("enter")
 
-			By("installing a bundle of the repository")
-			d.keys("/", "go", "enter", "enter")
-			Expect(d.view()).To(ContainSubstring("1 skill from bundles#go"))
+				// then
+				Expect(session.view()).To(ContainSubstring("imported web from bundles#web (1 skill)"))
+				Expect(saved("web")).To(Equal(config.Bundle{Name: "web", Source: bundleDir, RepoBundle: "web"}))
+			})
+
+			Context("with web linked", func() {
+				BeforeEach(func() {
+					linkSource(bundleDir + "#web")
+					session.keys("enter")
+				})
+
+				It("asks which bundles to link", func() {
+					// given
+					linkSource(bundleDir)
+
+					// when
+					session.keys("enter")
+
+					// then
+					view := session.view()
+					Expect(view).To(ContainSubstring("bundles defines 3 bundles. Which should be linked?"))
+					Expect(view).To(MatchRegexp(`docs.*name taken`))
+				})
+
+				It("rejects picking a bundle that exists", func() {
+					// given
+					linkSource(bundleDir)
+					session.keys("enter")
+
+					// when
+					session.keys("space", "down", "space", "enter") // go and web
+
+					// then
+					Expect(session.view()).To(ContainSubstring("bundle already exists: web"))
+				})
+
+				It("links the bundles picked", func() {
+					// given
+					linkSource(bundleDir)
+					session.keys("enter", "space", "down", "space", "enter")
+
+					// when
+					session.keys("space", "enter") // go only
+
+					// then
+					Expect(session.view()).To(ContainSubstring("imported go from bundles#go (1 skill)"))
+					Expect(saved("go").RepoBundle).To(Equal("go"))
+				})
+
+				It("opens a bundle of the repository", func() {
+					// given
+					linkSource(bundleDir)
+					session.keys("enter", "space", "down", "space", "enter", "space", "enter")
+
+					// when
+					session.keys("/", "go", "enter", "enter")
+
+					// then
+					Expect(session.view()).To(ContainSubstring("1 skill from bundles#go"))
+				})
+			})
 		})
 
-		It("saves the installed skills as a bundle and adds single ones", func() {
-			addRepo()
-			d.keys("a", "enter", "enter", "enter", "enter", "enter", "enter", "enter") // install alpha and beta
-			Expect(testutil.WriteFiles(project, map[string]string{
-				".claude/skills/handmade/SKILL.md": testutil.SkillMD("handmade", "Copied manually", ""),
-			})).To(Succeed())
-			d.keys("esc", "esc", "down", "enter") // Installed skills
-			Expect(d.view()).To(ContainSubstring("handmade"))
+		Context("with installed skills", func() {
+			BeforeEach(func() {
+				addRepo()
+				session.keys("a", "enter", "enter", "enter", "enter", "enter", "enter", "enter") // install alpha and beta
+				copyHandmade("")
+				session.keys("esc", "esc", "down", "enter") // Installed skills
+				Expect(session.view()).To(ContainSubstring("handmade"))
+			})
 
-			d.keys("B", "mine", "enter")
-			Expect(d.view()).To(ContainSubstring("added 2 skills to mine"))
-			Expect(saved("mine").Skills).To(HaveLen(2))
+			It("saves the installed skills with a source as a bundle", func() {
+				// when
+				session.keys("B", "mine", "enter")
 
-			d.keys("down", "down", "b") // handmade
-			Expect(d.view()).To(ContainSubstring("manage the skill with a source to add it to a bundle"))
-			d.keys("up", "up", "b", "enter")
-			Expect(d.view()).To(ContainSubstring("alpha is already in mine"))
+				// then
+				Expect(session.view()).To(ContainSubstring("added 2 skills to mine"))
+				Expect(saved("mine").Skills).To(HaveLen(2))
+			})
+
+			It("adds only installed skills with a source to a bundle", func() {
+				// given
+				session.keys("B", "mine", "enter")
+
+				// when
+				session.keys("down", "down", "b") // handmade
+
+				// then
+				Expect(session.view()).To(ContainSubstring("manage the skill with a source to add it to a bundle"))
+			})
+
+			It("adds single installed skills to a bundle", func() {
+				// given
+				session.keys("B", "mine", "enter", "down", "down", "b")
+
+				// when
+				session.keys("up", "up", "b", "enter")
+
+				// then
+				Expect(session.view()).To(ContainSubstring("alpha is already in mine"))
+			})
 		})
 
 		It("adds search results to a bundle", func() {
-			Expect(testutil.SeedIndex(a.Config, os.Getenv(config.EnvCacheDir), registry.Repo{Name: "fixture/skills", URL: origin})).To(Succeed())
-			d.keys("down", "enter", "alpha") // Search skills
-			d.send(tea.KeyMsg{Type: tea.KeyCtrlB})
-			d.keys("go", "enter")
-			Expect(d.view()).To(ContainSubstring("added alpha to go"))
+			// given
+			seedIndex(fixtureRepo())
+			session.keys("down", "enter", "alpha") // Search skills
+			session.send(tea.KeyMsg{Type: tea.KeyCtrlB})
+
+			// when
+			session.keys("go", "enter")
+
+			// then
+			Expect(session.view()).To(ContainSubstring("added alpha to go"))
 			Expect(saved("go").Skills).To(Equal([]config.BundleSkill{alpha}))
 		})
 
 		It("adds favourites to a bundle", func() {
-			Expect(a.Config.AddFavourite(config.Favourite{Name: "alpha", URL: origin, Path: "skills/alpha"})).To(BeTrue())
-			Expect(a.Config.Save()).To(Succeed())
-			d.keys("down", "down", "down", "down", "down", "enter", "b", "go", "enter") // Favourite skills
-			Expect(d.view()).To(ContainSubstring("added alpha to go"))
+			// given
+			Expect(application.Config.AddFavourite(config.Favourite{Name: "alpha", URL: origin, Path: "skills/alpha"})).To(BeTrue())
+			Expect(application.Config.Save()).To(Succeed())
+			session.keys("down", "down", "down", "down", "down", "enter", "b") // Favourite skills
+
+			// when
+			session.keys("go", "enter")
+
+			// then
+			Expect(session.view()).To(ContainSubstring("added alpha to go"))
 			Expect(saved("go").Skills).To(Equal([]config.BundleSkill{alpha}))
 		})
 	})
 
 	Describe("settings", func() {
 		saved := func() *config.Config {
-			cfg, err := config.Load()
+			GinkgoHelper()
+			loaded, err := config.Load()
 			Expect(err).NotTo(HaveOccurred())
-			return cfg
+			return loaded
 		}
 
 		BeforeEach(func() {
-			d.keys("G", "up", "enter") // Settings
-			Expect(d.view()).To(ContainSubstring("detect agents in the target"))
+			session.keys("G", "up", "enter") // Settings
+			Expect(session.view()).To(ContainSubstring("detect agents in the target"))
 		})
 
-		It("sets and clears the default agents", func() {
-			d.keys("enter", "down", "space", "enter") // Default agents: Universal (.agents)
+		It("sets the default agents", func() {
+			// when
+			session.keys("enter", "down", "space", "enter") // Default agents: Universal (.agents)
+
+			// then
 			Expect(saved().DefaultAgentList()).To(Equal([]string{"agents"}))
-			Expect(a.DefaultAgents(install.Target{Scope: agent.ScopeProject, ProjectRoot: project})).To(Equal([]string{"agents"}))
-			Expect(d.view()).To(ContainSubstring("Preselected when installing: agents"))
+			Expect(application.DefaultAgents(install.Target{Scope: agent.ScopeProject, ProjectRoot: project})).To(Equal([]string{"agents"}))
+			Expect(session.view()).To(ContainSubstring("Preselected when installing: agents"))
+		})
 
-			d.keys("enter", "c", "enter")
+		It("clears the default agents", func() {
+			// given
+			session.keys("enter", "down", "space", "enter")
+
+			// when
+			session.keys("enter", "c", "enter")
+
+			// then
 			Expect(saved().DefaultAgentList()).To(BeEmpty())
 		})
 
-		It("overrides builtin agents and resets them", func() {
-			d.keys("down", "enter")                           // Agents
-			d.keys("enter", "tab", ".claude/custom", "enter") // Claude Code: project dir
+		It("overrides builtin agents", func() {
+			// given
+			session.keys("down", "enter") // Agents
+
+			// when
+			session.keys("enter", "tab", ".claude/custom", "enter") // Claude Code: project dir
+
+			// then
 			Expect(saved().AgentOverrides()).To(HaveKeyWithValue("claude-code", config.AgentOverride{ProjectDir: ".claude/custom"}))
-			c, _ := a.Agents.Get("claude-code")
-			Expect(c.ProjectDir).To(Equal(".claude/custom"))
-			Expect(d.view()).To(ContainSubstring("override"))
-
-			d.keys("d")
-			Expect(saved().AgentOverrides()).To(BeEmpty())
-			c, _ = a.Agents.Get("claude-code")
-			Expect(c.ProjectDir).To(Equal(".claude/skills"))
+			claude, _ := application.Agents.Get("claude-code")
+			Expect(claude.ProjectDir).To(Equal(".claude/custom"))
+			Expect(session.view()).To(ContainSubstring("override"))
 		})
 
-		It("adds and deletes custom agents", func() {
-			d.keys("down", "enter", "n") // Agents → new
-			d.keys("enter")
-			Expect(d.view()).To(ContainSubstring("the id is required"))
-			d.keys("claude-code", "enter")
-			Expect(d.view()).To(ContainSubstring("already exists"))
-			d.send(tea.KeyMsg{Type: tea.KeyCtrlU})
-			d.keys("mine", "enter")
-			Expect(d.view()).To(ContainSubstring("set a project or global directory"))
-			d.keys("tab", "Mine", "tab", ".mine/skills", "enter")
-			m, ok := a.Agents.Get("mine")
-			Expect(ok).To(BeTrue())
-			Expect(m.Name).To(Equal("Mine"))
-			Expect(d.view()).To(ContainSubstring("custom"))
+		It("resets overridden builtin agents", func() {
+			// given
+			session.keys("down", "enter", "enter", "tab", ".claude/custom", "enter")
 
-			d.keys("esc", "up", "enter", "/", "Mine", "enter", "space", "enter") // Default agents: mine
-			Expect(saved().DefaultAgentList()).To(Equal([]string{"mine"}))
-			d.keys("down", "enter", "/", "Mine", "enter", "d")
-			Expect(d.view()).To(ContainSubstring("deleted mine"))
-			_, ok = a.Agents.Get("mine")
-			Expect(ok).To(BeFalse())
+			// when
+			session.keys("d")
+
+			// then
 			Expect(saved().AgentOverrides()).To(BeEmpty())
-			Expect(saved().DefaultAgentList()).To(BeEmpty())
+			claude, _ := application.Agents.Get("claude-code")
+			Expect(claude.ProjectDir).To(Equal(".claude/skills"))
+		})
+
+		Context("adding a custom agent", func() {
+			BeforeEach(func() { session.keys("down", "enter", "n") }) // Agents → new
+
+			It("requires an id", func() {
+				// when
+				session.keys("enter")
+
+				// then
+				Expect(session.view()).To(ContainSubstring("the id is required"))
+			})
+
+			It("rejects the id of an agent that exists", func() {
+				// given
+				session.keys("enter")
+
+				// when
+				session.keys("claude-code", "enter")
+
+				// then
+				Expect(session.view()).To(ContainSubstring("already exists"))
+			})
+
+			It("requires a project or global directory", func() {
+				// given
+				session.keys("enter", "claude-code", "enter")
+				session.send(tea.KeyMsg{Type: tea.KeyCtrlU})
+
+				// when
+				session.keys("mine", "enter")
+
+				// then
+				Expect(session.view()).To(ContainSubstring("set a project or global directory"))
+			})
+
+			Context("with the agent mine", func() {
+				BeforeEach(func() {
+					session.keys("enter", "claude-code", "enter")
+					session.send(tea.KeyMsg{Type: tea.KeyCtrlU})
+					session.keys("mine", "enter")
+				})
+
+				It("adds custom agents", func() {
+					// when
+					session.keys("tab", "Mine", "tab", ".mine/skills", "enter")
+
+					// then
+					mine, ok := application.Agents.Get("mine")
+					Expect(ok).To(BeTrue())
+					Expect(mine.Name).To(Equal("Mine"))
+					Expect(session.view()).To(ContainSubstring("custom"))
+				})
+
+				It("makes custom agents default agents", func() {
+					// given
+					session.keys("tab", "Mine", "tab", ".mine/skills", "enter")
+
+					// when
+					session.keys("esc", "up", "enter", "/", "Mine", "enter", "space", "enter") // Default agents: mine
+
+					// then
+					Expect(saved().DefaultAgentList()).To(Equal([]string{"mine"}))
+				})
+
+				It("deletes custom agents and drops them from the default agents", func() {
+					// given
+					session.keys("tab", "Mine", "tab", ".mine/skills", "enter")
+					session.keys("esc", "up", "enter", "/", "Mine", "enter", "space", "enter")
+
+					// when
+					session.keys("down", "enter", "/", "Mine", "enter", "d")
+
+					// then
+					Expect(session.view()).To(ContainSubstring("deleted mine"))
+					_, ok := application.Agents.Get("mine")
+					Expect(ok).To(BeFalse())
+					Expect(saved().AgentOverrides()).To(BeEmpty())
+					Expect(saved().DefaultAgentList()).To(BeEmpty())
+				})
+			})
 		})
 
 		It("derives the name of an edited repository from its new source", func() {
-			d.keys("down", "down", "enter", "n", "acme/one", "enter") // Repositories
-			d.keys("enter")
-			d.send(tea.KeyMsg{Type: tea.KeyCtrlU})
-			d.keys("acme/two", "enter")
+			// given
+			session.keys("down", "down", "enter", "n", "acme/one", "enter") // Repositories
+			session.keys("enter")
+			session.send(tea.KeyMsg{Type: tea.KeyCtrlU})
+
+			// when
+			session.keys("acme/two", "enter")
+
+			// then
 			Expect(saved().RepoList()).To(Equal([]config.Repo{{Name: "acme/two", URL: "https://github.com/acme/two"}}))
 		})
 
 		It("reports a repository removed while it is edited", func() {
-			d.keys("down", "down", "enter", "n", "acme/one", "enter", "enter")
-			cfg := saved() // removed outside the TUI
-			cfg.RemoveRepo("https://github.com/acme/one")
-			Expect(cfg.Save()).To(Succeed())
-			d.keys("enter")
-			Expect(d.view()).To(ContainSubstring("no longer configured"))
+			// given
+			session.keys("down", "down", "enter", "n", "acme/one", "enter", "enter")
+			outside := saved() // removed outside the TUI
+			outside.RemoveRepo("https://github.com/acme/one")
+			Expect(outside.Save()).To(Succeed())
+
+			// when
+			session.keys("enter")
+
+			// then
+			Expect(session.view()).To(ContainSubstring("no longer configured"))
 		})
 
-		It("keeps the configuration unchanged when it cannot be saved", func() {
-			blocker := filepath.Join(GinkgoT().TempDir(), "file")
-			Expect(os.WriteFile(blocker, nil, 0o644)).To(Succeed())
-			GinkgoT().Setenv(config.EnvConfigDir, filepath.Join(blocker, "config"))
+		Context("when the configuration cannot be saved", func() {
+			BeforeEach(func() {
+				blocker := filepath.Join(GinkgoT().TempDir(), "file")
+				Expect(os.WriteFile(blocker, nil, 0o644)).To(Succeed())
+				GinkgoT().Setenv(config.EnvConfigDir, filepath.Join(blocker, "config"))
+			})
 
-			d.keys("enter", "space", "enter") // Default agents: Claude Code
-			Expect(d.view()).To(ContainSubstring("Agents preselected when installing"), "stays on the screen")
-			Expect(a.Config.DefaultAgentList()).To(BeEmpty())
+			It("keeps the default agents unchanged", func() {
+				// when
+				session.keys("enter", "space", "enter") // Default agents: Claude Code
 
-			d.keys("esc", "down", "enter", "enter", "tab", ".x", "enter") // Agents: Claude Code
-			Expect(a.Config.AgentOverrides()).To(BeEmpty())
-			c, _ := a.Agents.Get("claude-code")
-			Expect(c.ProjectDir).To(Equal(".claude/skills"))
+				// then
+				Expect(session.view()).To(ContainSubstring("Agents preselected when installing"), "stays on the screen")
+				Expect(application.Config.DefaultAgentList()).To(BeEmpty())
+			})
+
+			It("keeps the agents unchanged", func() {
+				// given
+				session.keys("enter", "space", "enter")
+
+				// when
+				session.keys("esc", "down", "enter", "enter", "tab", ".x", "enter") // Agents: Claude Code
+
+				// then
+				Expect(application.Config.AgentOverrides()).To(BeEmpty())
+				claude, _ := application.Agents.Get("claude-code")
+				Expect(claude.ProjectDir).To(Equal(".claude/skills"))
+			})
+		})
+
+		It("marks default agents that are not known", func() {
+			// given
+			application.Config.SetDefaultAgents([]string{"ghost", "claude-code"})
+
+			// when
+			session.keys("enter")
+
+			// then
+			Expect(session.view()).To(ContainSubstring("not a known agent"))
 		})
 
 		It("drops default agents that are not known unless they are checked", func() {
-			a.Config.SetDefaultAgents([]string{"ghost", "claude-code"})
-			d.keys("enter")
-			Expect(d.view()).To(ContainSubstring("not a known agent"))
-			d.keys("enter")
-			Expect(saved().DefaultAgentList()).To(Equal([]string{"claude-code"}))
+			// given
+			application.Config.SetDefaultAgents([]string{"ghost", "claude-code"})
+			session.keys("enter")
 
-			a.Config.SetDefaultAgents([]string{"ghost"})
-			d.keys("enter", "G", "space", "enter")
+			// when
+			session.keys("enter")
+
+			// then
+			Expect(saved().DefaultAgentList()).To(Equal([]string{"claude-code"}))
+		})
+
+		It("keeps default agents that are not known when they are checked", func() {
+			// given
+			application.Config.SetDefaultAgents([]string{"ghost", "claude-code"})
+			session.keys("enter", "enter")
+			application.Config.SetDefaultAgents([]string{"ghost"})
+
+			// when
+			session.keys("enter", "G", "space", "enter")
+
+			// then
 			Expect(saved().DefaultAgentList()).To(Equal([]string{"ghost"}))
 		})
 
 		It("clears only the agents the filter shows", func() {
-			d.keys("enter", "a", "/", "cursor", "enter", "c", "enter")
+			// when
+			session.keys("enter", "a", "/", "cursor", "enter", "c", "enter")
+
+			// then
 			ids := saved().DefaultAgentList()
 			Expect(ids).To(ContainElement("claude-code"))
 			Expect(ids).NotTo(ContainElement("cursor"))
 		})
 
 		It("keeps changes made to the file outside the TUI", func() {
-			cfg := saved()
-			cfg.AddRepo(config.Repo{Name: "outside", URL: "https://github.com/acme/outside"})
-			Expect(cfg.Save()).To(Succeed())
+			// given
+			outside := saved()
+			outside.AddRepo(config.Repo{Name: "outside", URL: "https://github.com/acme/outside"})
+			Expect(outside.Save()).To(Succeed())
 
-			d.keys("enter", "space", "enter") // Default agents: Claude Code
+			// when
+			session.keys("enter", "space", "enter") // Default agents: Claude Code
+
+			// then
 			Expect(saved().RepoList()).To(HaveLen(1))
 			Expect(saved().DefaultAgentList()).To(Equal([]string{"claude-code"}))
-			Expect(a.Config.RepoList()).To(HaveLen(1), "the running app sees it too")
+			Expect(application.Config.RepoList()).To(HaveLen(1), "the running app sees it too")
 		})
 
-		DescribeTable("checks agent directories",
-			func(project, global, errText string) {
-				d.keys("down", "enter", "n", "mine", "tab", "tab", project, "tab", global, "enter")
-				if errText != "" {
-					Expect(d.view()).To(ContainSubstring(errText))
-					Expect(saved().AgentOverrides()).To(BeEmpty())
-					return
-				}
-				Expect(saved().AgentOverrides()).To(HaveKey("mine"))
+		DescribeTable("rejects agent directories",
+			func(projectDir, globalDir, errText string) {
+				// when
+				session.keys("down", "enter", "n", "mine", "tab", "tab", projectDir, "tab", globalDir, "enter")
+
+				// then
+				Expect(session.view()).To(ContainSubstring(errText))
+				Expect(saved().AgentOverrides()).To(BeEmpty())
 			},
 			Entry("outside the project", "../x", "", "must be a path inside the project"),
 			Entry("absolute project dir", absDir, "", "must be a path inside the project"),
 			Entry("home shorthand in project", "~/x", "", "must be a path inside the project"),
 			Entry("outside home", "", "../x", "relative to your home directory"),
-			Entry("absolute global dir", "", absDir, ""),
-			Entry("relative dirs", ".mine/skills", ".mine/skills", ""),
+		)
+
+		DescribeTable("accepts agent directories",
+			func(projectDir, globalDir string) {
+				// when
+				session.keys("down", "enter", "n", "mine", "tab", "tab", projectDir, "tab", globalDir, "enter")
+
+				// then
+				Expect(saved().AgentOverrides()).To(HaveKey("mine"))
+			},
+			Entry("absolute global dir", "", absDir),
+			Entry("relative dirs", ".mine/skills", ".mine/skills"),
 		)
 
 		It("drops a leading ~/ from global directories", func() {
-			d.keys("down", "enter", "n", "mine", "tab", "tab", "tab", "~/.mine/skills", "enter")
+			// when
+			session.keys("down", "enter", "n", "mine", "tab", "tab", "tab", "~/.mine/skills", "enter")
+
+			// then
 			Expect(saved().AgentOverrides()).To(HaveKeyWithValue("mine", config.AgentOverride{GlobalDir: ".mine/skills"}))
 		})
 
 		It("rejects agent IDs that cannot be used in agent lists", func() {
-			d.keys("down", "enter", "n", "my,agent", "enter")
-			Expect(d.view()).To(ContainSubstring("may only contain"))
+			// when
+			session.keys("down", "enter", "n", "my,agent", "enter")
+
+			// then
+			Expect(session.view()).To(ContainSubstring("may only contain"))
 		})
 
-		It("warns before changing or deleting agents that have installed skills", func() {
-			lf := lockfile()
-			lf.Upsert(lock.Entry{Name: "alpha", Source: origin, Path: "skills/alpha", Agents: []string{"claude-code", "mine"}, Tracking: lock.TrackNone})
-			Expect(lf.Save()).To(Succeed())
+		Context("with skills installed for an agent", func() {
+			BeforeEach(func() {
+				lockfile := projectLock()
+				lockfile.Upsert(lock.Entry{Name: "alpha", Source: origin, Path: "skills/alpha", Agents: []string{"claude-code", "mine"}, Tracking: lock.TrackNone})
+				Expect(lockfile.Save()).To(Succeed())
+				session.keys("down", "enter") // Agents
+			})
 
-			d.keys("down", "enter", "enter") // Agents: Claude Code
-			Expect(d.view()).To(ContainSubstring("Skills installed for claude-code (alpha)"))
-			d.keys("tab", ".claude/custom", "enter")
-			d.keys("d")
-			Expect(d.view()).To(ContainSubstring("Press d again"))
-			Expect(saved().AgentOverrides()).To(HaveKey("claude-code"))
-			d.keys("d")
-			Expect(saved().AgentOverrides()).To(BeEmpty())
+			It("warns before changing an agent that has installed skills", func() {
+				// when
+				session.keys("enter") // Claude Code
 
-			d.keys("n", "mine", "tab", "tab", ".mine", "enter", "/", "mine", "enter", "d")
-			Expect(d.view()).To(ContainSubstring("can no longer be updated"))
-			d.keys("down", "d") // moving on cancels
-			Expect(saved().AgentOverrides()).To(HaveKey("mine"))
-			d.keys("d", "d")
-			Expect(saved().AgentOverrides()).To(BeEmpty())
+				// then
+				Expect(session.view()).To(ContainSubstring("Skills installed for claude-code (alpha)"))
+			})
+
+			It("asks to press d again before resetting it", func() {
+				// given
+				session.keys("enter", "tab", ".claude/custom", "enter")
+
+				// when
+				session.keys("d")
+
+				// then
+				Expect(session.view()).To(ContainSubstring("Press d again"))
+				Expect(saved().AgentOverrides()).To(HaveKey("claude-code"))
+			})
+
+			It("resets it when d is pressed again", func() {
+				// given
+				session.keys("enter", "tab", ".claude/custom", "enter", "d")
+
+				// when
+				session.keys("d")
+
+				// then
+				Expect(saved().AgentOverrides()).To(BeEmpty())
+			})
+
+			It("warns before deleting an agent that has installed skills", func() {
+				// given
+				session.keys("enter", "tab", ".claude/custom", "enter", "d", "d")
+				session.keys("n", "mine", "tab", "tab", ".mine", "enter", "/", "mine", "enter")
+
+				// when
+				session.keys("d")
+
+				// then
+				Expect(session.view()).To(ContainSubstring("can no longer be updated"))
+			})
+
+			It("cancels deleting it when the cursor moves", func() {
+				// given
+				session.keys("enter", "tab", ".claude/custom", "enter", "d", "d")
+				session.keys("n", "mine", "tab", "tab", ".mine", "enter", "/", "mine", "enter", "d")
+
+				// when
+				session.keys("down", "d") // moving on cancels
+
+				// then
+				Expect(saved().AgentOverrides()).To(HaveKey("mine"))
+			})
+
+			It("deletes it when d is pressed twice", func() {
+				// given
+				session.keys("enter", "tab", ".claude/custom", "enter", "d", "d")
+				session.keys("n", "mine", "tab", "tab", ".mine", "enter", "/", "mine", "enter", "d", "down", "d")
+
+				// when
+				session.keys("d", "d")
+
+				// then
+				Expect(saved().AgentOverrides()).To(BeEmpty())
+			})
 		})
 
-		It("adds, edits and removes repositories", func() {
-			d.keys("down", "down", "enter") // Repositories
-			Expect(d.view()).To(ContainSubstring("no repositories yet"))
-			d.keys("n", origin, "tab", "dev", "enter")
-			Expect(saved().RepoList()).To(Equal([]config.Repo{{Name: "origin", URL: origin, Ref: "dev"}}))
-			Expect(d.view()).To(ContainSubstring(origin + " @ dev"))
+		Context("on the repositories screen", func() {
+			BeforeEach(func() { session.keys("down", "down", "enter") }) // Repositories
 
-			d.keys("enter", "tab", "tab", "Mine", "enter")
-			Expect(saved().RepoList()).To(Equal([]config.Repo{{Name: "Mine", URL: origin, Ref: "dev"}}))
+			It("shows that there are no repositories yet", func() {
+				// when
+				view := session.view()
 
-			d.keys("n", origin, "enter")
-			Expect(d.view()).To(ContainSubstring("already configured"))
-			d.keys("esc", "d")
-			Expect(saved().RepoList()).To(BeEmpty())
-			Expect(a.Config.RepoList()).To(BeEmpty())
+				// then
+				Expect(view).To(ContainSubstring("no repositories yet"))
+			})
+
+			It("adds repositories", func() {
+				// when
+				session.keys("n", origin, "tab", "dev", "enter")
+
+				// then
+				Expect(saved().RepoList()).To(Equal([]config.Repo{{Name: "origin", URL: origin, Ref: "dev"}}))
+				Expect(session.view()).To(ContainSubstring(origin + " @ dev"))
+			})
+
+			It("edits repositories", func() {
+				// given
+				session.keys("n", origin, "tab", "dev", "enter")
+
+				// when
+				session.keys("enter", "tab", "tab", "Mine", "enter")
+
+				// then
+				Expect(saved().RepoList()).To(Equal([]config.Repo{{Name: "Mine", URL: origin, Ref: "dev"}}))
+			})
+
+			It("rejects a repository that is configured already", func() {
+				// given
+				session.keys("n", origin, "tab", "dev", "enter", "enter", "tab", "tab", "Mine", "enter")
+
+				// when
+				session.keys("n", origin, "enter")
+
+				// then
+				Expect(session.view()).To(ContainSubstring("already configured"))
+			})
+
+			It("removes repositories", func() {
+				// given
+				session.keys("n", origin, "tab", "dev", "enter", "enter", "tab", "tab", "Mine", "enter", "n", origin, "enter")
+
+				// when
+				session.keys("esc", "d")
+
+				// then
+				Expect(saved().RepoList()).To(BeEmpty())
+				Expect(application.Config.RepoList()).To(BeEmpty())
+			})
 		})
 	})
 
 	DescribeTable("fills the whole terminal",
 		func(width, height int, footer string, keys ...string) {
-			d.send(tea.WindowSizeMsg{Width: width, Height: height})
-			d.keys(keys...)
-			lines := strings.Split(d.view(), "\n")
+			// given
+			session.send(tea.WindowSizeMsg{Width: width, Height: height})
+			session.keys(keys...)
+
+			// when
+			lines := strings.Split(session.view(), "\n")
+
+			// then
 			Expect(lines).To(HaveLen(height))
-			for _, l := range lines {
-				Expect(lipgloss.Width(l)).To(BeNumerically("<=", width), l)
+			for _, line := range lines {
+				Expect(lipgloss.Width(line)).To(BeNumerically("<=", width), line)
 			}
 			Expect(lipgloss.Width(lines[0])).To(Equal(width), "title bar spans the width")
 			Expect(lines[height-1]).To(ContainSubstring(footer), "help bar is pinned to the bottom")
@@ -1577,15 +3329,26 @@ var _ = Describe("TUI", func() {
 		Entry("long help keeps the global keys", 60, 20, "enter open • / filter • … • esc back • ctrl+c quit", "enter"),
 	)
 
-	It("keeps the global keys in the help bar while there is room", func() {
-		const hl = "a one • b two • c three"
-		Expect(fitHelp(hl, "esc back", 80)).To(Equal(hl + " • esc back"))
-		Expect(fitHelp(hl, "esc back", 32)).To(Equal("a one • b two • … • esc back"))
-		Expect(fitHelp(hl, "esc back", 20)).To(Equal(hl+" • esc back"), "too narrow: clipped as a whole")
-	})
+	const screenHelp = "a one • b two • c three"
+
+	DescribeTable("keeps the global keys in the help bar while there is room",
+		func(width int, want string) {
+			// when
+			fitted := fitHelp(screenHelp, "esc back", width)
+
+			// then
+			Expect(fitted).To(Equal(want))
+		},
+		Entry("with room for all keys", 80, screenHelp+" • esc back"),
+		Entry("with room for some keys", 32, "a one • b two • … • esc back"),
+		Entry("too narrow: clipped as a whole", 20, screenHelp+" • esc back"),
+	)
 
 	It("quits from the menu", func() {
-		d.keys("q")
-		Expect(d.quit).To(BeTrue())
+		// when
+		session.keys("q")
+
+		// then
+		Expect(session.quit).To(BeTrue())
 	})
 })

@@ -16,34 +16,34 @@ import (
 )
 
 func newSpinner() spinner.Model {
-	s := spinner.New()
-	s.Spinner = spinner.Dot
-	s.Style = accentStyle
-	return s
+	spin := spinner.New()
+	spin.Spinner = spinner.Dot
+	spin.Style = accentStyle
+	return spin
 }
 
-// tick advances sp while active; otherwise it lets the spinner stop.
-func tick(sp *spinner.Model, active bool, msg spinner.TickMsg) tea.Cmd {
+// tick advances spin while active; otherwise it lets the spinner stop.
+func tick(spin *spinner.Model, active bool, msg spinner.TickMsg) tea.Cmd {
 	if !active {
 		return nil
 	}
 	var cmd tea.Cmd
-	*sp, cmd = sp.Update(msg)
+	*spin, cmd = spin.Update(msg)
 	return cmd
 }
 
-// spinLine renders sp in front of text, which is still in progress.
-func spinLine(sp spinner.Model, text string) string {
-	return sp.View() + " " + text + " …"
+// spinLine renders spin in front of text, which is still in progress.
+func spinLine(spin spinner.Model, text string) string {
+	return spin.View() + " " + text + " …"
 }
 
-// listWithMsg renders l above msg, if any.
-func listWithMsg(e *env, l *pickList, msg string) string {
-	v := l.View(e.bodyWidth(), e.bodyHeight()-1)
+// listWithMsg renders list above msg, if any.
+func listWithMsg(screenEnv *env, list *pickList, msg string) string {
+	view := list.View(screenEnv.bodyWidth(), screenEnv.bodyHeight()-1)
 	if msg != "" {
-		v += "\n" + warnStyle.Render(msg)
+		view += "\n" + warnStyle.Render(msg)
 	}
-	return v
+	return view
 }
 
 // ---- menu ----
@@ -66,8 +66,8 @@ const (
 	menuQuit      = "quit"
 )
 
-func newMenu(e *env) *menuScreen {
-	return &menuScreen{env: e, list: newPickList([]pickItem{
+func newMenu(screenEnv *env) *menuScreen {
+	return &menuScreen{env: screenEnv, list: newPickList([]pickItem{
 		{Title: "Browse repositories", Desc: "Pick skills from well-known and your own skill repositories", Value: menuBrowse},
 		{Title: "Search skills", Desc: "Search all known repositories (or skills.sh) by name and description", Value: menuSearch},
 		{Title: "Add repository", Desc: "Install from any GitHub repo, git URL or local directory", Value: menuAdd},
@@ -86,22 +86,22 @@ func (s *menuScreen) Title() string { return "" }
 func (s *menuScreen) Help() string  { return "↑/↓ move • enter select • q quit" }
 
 func (s *menuScreen) Update(msg tea.Msg) tea.Cmd {
-	k, ok := msg.(tea.KeyMsg)
+	key, ok := msg.(tea.KeyMsg)
 	if !ok {
 		return nil
 	}
-	if handled, cmd := s.list.Update(k); handled {
+	if handled, cmd := s.list.Update(key); handled {
 		return cmd
 	}
-	switch k.String() {
+	switch key.String() {
 	case "q", "esc":
 		return tea.Quit
 	case "enter":
-		it, ok := s.list.Current()
+		item, ok := s.list.Current()
 		if !ok {
 			return nil
 		}
-		switch it.Value {
+		switch item.Value {
 		case menuBrowse:
 			return push(newReposScreen(s.env))
 		case menuSearch:
@@ -137,7 +137,7 @@ type targetScreen struct {
 	path     textinput.Model
 	askPath  bool
 	err      error
-	onChange func(t targetChoice)
+	onChange func(choice targetChoice)
 }
 
 type targetChoice struct {
@@ -145,26 +145,26 @@ type targetChoice struct {
 	root  string
 }
 
-func newTargetScreen(e *env) *targetScreen {
-	return newTargetPicker(e, e.target.Scope, e.target.ProjectRoot, func(c targetChoice) {
-		if t, err := e.app.Target(c.scope, c.root); err == nil {
-			e.target = t
+func newTargetScreen(screenEnv *env) *targetScreen {
+	return newTargetPicker(screenEnv, screenEnv.target.Scope, screenEnv.target.ProjectRoot, func(choice targetChoice) {
+		if target, err := screenEnv.app.Target(choice.scope, choice.root); err == nil {
+			screenEnv.target = target
 		}
 	})
 }
 
 // newTargetPicker asks for a scope and, for project scope, a directory.
-func newTargetPicker(e *env, scope agent.Scope, root string, onChange func(targetChoice)) *targetScreen {
-	l := newPickList([]pickItem{
+func newTargetPicker(screenEnv *env, scope agent.Scope, root string, onChange func(targetChoice)) *targetScreen {
+	list := newPickList([]pickItem{
 		{Title: "Project", Desc: "Install into a project directory (skills are committed with the project)", Value: agent.ScopeProject},
-		{Title: "Global", Desc: "Install for your user, available in every project (" + e.app.Home + ")", Value: agent.ScopeGlobal},
+		{Title: "Global", Desc: "Install for your user, available in every project (" + screenEnv.app.Home + ")", Value: agent.ScopeGlobal},
 	}, false)
-	l.Focus(func(it pickItem) bool { return it.Value == scope })
-	ti := newInput()
-	ti.Prompt = "project directory: "
-	ti.SetValue(root)
-	ti.Width = 60
-	return &targetScreen{env: e, list: l, path: ti, onChange: onChange}
+	list.Focus(func(item pickItem) bool { return item.Value == scope })
+	pathInput := newInput()
+	pathInput.Prompt = "project directory: "
+	pathInput.SetValue(root)
+	pathInput.Width = 60
+	return &targetScreen{env: screenEnv, list: list, path: pathInput, onChange: onChange}
 }
 
 func (s *targetScreen) Init() tea.Cmd { return nil }
@@ -177,62 +177,73 @@ func (s *targetScreen) Help() string {
 }
 
 func (s *targetScreen) Update(msg tea.Msg) tea.Cmd {
-	k, ok := msg.(tea.KeyMsg)
+	key, ok := msg.(tea.KeyMsg)
 	if !ok {
 		return nil
 	}
 	if s.askPath {
-		switch k.String() {
-		case "esc":
-			s.askPath, s.err = false, nil
-			s.path.Blur()
-			return nil
-		case "enter":
-			root, err := app.ProjectRoot(strings.TrimSpace(s.path.Value()))
-			if err != nil {
-				s.err = err
-				return nil
-			}
-			s.onChange(targetChoice{scope: agent.ScopeProject, root: root})
-			return pop
-		}
-		var cmd tea.Cmd
-		s.path, cmd = s.path.Update(k)
+		return s.pathKey(key)
+	}
+	if handled, cmd := s.list.Update(key); handled {
 		return cmd
 	}
-	if handled, cmd := s.list.Update(k); handled {
-		return cmd
-	}
-	switch k.String() {
+	switch key.String() {
 	case "esc":
 		return pop
 	case "enter":
-		it, _ := s.list.Current()
-		if it.Value == agent.ScopeGlobal {
-			s.onChange(targetChoice{scope: agent.ScopeGlobal})
-			return pop
-		}
-		s.askPath = true
-		if s.path.Value() == "" {
-			if root, err := app.ProjectRoot(""); err == nil {
-				s.path.SetValue(root)
-			}
-		}
-		s.path.CursorEnd()
-		return s.path.Focus()
+		return s.choose()
 	}
 	return nil
+}
+
+// pathKey handles a key while the project directory is asked for.
+func (s *targetScreen) pathKey(key tea.KeyMsg) tea.Cmd {
+	switch key.String() {
+	case "esc":
+		s.askPath, s.err = false, nil
+		s.path.Blur()
+		return nil
+	case "enter":
+		root, err := app.ProjectRoot(strings.TrimSpace(s.path.Value()))
+		if err != nil {
+			s.err = err
+			return nil
+		}
+		s.onChange(targetChoice{scope: agent.ScopeProject, root: root})
+		return pop
+	}
+	var cmd tea.Cmd
+	s.path, cmd = s.path.Update(key)
+	return cmd
+}
+
+// choose takes the scope under the cursor. For project scope it asks for the
+// directory, prefilled with the git root of the working directory.
+func (s *targetScreen) choose() tea.Cmd {
+	item, _ := s.list.Current()
+	if item.Value == agent.ScopeGlobal {
+		s.onChange(targetChoice{scope: agent.ScopeGlobal})
+		return pop
+	}
+	s.askPath = true
+	if s.path.Value() == "" {
+		if root, err := app.ProjectRoot(""); err == nil {
+			s.path.SetValue(root)
+		}
+	}
+	s.path.CursorEnd()
+	return s.path.Focus()
 }
 
 func (s *targetScreen) View() string {
 	if !s.askPath {
 		return "Where should skills be installed?\n\n" + s.list.View(s.env.bodyWidth(), s.env.bodyHeight()-2)
 	}
-	v := s.path.View()
+	view := s.path.View()
 	if s.err != nil {
-		v += "\n\n" + errStyle.Render(s.err.Error())
+		view += "\n\n" + errStyle.Render(s.err.Error())
 	}
-	return v
+	return view
 }
 
 // ---- repositories ----
@@ -243,37 +254,37 @@ type reposScreen struct {
 	msg  string
 }
 
-func newReposScreen(e *env) *reposScreen {
-	s := &reposScreen{env: e}
-	s.list = newPickList(nil, false)
-	s.reload()
-	return s
+func newReposScreen(screenEnv *env) *reposScreen {
+	repos := &reposScreen{env: screenEnv}
+	repos.list = newPickList(nil, false)
+	repos.reload()
+	return repos
 }
 
 func (s *reposScreen) reload() {
 	var items []pickItem
-	for _, r := range s.env.app.Repos() {
+	for _, repo := range s.env.app.Repos() {
 		badge := ""
 		switch {
-		case r.Custom:
+		case repo.Custom:
 			badge = "custom"
-		case r.Stars > 0:
-			badge = fmt.Sprintf("★ %s", humanCount(r.Stars))
+		case repo.Stars > 0:
+			badge = fmt.Sprintf("★ %s", humanCount(repo.Stars))
 		}
-		desc := r.Description
+		desc := repo.Description
 		if desc == "" {
-			desc = r.URL
+			desc = repo.URL
 		}
-		items = append(items, pickItem{Title: r.Name, Desc: desc, Badge: badge, Value: r})
+		items = append(items, pickItem{Title: repo.Name, Desc: desc, Badge: badge, Value: repo})
 	}
 	s.list.SetItems(items)
 }
 
-func humanCount(n int) string {
-	if n >= 1000 {
-		return fmt.Sprintf("%.1fk", float64(n)/1000)
+func humanCount(count int) string {
+	if count >= 1000 {
+		return fmt.Sprintf("%.1fk", float64(count)/1000)
 	}
-	return fmt.Sprint(n)
+	return fmt.Sprint(count)
 }
 
 func (s *reposScreen) Init() tea.Cmd   { return nil }
@@ -284,41 +295,41 @@ func (s *reposScreen) Help() string {
 }
 
 func (s *reposScreen) Update(msg tea.Msg) tea.Cmd {
-	k, ok := msg.(tea.KeyMsg)
+	key, ok := msg.(tea.KeyMsg)
 	if !ok {
 		return nil
 	}
-	if handled, cmd := s.list.Update(k); handled {
+	if handled, cmd := s.list.Update(key); handled {
 		return cmd
 	}
-	switch k.String() {
+	switch key.String() {
 	case "esc":
 		return pop
 	case "n":
 		return push(newAddRepoScreen(s.env))
 	case "d":
-		it, ok := s.list.Current()
+		item, ok := s.list.Current()
 		if !ok {
 			return nil
 		}
-		r := it.Value.(registry.Repo)
-		if !r.Custom {
+		repo := item.Value.(registry.Repo)
+		if !repo.Custom {
 			s.msg = "builtin repositories cannot be removed"
 			return nil
 		}
-		if err := removeRepo(s.env, r.URL); err != nil {
+		if err := removeRepo(s.env, repo.URL); err != nil {
 			s.msg = err.Error()
 			return nil
 		}
-		s.msg = "removed " + r.Name
+		s.msg = "removed " + repo.Name
 		s.reload()
 	case "enter":
-		it, ok := s.list.Current()
+		item, ok := s.list.Current()
 		if !ok {
 			return nil
 		}
-		r := it.Value.(registry.Repo)
-		return push(newSkillsScreen(s.env, r.Name, r.URL, r.Ref, ""))
+		repo := item.Value.(registry.Repo)
+		return push(newSkillsScreen(s.env, repo.Name, repo.URL, repo.Ref, ""))
 	}
 	return nil
 }
@@ -332,8 +343,8 @@ type addRepoScreen struct {
 	form form
 }
 
-func newAddRepoScreen(e *env) *addRepoScreen {
-	return &addRepoScreen{env: e, form: newSourceRefForm()}
+func newAddRepoScreen(screenEnv *env) *addRepoScreen {
+	return &addRepoScreen{env: screenEnv, form: newSourceRefForm()}
 }
 
 // newSourceRefForm asks for a repository and an optional branch or tag.
@@ -350,11 +361,11 @@ func (s *addRepoScreen) Title() string { return "Add repository" }
 func (s *addRepoScreen) Help() string  { return "tab next field • enter add & open" }
 
 func (s *addRepoScreen) Update(msg tea.Msg) tea.Cmd {
-	k, ok := msg.(tea.KeyMsg)
+	key, ok := msg.(tea.KeyMsg)
 	if !ok {
 		return nil
 	}
-	switch k.String() {
+	switch key.String() {
 	case "esc":
 		return pop
 	case "enter":
@@ -365,8 +376,8 @@ func (s *addRepoScreen) Update(msg tea.Msg) tea.Cmd {
 		}
 		ref := s.form.value(1)
 		name := source.DisplayName(src)
-		err = commit(s.env, func(cfg *config.Config) error {
-			cfg.AddRepo(config.Repo{Name: name, URL: src, Ref: ref})
+		err = commit(s.env, func(appConfig *config.Config) error {
+			appConfig.AddRepo(config.Repo{Name: name, URL: src, Ref: ref})
 			return nil
 		})
 		if err != nil {
@@ -375,7 +386,7 @@ func (s *addRepoScreen) Update(msg tea.Msg) tea.Cmd {
 		}
 		return replace(newSkillsScreen(s.env, name, src, ref, ""))
 	}
-	return s.form.Update(k)
+	return s.form.Update(key)
 }
 
 func (s *addRepoScreen) View() string {

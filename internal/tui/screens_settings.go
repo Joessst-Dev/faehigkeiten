@@ -15,6 +15,7 @@ import (
 	"github.com/Joessst-Dev/faehigkeiten/internal/agent"
 	"github.com/Joessst-Dev/faehigkeiten/internal/config"
 	"github.com/Joessst-Dev/faehigkeiten/internal/install"
+	"github.com/Joessst-Dev/faehigkeiten/internal/lock"
 	"github.com/Joessst-Dev/faehigkeiten/internal/source"
 )
 
@@ -31,30 +32,30 @@ const (
 	settingsRepos    = "repos"
 )
 
-func newSettingsScreen(e *env) *settingsScreen {
-	s := &settingsScreen{env: e, list: newPickList(nil, false)}
-	s.reload()
-	return s
+func newSettingsScreen(screenEnv *env) *settingsScreen {
+	settings := &settingsScreen{env: screenEnv, list: newPickList(nil, false)}
+	settings.reload()
+	return settings
 }
 
 func (s *settingsScreen) reload() {
-	cfg := s.env.app.Config
+	appConfig := s.env.app.Config
 	defaults := "detect agents in the target"
-	if ids := cfg.DefaultAgentList(); len(ids) > 0 {
+	if ids := appConfig.DefaultAgentList(); len(ids) > 0 {
 		defaults = strings.Join(ids, ", ")
 	}
 	s.list.SetItems([]pickItem{
 		{Title: "Default agents", Desc: "Preselected when installing: " + defaults, Value: settingsDefaults},
-		{Title: "Agents", Desc: fmt.Sprintf("Skill directories of each agent (%s)", plural(len(cfg.AgentOverrides()), "override", "overrides")), Value: settingsAgents},
-		{Title: "Repositories", Desc: fmt.Sprintf("Your own skill repositories (%s)", plural(len(cfg.RepoList()), "repository", "repositories")), Value: settingsRepos},
+		{Title: "Agents", Desc: fmt.Sprintf("Skill directories of each agent (%s)", plural(len(appConfig.AgentOverrides()), "override", "overrides")), Value: settingsAgents},
+		{Title: "Repositories", Desc: fmt.Sprintf("Your own skill repositories (%s)", plural(len(appConfig.RepoList()), "repository", "repositories")), Value: settingsRepos},
 	})
 }
 
-func plural(n int, one, many string) string {
-	if n == 1 {
+func plural(count int, one, many string) string {
+	if count == 1 {
 		return "1 " + one
 	}
-	return fmt.Sprintf("%d %s", n, many)
+	return fmt.Sprintf("%d %s", count, many)
 }
 
 func (s *settingsScreen) Init() tea.Cmd   { return nil }
@@ -63,22 +64,22 @@ func (s *settingsScreen) Title() string   { return "Settings" }
 func (s *settingsScreen) Help() string    { return "↑/↓ move • enter select" }
 
 func (s *settingsScreen) Update(msg tea.Msg) tea.Cmd {
-	k, ok := msg.(tea.KeyMsg)
+	key, ok := msg.(tea.KeyMsg)
 	if !ok {
 		return nil
 	}
-	if handled, cmd := s.list.Update(k); handled {
+	if handled, cmd := s.list.Update(key); handled {
 		return cmd
 	}
-	switch k.String() {
+	switch key.String() {
 	case "esc":
 		return pop
 	case "enter":
-		it, ok := s.list.Current()
+		item, ok := s.list.Current()
 		if !ok {
 			return nil
 		}
-		switch it.Value {
+		switch item.Value {
 		case settingsDefaults:
 			return push(newDefaultAgentsScreen(s.env))
 		case settingsAgents:
@@ -91,68 +92,76 @@ func (s *settingsScreen) Update(msg tea.Msg) tea.Cmd {
 }
 
 func (s *settingsScreen) View() string {
-	v := s.list.View(s.env.bodyWidth(), s.env.bodyHeight()-2)
-	if p, err := config.Path(); err == nil {
-		v += "\n\n" + subtleStyle.Render("saved to "+p)
+	view := s.list.View(s.env.bodyWidth(), s.env.bodyHeight()-2)
+	if path, err := config.Path(); err == nil {
+		view += "\n\n" + subtleStyle.Render("saved to "+path)
 	}
-	return v
+	return view
 }
 
 // commit applies change to the configuration file as it is now, so edits
 // made outside the TUI are kept, and saves it. Only then does the running app
 // take over the result, so nothing sees a change that was not saved.
-func commit(e *env, change func(*config.Config) error) error {
-	cfg, err := config.Load()
+func commit(screenEnv *env, change func(*config.Config) error) error {
+	appConfig, err := config.Load()
 	if err != nil {
 		return err
 	}
-	if err := change(cfg); err != nil {
+	if err := change(appConfig); err != nil {
 		return err
 	}
-	if err := cfg.Save(); err != nil {
+	if err := appConfig.Save(); err != nil {
 		return err
 	}
-	e.app.Config.Replace(cfg)
-	e.app.Agents.Reload(e.app.Config)
+	screenEnv.app.Config.Replace(appConfig)
+	screenEnv.app.Agents.Reload(screenEnv.app.Config)
 	return nil
 }
 
 // removeRepo removes the repository with the given URL from the configuration.
-func removeRepo(e *env, url string) error {
-	return commit(e, func(cfg *config.Config) error {
-		cfg.RemoveRepo(url)
+func removeRepo(screenEnv *env, url string) error {
+	return commit(screenEnv, func(appConfig *config.Config) error {
+		appConfig.RemoveRepo(url)
 		return nil
 	})
 }
 
-// installedFor returns the skills installed for agent id in the current
-// target and globally. Other projects are not checked.
-func installedFor(e *env, id string) []string {
-	targets := []install.Target{e.target}
-	if e.target.Scope != agent.ScopeGlobal {
-		if t, err := e.app.Target(agent.ScopeGlobal, ""); err == nil {
-			targets = append(targets, t)
+// installedFor returns the skills installed for the agent agentIdentifier in
+// the current target and globally. Other projects are not checked.
+func installedFor(screenEnv *env, agentIdentifier string) []string {
+	targets := []install.Target{screenEnv.target}
+	if screenEnv.target.Scope != agent.ScopeGlobal {
+		if globalTarget, err := screenEnv.app.Target(agent.ScopeGlobal, ""); err == nil {
+			targets = append(targets, globalTarget)
 		}
 	}
 	var names []string
-	for _, t := range targets {
-		in, err := e.app.Installer(t)
+	for _, target := range targets {
+		installer, err := screenEnv.app.Installer(target)
 		if err != nil {
 			continue
 		}
-		for _, sk := range in.Lock.Skills {
-			if slices.Contains(sk.Agents, id) {
-				names = append(names, sk.Name)
-			}
-		}
+		names = append(names, lockedSkillsFor(installer.Lock, agentIdentifier)...)
 	}
 	slices.Sort(names)
 	return slices.Compact(names)
 }
 
-// installedNote names the skills installed for agent id.
-func installedNote(id string, names []string) string {
-	return "Skills installed for " + id + " (" + strings.Join(names, ", ") + ")"
+// lockedSkillsFor returns the skills that lockfile records as installed for
+// the agent agentIdentifier.
+func lockedSkillsFor(lockfile *lock.File, agentIdentifier string) []string {
+	var names []string
+	for _, entry := range lockfile.Skills {
+		if slices.Contains(entry.Agents, agentIdentifier) {
+			names = append(names, entry.Name)
+		}
+	}
+	return names
+}
+
+// installedNote names the skills installed for the agent agentIdentifier.
+func installedNote(agentIdentifier string, names []string) string {
+	return "Skills installed for " + agentIdentifier + " (" + strings.Join(names, ", ") + ")"
 }
 
 // ---- default agents ----
@@ -163,20 +172,20 @@ type defaultAgentsScreen struct {
 	err  error
 }
 
-func newDefaultAgentsScreen(e *env) *defaultAgentsScreen {
-	pre := e.app.Config.DefaultAgentList()
+func newDefaultAgentsScreen(screenEnv *env) *defaultAgentsScreen {
+	preselected := screenEnv.app.Config.DefaultAgentList()
 	var items []pickItem
-	for _, a := range e.app.Agents.All() {
-		items = append(items, pickItem{Title: a.Name, Desc: a.ID, Checked: slices.Contains(pre, a.ID), Value: a.ID})
+	for _, knownAgent := range screenEnv.app.Agents.All() {
+		items = append(items, pickItem{Title: knownAgent.Name, Desc: knownAgent.ID, Checked: slices.Contains(preselected, knownAgent.ID), Value: knownAgent.ID})
 	}
 	// Show configured IDs that are not known agents. They make installs
 	// without --agent fail, so saving drops them unless they are checked.
-	for _, id := range pre {
-		if _, ok := e.app.Agents.Get(id); !ok {
-			items = append(items, pickItem{Title: id, Desc: "not a known agent – check to keep", Badge: "unknown", Value: id})
+	for _, configuredID := range preselected {
+		if _, ok := screenEnv.app.Agents.Get(configuredID); !ok {
+			items = append(items, pickItem{Title: configuredID, Desc: "not a known agent – check to keep", Badge: "unknown", Value: configuredID})
 		}
 	}
-	return &defaultAgentsScreen{env: e, list: newPickList(items, true)}
+	return &defaultAgentsScreen{env: screenEnv, list: newPickList(items, true)}
 }
 
 func (s *defaultAgentsScreen) Init() tea.Cmd { return nil }
@@ -186,25 +195,25 @@ func (s *defaultAgentsScreen) Help() string {
 }
 
 func (s *defaultAgentsScreen) Update(msg tea.Msg) tea.Cmd {
-	k, ok := msg.(tea.KeyMsg)
+	key, ok := msg.(tea.KeyMsg)
 	if !ok {
 		return nil
 	}
-	if handled, cmd := s.list.Update(k); handled {
+	if handled, cmd := s.list.Update(key); handled {
 		return cmd
 	}
-	switch k.String() {
+	switch key.String() {
 	case "esc":
 		return pop
 	case "c":
 		s.list.SetVisibleChecked(false)
 	case "enter":
 		var ids []string
-		for _, it := range s.list.Checked() {
-			ids = append(ids, it.Value.(string))
+		for _, item := range s.list.Checked() {
+			ids = append(ids, item.Value.(string))
 		}
-		err := commit(s.env, func(cfg *config.Config) error {
-			cfg.SetDefaultAgents(ids)
+		err := commit(s.env, func(appConfig *config.Config) error {
+			appConfig.SetDefaultAgents(ids)
 			return nil
 		})
 		if err != nil {
@@ -217,12 +226,12 @@ func (s *defaultAgentsScreen) Update(msg tea.Msg) tea.Cmd {
 }
 
 func (s *defaultAgentsScreen) View() string {
-	v := "Agents preselected when installing. With none checked, agents found in\nthe target are preselected.\n\n" +
+	view := "Agents preselected when installing. With none checked, agents found in\nthe target are preselected.\n\n" +
 		s.list.View(s.env.bodyWidth(), s.env.bodyHeight()-4)
 	if s.err != nil {
-		v += "\n" + errStyle.Render(s.err.Error())
+		view += "\n" + errStyle.Render(s.err.Error())
 	}
-	return v
+	return view
 }
 
 // ---- agents ----
@@ -236,46 +245,53 @@ type agentsScreen struct {
 	confirm string
 }
 
-func newAgentsScreen(e *env) *agentsScreen {
-	s := &agentsScreen{env: e, list: newPickList(nil, false)}
-	s.reload()
-	return s
+func newAgentsScreen(screenEnv *env) *agentsScreen {
+	agents := &agentsScreen{env: screenEnv, list: newPickList(nil, false)}
+	agents.reload()
+	return agents
 }
 
 func (s *agentsScreen) reload() {
 	overrides := s.env.app.Config.AgentOverrides()
 	var items []pickItem
-	for _, a := range s.env.app.Agents.All() {
-		badge := ""
-		if _, ok := overrides[a.ID]; ok {
-			badge = "override"
-			if !isBuiltin(a.ID) {
-				badge = "custom"
-			}
-		}
-		items = append(items, pickItem{Title: a.Name, Desc: dirOrNone(a.ProjectDir) + " • " + dirOrNone(a.GlobalDir), Badge: badge, Value: a.ID})
+	for _, knownAgent := range s.env.app.Agents.All() {
+		_, overridden := overrides[knownAgent.ID]
+		badge := agentBadge(knownAgent.ID, overridden)
+		items = append(items, pickItem{Title: knownAgent.Name, Desc: dirOrNone(knownAgent.ProjectDir) + " • " + dirOrNone(knownAgent.GlobalDir), Badge: badge, Value: knownAgent.ID})
 	}
 	s.list.SetItems(items)
 }
 
-func dirOrNone(d string) string {
-	if d == "" {
-		return "–"
+// agentBadge marks an agent whose directories the configuration overrides
+// ("override"), or that the configuration defines ("custom").
+func agentBadge(agentIdentifier string, overridden bool) string {
+	switch {
+	case !overridden:
+		return ""
+	case !isBuiltin(agentIdentifier):
+		return "custom"
 	}
-	return d
+	return "override"
 }
 
-func builtinAgent(id string) (agent.Agent, bool) {
+func dirOrNone(dir string) string {
+	if dir == "" {
+		return "–"
+	}
+	return dir
+}
+
+func builtinAgent(agentIdentifier string) (agent.Agent, bool) {
 	builtin := agent.Builtin()
-	i := slices.IndexFunc(builtin, func(a agent.Agent) bool { return a.ID == id })
+	i := slices.IndexFunc(builtin, func(candidate agent.Agent) bool { return candidate.ID == agentIdentifier })
 	if i < 0 {
 		return agent.Agent{}, false
 	}
 	return builtin[i], true
 }
 
-func isBuiltin(id string) bool {
-	_, ok := builtinAgent(id)
+func isBuiltin(agentIdentifier string) bool {
+	_, ok := builtinAgent(agentIdentifier)
 	return ok
 }
 
@@ -287,66 +303,74 @@ func (s *agentsScreen) Help() string {
 }
 
 func (s *agentsScreen) Update(msg tea.Msg) tea.Cmd {
-	k, ok := msg.(tea.KeyMsg)
+	key, ok := msg.(tea.KeyMsg)
 	if !ok {
 		return nil
 	}
 	confirm := s.confirm
 	s.confirm = ""
-	if handled, cmd := s.list.Update(k); handled {
+	if handled, cmd := s.list.Update(key); handled {
 		return cmd
 	}
-	switch k.String() {
+	switch key.String() {
 	case "esc":
 		return pop
 	case "n":
 		s.msg = ""
 		return push(newAgentFormScreen(s.env, ""))
 	case "enter":
-		it, ok := s.list.Current()
+		item, ok := s.list.Current()
 		if !ok {
 			return nil
 		}
 		s.msg = ""
-		return push(newAgentFormScreen(s.env, it.Value.(string)))
+		return push(newAgentFormScreen(s.env, item.Value.(string)))
 	case "d":
-		it, ok := s.list.Current()
-		if !ok {
-			return nil
-		}
-		id := it.Value.(string)
-		if _, ok := s.env.app.Config.AgentOverrides()[id]; !ok {
-			s.msg = id + " uses the builtin directories"
-			return nil
-		}
-		builtin := isBuiltin(id)
-		if names := installedFor(s.env, id); len(names) > 0 && confirm != id {
-			s.confirm = id
-			if builtin {
-				s.msg = installedNote(id, names) + " stay in its current directories. Press d again to reset it."
-			} else {
-				s.msg = installedNote(id, names) + " can no longer be updated or uninstalled once it is deleted. Press d again to delete it."
-			}
-			return nil
-		}
-		err := commit(s.env, func(cfg *config.Config) error {
-			cfg.RemoveAgent(id)
-			if !builtin {
-				// A deleted agent can no longer be preselected.
-				cfg.SetDefaultAgents(slices.DeleteFunc(cfg.DefaultAgentList(), func(x string) bool { return x == id }))
-			}
-			return nil
-		})
-		switch {
-		case err != nil:
-			s.msg = err.Error()
-		case builtin:
-			s.msg = "reset " + id + " to the builtin directories"
-		default:
-			s.msg = "deleted " + id
-		}
-		s.reload()
+		return s.resetOrDelete(confirm)
 	}
+	return nil
+}
+
+// resetOrDelete resets the agent under the cursor to its builtin directories,
+// or deletes it when it is not builtin. When skills are installed for it, it
+// only warns, unless confirm, the agent of the previous d, is this agent.
+func (s *agentsScreen) resetOrDelete(confirm string) tea.Cmd {
+	item, ok := s.list.Current()
+	if !ok {
+		return nil
+	}
+	agentIdentifier := item.Value.(string)
+	if _, ok := s.env.app.Config.AgentOverrides()[agentIdentifier]; !ok {
+		s.msg = agentIdentifier + " uses the builtin directories"
+		return nil
+	}
+	builtin := isBuiltin(agentIdentifier)
+	if names := installedFor(s.env, agentIdentifier); len(names) > 0 && confirm != agentIdentifier {
+		s.confirm = agentIdentifier
+		if builtin {
+			s.msg = installedNote(agentIdentifier, names) + " stay in its current directories. Press d again to reset it."
+		} else {
+			s.msg = installedNote(agentIdentifier, names) + " can no longer be updated or uninstalled once it is deleted. Press d again to delete it."
+		}
+		return nil
+	}
+	err := commit(s.env, func(appConfig *config.Config) error {
+		appConfig.RemoveAgent(agentIdentifier)
+		if !builtin {
+			// A deleted agent can no longer be preselected.
+			appConfig.SetDefaultAgents(slices.DeleteFunc(appConfig.DefaultAgentList(), func(configuredID string) bool { return configuredID == agentIdentifier }))
+		}
+		return nil
+	})
+	switch {
+	case err != nil:
+		s.msg = err.Error()
+	case builtin:
+		s.msg = "reset " + agentIdentifier + " to the builtin directories"
+	default:
+		s.msg = "deleted " + agentIdentifier
+	}
+	s.reload()
 	return nil
 }
 
@@ -373,48 +397,48 @@ func (f *form) Blur()          { f.inputs[f.focus].Blur() }
 func (f *form) value(i int) string { return strings.TrimSpace(f.inputs[i].Value()) }
 
 // Update moves between fields or edits the focused one.
-func (f *form) Update(k tea.KeyMsg) tea.Cmd {
-	d := 0
-	switch k.String() {
+func (f *form) Update(key tea.KeyMsg) tea.Cmd {
+	step := 0
+	switch key.String() {
 	case "tab", "down":
-		d = 1
+		step = 1
 	case "shift+tab", "up":
-		d = -1
+		step = -1
 	}
-	if d != 0 {
+	if step != 0 {
 		f.Blur()
-		f.focus = (f.focus + d + len(f.inputs)) % len(f.inputs)
+		f.focus = (f.focus + step + len(f.inputs)) % len(f.inputs)
 		return f.Focus()
 	}
 	var cmd tea.Cmd
-	f.inputs[f.focus], cmd = f.inputs[f.focus].Update(k)
+	f.inputs[f.focus], cmd = f.inputs[f.focus].Update(key)
 	return cmd
 }
 
 func (f *form) View(intro string) string {
-	v := intro + "\n\n" + f.fields()
+	view := intro + "\n\n" + f.fields()
 	if f.err != nil {
-		v += "\n\n" + errStyle.Render(f.err.Error())
+		view += "\n\n" + errStyle.Render(f.err.Error())
 	}
-	return v
+	return view
 }
 
 // fields renders the inputs, one per line.
 func (f *form) fields() string {
 	lines := make([]string, len(f.inputs))
-	for i, in := range f.inputs {
-		lines[i] = in.View()
+	for i, input := range f.inputs {
+		lines[i] = input.View()
 	}
 	return strings.Join(lines, "\n")
 }
 
 func formInput(prompt, value, placeholder string) textinput.Model {
-	in := newInput()
-	in.Prompt = prompt
-	in.Placeholder = placeholder
-	in.SetValue(value)
-	in.Width = 50
-	return in
+	input := newInput()
+	input.Prompt = prompt
+	input.Placeholder = placeholder
+	input.SetValue(value)
+	input.Width = 50
+	return input
 }
 
 // ---- agent form ----
@@ -440,24 +464,24 @@ type agentFormScreen struct {
 	form      form
 }
 
-func newAgentFormScreen(e *env, id string) *agentFormScreen {
-	s := &agentFormScreen{env: e, id: id}
-	o := e.app.Config.AgentOverrides()[id]
-	b, builtin := builtinAgent(id)
-	s.builtin = builtin
-	idIn := formInput("id:          ", id, "my-agent")
-	s.form.inputs = []textinput.Model{
+func newAgentFormScreen(screenEnv *env, agentIdentifier string) *agentFormScreen {
+	agentForm := &agentFormScreen{env: screenEnv, id: agentIdentifier}
+	override := screenEnv.app.Config.AgentOverrides()[agentIdentifier]
+	builtinDefaults, builtin := builtinAgent(agentIdentifier)
+	agentForm.builtin = builtin
+	idIn := formInput("id:          ", agentIdentifier, "my-agent")
+	agentForm.form.inputs = []textinput.Model{
 		idIn,
-		formInput("name:        ", o.Name, b.Name),
-		formInput("project dir: ", o.ProjectDir, b.ProjectDir),
-		formInput("global dir:  ", o.GlobalDir, b.GlobalDir),
+		formInput("name:        ", override.Name, builtinDefaults.Name),
+		formInput("project dir: ", override.ProjectDir, builtinDefaults.ProjectDir),
+		formInput("global dir:  ", override.GlobalDir, builtinDefaults.GlobalDir),
 	}
-	if id != "" {
+	if agentIdentifier != "" {
 		// The ID names the agent in lockfiles, so it is fixed once created.
-		s.form.inputs = s.form.inputs[agentFieldName:]
-		s.installed = installedFor(e, id)
+		agentForm.form.inputs = agentForm.form.inputs[agentFieldName:]
+		agentForm.installed = installedFor(screenEnv, agentIdentifier)
 	}
-	return s
+	return agentForm
 }
 
 func (s *agentFormScreen) Init() tea.Cmd { return s.form.Focus() }
@@ -479,11 +503,11 @@ func (s *agentFormScreen) field(i int) string {
 }
 
 func (s *agentFormScreen) Update(msg tea.Msg) tea.Cmd {
-	k, ok := msg.(tea.KeyMsg)
+	key, ok := msg.(tea.KeyMsg)
 	if !ok {
 		return nil
 	}
-	switch k.String() {
+	switch key.String() {
 	case "esc":
 		return pop
 	case "enter":
@@ -493,43 +517,43 @@ func (s *agentFormScreen) Update(msg tea.Msg) tea.Cmd {
 		}
 		return pop
 	}
-	return s.form.Update(k)
+	return s.form.Update(key)
 }
 
 func (s *agentFormScreen) save() error {
-	id := s.id
-	if id == "" {
-		id = s.field(agentFieldID)
+	agentIdentifier := s.id
+	if agentIdentifier == "" {
+		agentIdentifier = s.field(agentFieldID)
 		switch {
-		case id == "":
+		case agentIdentifier == "":
 			return fmt.Errorf("the id is required")
-		case !agentID.MatchString(id):
+		case !agentID.MatchString(agentIdentifier):
 			return fmt.Errorf("the id may only contain letters, digits, '.', '_' and '-'")
 		}
-		if _, ok := s.env.app.Agents.Get(id); ok {
-			return fmt.Errorf("agent %s already exists", id)
+		if _, ok := s.env.app.Agents.Get(agentIdentifier); ok {
+			return fmt.Errorf("agent %s already exists", agentIdentifier)
 		}
 	}
-	o := config.AgentOverride{
+	override := config.AgentOverride{
 		Name:       s.field(agentFieldName),
 		ProjectDir: s.field(agentFieldProject),
 		GlobalDir:  s.field(agentFieldGlobal),
 	}
 	var err error
-	if o.ProjectDir, err = cleanAgentDir(o.ProjectDir, false); err != nil {
+	if override.ProjectDir, err = cleanAgentDir(override.ProjectDir, false); err != nil {
 		return fmt.Errorf("project dir: %w", err)
 	}
-	if o.GlobalDir, err = cleanAgentDir(o.GlobalDir, true); err != nil {
+	if override.GlobalDir, err = cleanAgentDir(override.GlobalDir, true); err != nil {
 		return fmt.Errorf("global dir: %w", err)
 	}
-	if !s.builtin && o.ProjectDir == "" && o.GlobalDir == "" {
+	if !s.builtin && override.ProjectDir == "" && override.GlobalDir == "" {
 		return fmt.Errorf("set a project or global directory")
 	}
-	return commit(s.env, func(cfg *config.Config) error {
-		if s.builtin && o == (config.AgentOverride{}) {
-			cfg.RemoveAgent(id)
+	return commit(s.env, func(appConfig *config.Config) error {
+		if s.builtin && override == (config.AgentOverride{}) {
+			appConfig.RemoveAgent(agentIdentifier)
 		} else {
-			cfg.SetAgent(id, o)
+			appConfig.SetAgent(agentIdentifier, override)
 		}
 		return nil
 	})
@@ -539,24 +563,24 @@ func (s *agentFormScreen) save() error {
 // slash-separated. Project directories must stay inside the project; global
 // ones are relative to the home directory (a leading ~/ is dropped) or
 // absolute.
-func cleanAgentDir(d string, global bool) (string, error) {
-	if d == "" {
+func cleanAgentDir(dir string, global bool) (string, error) {
+	if dir == "" {
 		return "", nil
 	}
 	if global {
-		if rest, ok := strings.CutPrefix(d, "~/"); ok {
-			d = rest
+		if rest, ok := strings.CutPrefix(dir, "~/"); ok {
+			dir = rest
 		}
-		if filepath.IsAbs(d) {
-			return filepath.Clean(d), nil
+		if filepath.IsAbs(dir) {
+			return filepath.Clean(dir), nil
 		}
 	}
-	native := filepath.FromSlash(d)
-	if strings.HasPrefix(d, "~") || !filepath.IsLocal(native) {
+	native := filepath.FromSlash(dir)
+	if strings.HasPrefix(dir, "~") || !filepath.IsLocal(native) {
 		if global {
-			return "", fmt.Errorf("%q must be relative to your home directory or absolute", d)
+			return "", fmt.Errorf("%q must be relative to your home directory or absolute", dir)
 		}
-		return "", fmt.Errorf("%q must be a path inside the project", d)
+		return "", fmt.Errorf("%q must be a path inside the project", dir)
 	}
 	return filepath.ToSlash(filepath.Clean(native)), nil
 }
@@ -584,25 +608,25 @@ type settingsReposScreen struct {
 	msg  string
 }
 
-func newSettingsReposScreen(e *env) *settingsReposScreen {
-	s := &settingsReposScreen{env: e, list: newPickList(nil, false)}
-	s.list.emptyMsg = "no repositories yet – press n to add one"
-	s.reload()
-	return s
+func newSettingsReposScreen(screenEnv *env) *settingsReposScreen {
+	repos := &settingsReposScreen{env: screenEnv, list: newPickList(nil, false)}
+	repos.list.emptyMsg = "no repositories yet – press n to add one"
+	repos.reload()
+	return repos
 }
 
 func (s *settingsReposScreen) reload() {
 	var items []pickItem
-	for _, r := range s.env.app.Config.RepoList() {
-		name := r.Name
+	for _, repo := range s.env.app.Config.RepoList() {
+		name := repo.Name
 		if name == "" {
-			name = source.DisplayName(r.URL)
+			name = source.DisplayName(repo.URL)
 		}
-		desc := r.URL
-		if r.Ref != "" {
-			desc += " @ " + r.Ref
+		desc := repo.URL
+		if repo.Ref != "" {
+			desc += " @ " + repo.Ref
 		}
-		items = append(items, pickItem{Title: name, Desc: desc, Value: r})
+		items = append(items, pickItem{Title: name, Desc: desc, Value: repo})
 	}
 	s.list.SetItems(items)
 }
@@ -615,37 +639,37 @@ func (s *settingsReposScreen) Help() string {
 }
 
 func (s *settingsReposScreen) Update(msg tea.Msg) tea.Cmd {
-	k, ok := msg.(tea.KeyMsg)
+	key, ok := msg.(tea.KeyMsg)
 	if !ok {
 		return nil
 	}
-	if handled, cmd := s.list.Update(k); handled {
+	if handled, cmd := s.list.Update(key); handled {
 		return cmd
 	}
-	switch k.String() {
+	switch key.String() {
 	case "esc":
 		return pop
 	case "n":
 		s.msg = ""
 		return push(newRepoFormScreen(s.env, nil))
 	case "enter":
-		it, ok := s.list.Current()
+		item, ok := s.list.Current()
 		if !ok {
 			return nil
 		}
 		s.msg = ""
-		r := it.Value.(config.Repo)
-		return push(newRepoFormScreen(s.env, &r))
+		repo := item.Value.(config.Repo)
+		return push(newRepoFormScreen(s.env, &repo))
 	case "d":
-		it, ok := s.list.Current()
+		item, ok := s.list.Current()
 		if !ok {
 			return nil
 		}
-		if err := removeRepo(s.env, it.Value.(config.Repo).URL); err != nil {
+		if err := removeRepo(s.env, item.Value.(config.Repo).URL); err != nil {
 			s.msg = err.Error()
 			return nil
 		}
-		s.msg = "removed " + it.Title
+		s.msg = "removed " + item.Title
 		s.reload()
 	}
 	return nil
@@ -662,20 +686,20 @@ type repoFormScreen struct {
 	form form
 }
 
-func newRepoFormScreen(e *env, orig *config.Repo) *repoFormScreen {
-	var r config.Repo
+func newRepoFormScreen(screenEnv *env, orig *config.Repo) *repoFormScreen {
+	var repo config.Repo
 	if orig != nil {
-		r = *orig
+		repo = *orig
 		// A name derived from the source is derived again, so it follows
 		// a changed source.
-		if r.Name == source.DisplayName(r.URL) {
-			r.Name = ""
+		if repo.Name == source.DisplayName(repo.URL) {
+			repo.Name = ""
 		}
 	}
-	return &repoFormScreen{env: e, orig: orig, form: form{inputs: []textinput.Model{
-		formInput("source:     ", r.URL, "owner/repo, https://…, git@…, or ./local/dir"),
-		formInput("branch/tag: ", r.Ref, "default branch"),
-		formInput("name:       ", r.Name, "derived from the source"),
+	return &repoFormScreen{env: screenEnv, orig: orig, form: form{inputs: []textinput.Model{
+		formInput("source:     ", repo.URL, "owner/repo, https://…, git@…, or ./local/dir"),
+		formInput("branch/tag: ", repo.Ref, "default branch"),
+		formInput("name:       ", repo.Name, "derived from the source"),
 	}}}
 }
 
@@ -689,11 +713,11 @@ func (s *repoFormScreen) Title() string {
 func (s *repoFormScreen) Help() string { return "tab next field • enter save" }
 
 func (s *repoFormScreen) Update(msg tea.Msg) tea.Cmd {
-	k, ok := msg.(tea.KeyMsg)
+	key, ok := msg.(tea.KeyMsg)
 	if !ok {
 		return nil
 	}
-	switch k.String() {
+	switch key.String() {
 	case "esc":
 		return pop
 	case "enter":
@@ -703,7 +727,7 @@ func (s *repoFormScreen) Update(msg tea.Msg) tea.Cmd {
 		}
 		return pop
 	}
-	return s.form.Update(k)
+	return s.form.Update(key)
 }
 
 func (s *repoFormScreen) save() error {
@@ -711,18 +735,18 @@ func (s *repoFormScreen) save() error {
 	if err != nil {
 		return err
 	}
-	r := config.Repo{URL: src, Ref: s.form.value(1), Name: s.form.value(2)}
-	if r.Name == "" {
-		r.Name = source.DisplayName(src)
+	repo := config.Repo{URL: src, Ref: s.form.value(1), Name: s.form.value(2)}
+	if repo.Name == "" {
+		repo.Name = source.DisplayName(src)
 	}
-	return commit(s.env, func(cfg *config.Config) error {
+	return commit(s.env, func(appConfig *config.Config) error {
 		if s.orig == nil {
-			if !cfg.AddRepo(r) {
+			if !appConfig.AddRepo(repo) {
 				return fmt.Errorf("%s is already configured", src)
 			}
 			return nil
 		}
-		switch err := cfg.UpdateRepo(s.orig.URL, r); {
+		switch err := appConfig.UpdateRepo(s.orig.URL, repo); {
 		case errors.Is(err, config.ErrRepoNotFound):
 			return fmt.Errorf("%s is no longer configured", s.orig.URL)
 		case errors.Is(err, config.ErrRepoExists):

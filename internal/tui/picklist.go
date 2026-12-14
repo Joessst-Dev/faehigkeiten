@@ -40,12 +40,12 @@ type pickList struct {
 }
 
 func newPickList(items []pickItem, multi bool) *pickList {
-	ti := newInput()
-	ti.Prompt = "/ "
-	ti.Placeholder = "filter"
-	l := &pickList{multi: multi, filter: ti, emptyMsg: "nothing here"}
-	l.SetItems(items)
-	return l
+	filterInput := newInput()
+	filterInput.Prompt = "/ "
+	filterInput.Placeholder = "filter"
+	list := &pickList{multi: multi, filter: filterInput, emptyMsg: "nothing here"}
+	list.SetItems(items)
+	return list
 }
 
 // SetItems replaces the items, keeping the filter.
@@ -55,13 +55,13 @@ func (l *pickList) SetItems(items []pickItem) {
 }
 
 func (l *pickList) applyFilter() {
-	q := strings.ToLower(strings.TrimSpace(l.filter.Value()))
+	query := strings.ToLower(strings.TrimSpace(l.filter.Value()))
 	l.visible = l.visible[:0]
-	for i, it := range l.items {
-		if l.favsOnly && !it.Starred {
+	for i, item := range l.items {
+		if l.favsOnly && !item.Starred {
 			continue
 		}
-		if q == "" || strings.Contains(strings.ToLower(it.Title+" "+it.Desc+" "+it.Badge), q) {
+		if query == "" || strings.Contains(strings.ToLower(item.Title+" "+item.Desc+" "+item.Badge), query) {
 			l.visible = append(l.visible, i)
 		}
 	}
@@ -74,13 +74,13 @@ func (l *pickList) applyFilter() {
 // Refilter applies the filter again after items changed in place.
 // The cursor stays on its item while that is visible.
 func (l *pickList) Refilter() {
-	cur := -1
+	currentItem := -1
 	if len(l.visible) > 0 {
-		cur = l.visible[l.cursor]
+		currentItem = l.visible[l.cursor]
 	}
 	l.applyFilter()
-	if vi := slices.Index(l.visible, cur); vi >= 0 {
-		l.cursor = vi
+	if visibleIndex := slices.Index(l.visible, currentItem); visibleIndex >= 0 {
+		l.cursor = visibleIndex
 	}
 }
 
@@ -88,8 +88,8 @@ func (l *pickList) Refilter() {
 func (l *pickList) FavouritesOnly() bool { return l.favsOnly }
 
 // SetFavouritesOnly shows only starred items, or all items again.
-func (l *pickList) SetFavouritesOnly(v bool) {
-	l.favsOnly = v
+func (l *pickList) SetFavouritesOnly(only bool) {
+	l.favsOnly = only
 	l.Refilter()
 }
 
@@ -104,9 +104,9 @@ func (l *pickList) Current() (*pickItem, bool) {
 // Checked returns all checked items.
 func (l *pickList) Checked() []pickItem {
 	var out []pickItem
-	for _, it := range l.items {
-		if it.selected() {
-			out = append(out, it)
+	for _, item := range l.items {
+		if item.selected() {
+			out = append(out, item)
 		}
 	}
 	return out
@@ -118,35 +118,35 @@ func (it pickItem) selected() bool { return it.Checked && it.checkable() }
 func (it pickItem) checkable() bool { return !it.Disabled && !it.NoCheck }
 
 // SetVisibleChecked checks or unchecks all checkable items the filter shows.
-func (l *pickList) SetVisibleChecked(v bool) {
+func (l *pickList) SetVisibleChecked(checked bool) {
 	for _, i := range l.visible {
 		if l.items[i].checkable() {
-			l.items[i].Checked = v
+			l.items[i].Checked = checked
 		}
 	}
 }
 
 // HiddenChecked counts the checked items the filter hides.
 func (l *pickList) HiddenChecked() int {
-	n := 0
-	for _, it := range l.items {
-		if it.selected() {
-			n++
+	count := 0
+	for _, item := range l.items {
+		if item.selected() {
+			count++
 		}
 	}
 	for _, i := range l.visible {
 		if l.items[i].selected() {
-			n--
+			count--
 		}
 	}
-	return n
+	return count
 }
 
 // Focus moves the cursor to the first item matching pred.
 func (l *pickList) Focus(pred func(pickItem) bool) {
-	for vi, i := range l.visible {
+	for visibleIndex, i := range l.visible {
 		if pred(l.items[i]) {
-			l.cursor = vi
+			l.cursor = visibleIndex
 			return
 		}
 	}
@@ -154,26 +154,9 @@ func (l *pickList) Focus(pred func(pickItem) bool) {
 
 // Update handles navigation keys and reports whether the key was consumed.
 func (l *pickList) Update(msg tea.KeyMsg) (bool, tea.Cmd) {
-	if l.editing {
-		switch msg.String() {
-		case "enter":
-			l.editing = false
-			l.filter.Blur()
-			return true, nil
-		case "esc":
-			l.editing = false
-			l.filter.Blur()
-			l.filter.SetValue("")
-			l.applyFilter()
-			return true, nil
-		case "up", "down":
-			// fall through to navigation while filtering
-		default:
-			var cmd tea.Cmd
-			l.filter, cmd = l.filter.Update(msg)
-			l.applyFilter()
-			return true, cmd
-		}
+	// While filtering, up and down still navigate.
+	if l.editing && msg.String() != "up" && msg.String() != "down" {
+		return l.updateFilter(msg)
 	}
 	switch msg.String() {
 	case "up", "k":
@@ -199,20 +182,14 @@ func (l *pickList) Update(msg tea.KeyMsg) (bool, tea.Cmd) {
 		if !l.multi {
 			return false, nil
 		}
-		if it, ok := l.Current(); ok && it.checkable() {
-			it.Checked = !it.Checked
+		if item, ok := l.Current(); ok && item.checkable() {
+			item.Checked = !item.Checked
 		}
 	case "a":
 		if !l.multi {
 			return false, nil
 		}
-		all := true
-		for _, i := range l.visible {
-			if l.items[i].checkable() && !l.items[i].Checked {
-				all = false
-			}
-		}
-		l.SetVisibleChecked(!all)
+		l.SetVisibleChecked(!l.allVisibleChecked())
 	case "esc":
 		if l.filter.Value() != "" {
 			l.filter.SetValue("")
@@ -224,6 +201,38 @@ func (l *pickList) Update(msg tea.KeyMsg) (bool, tea.Cmd) {
 		return false, nil
 	}
 	return true, nil
+}
+
+// updateFilter handles a key while the filter is edited: enter keeps the
+// filter, esc clears it, and any other key edits it.
+func (l *pickList) updateFilter(msg tea.KeyMsg) (bool, tea.Cmd) {
+	switch msg.String() {
+	case "enter":
+		l.editing = false
+		l.filter.Blur()
+		return true, nil
+	case "esc":
+		l.editing = false
+		l.filter.Blur()
+		l.filter.SetValue("")
+		l.applyFilter()
+		return true, nil
+	}
+	var cmd tea.Cmd
+	l.filter, cmd = l.filter.Update(msg)
+	l.applyFilter()
+	return true, cmd
+}
+
+// allVisibleChecked reports whether every checkable item the filter shows is
+// checked.
+func (l *pickList) allVisibleChecked() bool {
+	for _, i := range l.visible {
+		if l.items[i].checkable() && !l.items[i].Checked {
+			return false
+		}
+	}
+	return true
 }
 
 var (
@@ -238,15 +247,15 @@ const star = "★ "
 
 // View renders the list in at most height lines and width columns.
 func (l *pickList) View(width, height int) string {
-	var b strings.Builder
+	var builder strings.Builder
 	if l.favsOnly {
-		b.WriteString(starStyle.Render(star + "favourites only"))
-		b.WriteString("\n")
+		builder.WriteString(starStyle.Render(star + "favourites only"))
+		builder.WriteString("\n")
 		height--
 	}
 	if l.editing || l.filter.Value() != "" {
-		b.WriteString(l.filter.View())
-		b.WriteString("\n")
+		builder.WriteString(l.filter.View())
+		builder.WriteString("\n")
 		height--
 	}
 	if len(l.visible) == 0 {
@@ -254,8 +263,8 @@ func (l *pickList) View(width, height int) string {
 		if l.favsOnly && len(l.items) > 0 {
 			msg = "no favourites here — press f to mark one"
 		}
-		b.WriteString(subtleStyle.Render(msg))
-		return b.String()
+		builder.WriteString(subtleStyle.Render(msg))
+		return builder.String()
 	}
 	rowsPer := 2
 	rows := max(1, height/rowsPer)
@@ -266,54 +275,56 @@ func (l *pickList) View(width, height int) string {
 		l.offset = l.cursor - rows + 1
 	}
 	end := min(len(l.visible), l.offset+rows)
-	for vi := l.offset; vi < end; vi++ {
-		it := l.items[l.visible[vi]]
-		prefix := "  "
-		if vi == l.cursor {
-			prefix = cursorStyle.Render("› ")
-		}
-		box := ""
-		if l.multi && !it.NoCheck {
-			box = "[ ] "
-			if it.Checked {
-				box = "[x] "
-			}
-		}
-		title := it.Title
-		switch {
-		case it.Disabled:
-			title = disabledStyle.Render(title)
-		case vi == l.cursor:
-			title = cursorStyle.Render(title)
-		}
-		if it.Starred {
-			title = starStyle.Render(star) + title
-		}
-		line := prefix + box + title
-		if it.Badge != "" {
-			line += " " + badgeStyle.Render(it.Badge)
-		}
-		b.WriteString(line)
-		b.WriteString("\n")
-		desc := strings.Join(strings.Fields(it.Desc), " ")
-		if w := width - 6; w > 10 && len([]rune(desc)) > w {
-			desc = string([]rune(desc)[:w-1]) + "…"
-		}
-		b.WriteString("    ")
-		b.WriteString(subtleStyle.Render(desc))
-		b.WriteString("\n")
+	for visibleIndex := l.offset; visibleIndex < end; visibleIndex++ {
+		builder.WriteString(l.viewRow(l.items[l.visible[visibleIndex]], visibleIndex == l.cursor, width))
+		builder.WriteString("\n")
 	}
 	if len(l.visible) > rows {
-		b.WriteString(subtleStyle.Render(fmt.Sprintf("  %d/%d", l.cursor+1, len(l.visible))))
+		builder.WriteString(subtleStyle.Render(fmt.Sprintf("  %d/%d", l.cursor+1, len(l.visible))))
 	}
-	return strings.TrimRight(b.String(), "\n")
+	return strings.TrimRight(builder.String(), "\n")
+}
+
+// viewRow renders item in two lines: its title, highlighted when it is under
+// the cursor, and its description, cut to fit width.
+func (l *pickList) viewRow(item pickItem, underCursor bool, width int) string {
+	prefix := "  "
+	if underCursor {
+		prefix = cursorStyle.Render("› ")
+	}
+	box := ""
+	if l.multi && !item.NoCheck {
+		box = "[ ] "
+		if item.Checked {
+			box = "[x] "
+		}
+	}
+	title := item.Title
+	switch {
+	case item.Disabled:
+		title = disabledStyle.Render(title)
+	case underCursor:
+		title = cursorStyle.Render(title)
+	}
+	if item.Starred {
+		title = starStyle.Render(star) + title
+	}
+	line := prefix + box + title
+	if item.Badge != "" {
+		line += " " + badgeStyle.Render(item.Badge)
+	}
+	desc := strings.Join(strings.Fields(item.Desc), " ")
+	if descWidth := width - 6; descWidth > 10 && len([]rune(desc)) > descWidth {
+		desc = string([]rune(desc)[:descWidth-1]) + "…"
+	}
+	return line + "\n    " + subtleStyle.Render(desc)
 }
 
 // cursorMode is the cursor mode for text inputs; tests use a static cursor.
 var cursorMode = cursor.CursorBlink
 
 func newInput() textinput.Model {
-	ti := textinput.New()
-	ti.Cursor.SetMode(cursorMode)
-	return ti
+	input := textinput.New()
+	input.Cursor.SetMode(cursorMode)
+	return input
 }

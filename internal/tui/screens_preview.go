@@ -54,78 +54,80 @@ type previewScreen struct {
 	err     error
 }
 
-func newPreviewScreen(e *env, name string, load func() (app.Preview, string, error), install func(app.Preview) *wizardScreen) *previewScreen {
-	l := newPickList(nil, false)
-	l.emptyMsg = "no files"
-	return &previewScreen{env: e, name: name, load: load, install: install, spin: newSpinner(), files: l, view: viewport.New(0, 0), texts: map[string]fileText{}}
+func newPreviewScreen(screenEnv *env, name string, load func() (app.Preview, string, error), install func(app.Preview) *wizardScreen) *previewScreen {
+	files := newPickList(nil, false)
+	files.emptyMsg = "no files"
+	return &previewScreen{env: screenEnv, name: name, load: load, install: install, spin: newSpinner(), files: files, view: viewport.New(0, 0), texts: map[string]fileText{}}
 }
 
 // noWarn adapts loaders of previews that come without a warning.
 func noWarn(load func() (app.Preview, error)) func() (app.Preview, string, error) {
 	return func() (app.Preview, string, error) {
-		p, err := load()
-		return p, "", err
+		preview, err := load()
+		return preview, "", err
 	}
 }
 
 // installLatest installs the previewed skill like the skills screen does:
 // from the checkout the preview was asked for, not a pinned commit it shows,
 // so that the wizard decides about the pin for the target finally chosen.
-func installLatest(e *env) func(app.Preview) *wizardScreen {
-	return func(p app.Preview) *wizardScreen { return newWizard(e, p.Source, []skill.Skill{p.SourceSkill}) }
+func installLatest(screenEnv *env) func(app.Preview) *wizardScreen {
+	return func(preview app.Preview) *wizardScreen {
+		return newWizard(screenEnv, preview.Source, []skill.Skill{preview.SourceSkill})
+	}
 }
 
 // previewOfSkill previews a skill of the checkout co as installing it with
 // sel into the current target gives it, e.g. at a version it is pinned at.
-func previewOfSkill(e *env, co *source.Checkout, s skill.Skill, sel app.Selector, install func(app.Preview) *wizardScreen) *previewScreen {
-	return newPreviewScreen(e, s.Name, func() (app.Preview, string, error) {
-		in, warn := targetInstaller(e)
-		p, err := e.app.PreviewInstall(e.ctx, in, co, s, sel, false)
-		return p, warn, err
+func previewOfSkill(screenEnv *env, checkout *source.Checkout, found skill.Skill, sel app.Selector, install func(app.Preview) *wizardScreen) *previewScreen {
+	return newPreviewScreen(screenEnv, found.Name, func() (app.Preview, string, error) {
+		installer, warn := targetInstaller(screenEnv)
+		preview, err := screenEnv.app.PreviewInstall(screenEnv.ctx, installer, checkout, found, sel, false)
+		return preview, warn, err
 	}, install)
 }
 
 // targetInstaller is the installer of the current target. When its lockfile
 // cannot be read it returns nil, so that pins are not taken into account, and
 // a warning saying so.
-func targetInstaller(e *env) (*install.Installer, string) {
-	in, err := e.app.Installer(e.target)
+func targetInstaller(screenEnv *env) (*install.Installer, string) {
+	installer, err := screenEnv.app.Installer(screenEnv.target)
 	if err != nil {
 		return nil, "the lockfile of this target could not be read, so a pin it may hold is not taken into account: " + skill.Clean(err.Error())
 	}
-	return in, ""
+	return installer, ""
 }
 
 // previewOfInstalled previews a lockfile entry or unmanaged skill.
-func previewOfInstalled(e *env, in *install.Installer, v any) *previewScreen {
+func previewOfInstalled(screenEnv *env, installer *install.Installer, installed any) *previewScreen {
 	var name string
-	switch v := v.(type) {
+	switch installed := installed.(type) {
 	case lock.Entry:
-		name = v.Name
+		name = installed.Name
 	case install.Found:
-		name = v.Name
+		name = installed.Name
 	default:
 		return nil
 	}
-	return newPreviewScreen(e, name, noWarn(func() (app.Preview, error) { return app.PreviewInstalled(in, v) }), nil)
+	return newPreviewScreen(screenEnv, name, noWarn(func() (app.Preview, error) { return app.PreviewInstalled(installer, installed) }), nil)
 }
 
 // previewOfHit previews a search result, fetching its repository.
-func previewOfHit(e *env, v any) *previewScreen {
+func previewOfHit(screenEnv *env, hit any) *previewScreen {
 	var src, ref, sel, name string
-	switch v := v.(type) {
+	switch hit := hit.(type) {
 	case registry.Entry:
-		src, ref, sel, name = v.Repo.URL, v.Repo.Ref, v.Path, v.Name
+		src, ref, sel, name = hit.Repo.URL, hit.Repo.Ref, hit.Path, hit.Name
 	case registry.RemoteSkill:
-		src, sel, name = "https://github.com/"+v.Source, v.Name, v.Name
+		src, sel, name = "https://github.com/"+hit.Source, hit.Name, hit.Name
 	default:
 		return nil
 	}
-	return newPreviewScreen(e, name, func() (app.Preview, string, error) {
-		in, warn := targetInstaller(e)
-		p, err := e.app.PreviewSkill(e.ctx, in, src, ref, sel, app.Selector{}, false)
-		return p, warn, err
-	}, installLatest(e))
+	return newPreviewScreen(screenEnv, name, func() (app.Preview, string, error) {
+		installer, warn := targetInstaller(screenEnv)
+		preview, err := screenEnv.app.PreviewSkill(screenEnv.ctx, installer, src, ref, sel, app.Selector{}, false)
+		return preview, warn, err
+	}, installLatest(screenEnv))
 }
 
 func (s *previewScreen) Title() string { return s.name + " preview" }
@@ -148,8 +150,8 @@ func (s *previewScreen) Init() tea.Cmd {
 	s.loading = true
 	load := s.load
 	return tea.Batch(s.spin.Tick, async(s, func() tea.Msg {
-		p, warn, err := load()
-		return previewLoadedMsg{p, warn, err}
+		preview, warn, err := load()
+		return previewLoadedMsg{preview, warn, err}
 	}))
 }
 
@@ -158,66 +160,78 @@ func (s *previewScreen) Update(msg tea.Msg) tea.Cmd {
 	case spinner.TickMsg:
 		return tick(&s.spin, s.loading, msg)
 	case previewLoadedMsg:
-		s.loading, s.p, s.warn, s.err = false, msg.p, msg.warn, msg.err
-		items := make([]pickItem, 0, len(msg.p.Files))
-		for _, f := range msg.p.Files {
-			it := pickItem{Title: f.Display(), Desc: app.FormatSize(f.Size), Value: f}
-			if f.Unprintable() {
-				it.Badge = "unprintable name"
-			}
-			items = append(items, it)
-		}
-		s.files.SetItems(items)
-		s.sync()
+		s.loaded(msg)
 		return nil
 	case tea.KeyMsg:
-		if s.loading || s.err != nil {
-			if msg.String() == "esc" || msg.String() == "q" {
-				return pop
-			}
-			return nil
-		}
-		if s.reading {
-			return s.readingKey(msg)
-		}
-		if handled, cmd := s.files.Update(msg); handled {
-			s.sync()
-			return cmd
-		}
-		switch msg.String() {
-		case "esc", "q":
-			return pop
-		case "enter", "tab", "right", "l":
-			if _, ok := s.files.Current(); ok {
-				s.reading = true
-			}
-		case "i":
-			return s.installCmd()
-		}
+		return s.handleKey(msg)
 	}
 	return nil
 }
 
-func (s *previewScreen) readingKey(k tea.KeyMsg) tea.Cmd {
-	switch k.String() {
+// loaded shows the loaded preview and lists its files.
+func (s *previewScreen) loaded(msg previewLoadedMsg) {
+	s.loading, s.p, s.warn, s.err = false, msg.p, msg.warn, msg.err
+	items := make([]pickItem, 0, len(msg.p.Files))
+	for _, file := range msg.p.Files {
+		item := pickItem{Title: file.Display(), Desc: app.FormatSize(file.Size), Value: file}
+		if file.Unprintable() {
+			item.Badge = "unprintable name"
+		}
+		items = append(items, item)
+	}
+	s.files.SetItems(items)
+	s.sync()
+}
+
+// handleKey handles a key while the preview is loading, failed or shows the
+// file list; readingKey handles it while the text pane has the focus.
+func (s *previewScreen) handleKey(key tea.KeyMsg) tea.Cmd {
+	if s.loading || s.err != nil {
+		if key.String() == "esc" || key.String() == "q" {
+			return pop
+		}
+		return nil
+	}
+	if s.reading {
+		return s.readingKey(key)
+	}
+	if handled, cmd := s.files.Update(key); handled {
+		s.sync()
+		return cmd
+	}
+	switch key.String() {
+	case "esc", "q":
+		return pop
+	case "enter", "tab", "right", "l":
+		if _, ok := s.files.Current(); ok {
+			s.reading = true
+		}
+	case "i":
+		return s.installCmd()
+	}
+	return nil
+}
+
+func (s *previewScreen) readingKey(key tea.KeyMsg) tea.Cmd {
+	switch key.String() {
 	case "esc", "tab", "left", "h":
 		s.reading = false
 		return nil
 	case "q":
 		return pop
 	case "[", "]":
-		key := tea.KeyMsg{Type: tea.KeyUp}
-		if k.String() == "]" {
-			key.Type = tea.KeyDown
+		move := tea.KeyMsg{Type: tea.KeyUp}
+		if key.String() == "]" {
+			move.Type = tea.KeyDown
 		}
-		s.files.Update(key)
+		s.files.Update(move)
 		s.sync()
 		return nil
 	case "i":
 		return s.installCmd()
 	}
 	var cmd tea.Cmd
-	s.view, cmd = s.view.Update(k)
+	s.view, cmd = s.view.Update(key)
 	return cmd
 }
 
@@ -230,61 +244,61 @@ func (s *previewScreen) installCmd() tea.Cmd {
 
 // sync shows the file under the cursor in the text pane.
 func (s *previewScreen) sync() {
-	it, ok := s.files.Current()
+	item, ok := s.files.Current()
 	if !ok {
 		s.shown = ""
 		return
 	}
-	f := it.Value.(skill.File)
-	if f.Path == s.shown {
+	file := item.Value.(skill.File)
+	if file.Path == s.shown {
 		return
 	}
-	s.shown, s.width = f.Path, 0
-	if _, ok := s.texts[f.Path]; !ok {
-		t, err := s.p.Read(f.Path)
-		s.texts[f.Path] = fileText{t, err}
+	s.shown, s.width = file.Path, 0
+	if _, ok := s.texts[file.Path]; !ok {
+		text, err := s.p.Read(file.Path)
+		s.texts[file.Path] = fileText{text, err}
 	}
 	s.view.GotoTop()
 }
 
 // content is the text pane's content for the shown file, wrapped to width.
 func (s *previewScreen) content(width int) string {
-	ft := s.texts[s.shown]
+	shown := s.texts[s.shown]
 	switch {
-	case ft.err != nil:
-		return errStyle.Width(width).Render("Could not read " + skill.File{Path: s.shown}.Display() + ": " + skill.Clean(ft.err.Error()))
-	case ft.text.Binary:
-		return subtleStyle.Width(width).Render(fmt.Sprintf("Binary file, %s – not shown.", app.FormatSize(ft.text.Size)))
+	case shown.err != nil:
+		return errStyle.Width(width).Render("Could not read " + skill.File{Path: s.shown}.Display() + ": " + skill.Clean(shown.err.Error()))
+	case shown.text.Binary:
+		return subtleStyle.Width(width).Render(fmt.Sprintf("Binary file, %s – not shown.", app.FormatSize(shown.text.Size)))
 	}
-	text := lipgloss.NewStyle().Width(width).Render(strings.TrimRight(ft.text.Text, "\n"))
-	if ft.text.Truncated {
+	text := lipgloss.NewStyle().Width(width).Render(strings.TrimRight(shown.text.Text, "\n"))
+	if shown.text.Truncated {
 		text = warnStyle.Width(width).Render(fmt.Sprintf("Only the first %s of %s are shown.",
-			app.FormatSize(skill.MaxPreviewSize), app.FormatSize(ft.text.Size))) + "\n\n" + text
+			app.FormatSize(skill.MaxPreviewSize), app.FormatSize(shown.text.Size))) + "\n\n" + text
 	}
 	return text
 }
 
 func (s *previewScreen) header() string {
-	sk := s.p.Skill
-	title := accentStyle.Render(sk.Name) + " " + badgeStyle.Render(versionBadge(sk.Version))
-	if l := sk.License.Label(); l != "" {
-		title += subtleStyle.Render(" • " + l)
+	previewed := s.p.Skill
+	title := accentStyle.Render(previewed.Name) + " " + badgeStyle.Render(versionBadge(previewed.Version))
+	if license := previewed.License.Label(); license != "" {
+		title += subtleStyle.Render(" • " + license)
 	}
-	w := s.env.bodyWidth()
+	width := s.env.bodyWidth()
 	lines := []string{title}
-	if sk.Description != "" {
-		lines = append(lines, lipgloss.NewStyle().MaxWidth(w).Render(sk.Description))
+	if previewed.Description != "" {
+		lines = append(lines, lipgloss.NewStyle().MaxWidth(width).Render(previewed.Description))
 	}
-	lines = append(lines, subtleStyle.MaxWidth(w).Render(s.p.Summary()+" • "+s.p.Origin))
+	lines = append(lines, subtleStyle.MaxWidth(width).Render(s.p.Summary()+" • "+s.p.Origin))
 	if note := s.p.Note(); note != "" {
-		lines = append(lines, warnStyle.Width(w).Render("Note: "+note))
+		lines = append(lines, warnStyle.Width(width).Render("Note: "+note))
 	}
 	if s.warn != "" {
-		lines = append(lines, warnStyle.Width(w).Render("Warning: "+s.warn))
+		lines = append(lines, warnStyle.Width(width).Render("Warning: "+s.warn))
 	}
-	if n := unprintable(s.p.Files); n > 0 {
-		lines = append(lines, warnStyle.Width(w).Render(fmt.Sprintf(
-			"Warning: %s with control characters in the name, shown quoted; they are installed too.", plural(n, "file", "files"))))
+	if count := unprintable(s.p.Files); count > 0 {
+		lines = append(lines, warnStyle.Width(width).Render(fmt.Sprintf(
+			"Warning: %s with control characters in the name, shown quoted; they are installed too.", plural(count, "file", "files"))))
 	}
 	return strings.Join(lines, "\n")
 }
@@ -297,20 +311,20 @@ func (s *previewScreen) View() string {
 		return errStyle.Render("Could not load the skill: " + s.err.Error())
 	}
 	head := s.header() + "\n\n"
-	w, h := s.env.bodyWidth(), max(3, s.env.bodyHeight()-lipgloss.Height(head)+1)
-	split := w >= splitWidth
-	listW, textW := w, w
+	width, height := s.env.bodyWidth(), max(3, s.env.bodyHeight()-lipgloss.Height(head)+1)
+	split := width >= splitWidth
+	listW, textW := width, width
 	if split {
-		listW = min(40, max(24, w/3))
-		textW = w - listW - 3
+		listW = min(40, max(24, width/3))
+		textW = width - listW - 3
 	}
 	// Clip long paths instead of wrapping them, then pad to the pane.
-	list := lipgloss.NewStyle().MaxWidth(listW).MaxHeight(h).Render(s.files.View(listW, h))
-	list = lipgloss.NewStyle().Width(listW).Height(h).Render(list)
-	text := s.textPane(textW, h)
+	list := lipgloss.NewStyle().MaxWidth(listW).MaxHeight(height).Render(s.files.View(listW, height))
+	list = lipgloss.NewStyle().Width(listW).Height(height).Render(list)
+	text := s.textPane(textW, height)
 	switch {
 	case split:
-		sep := subtleStyle.Render(strings.TrimRight(strings.Repeat(" │ \n", h), "\n"))
+		sep := subtleStyle.Render(strings.TrimRight(strings.Repeat(" │ \n", height), "\n"))
 		return head + lipgloss.JoinHorizontal(lipgloss.Top, list, sep, text)
 	case s.reading:
 		return head + text
@@ -342,11 +356,11 @@ func (s *previewScreen) textPane(width, height int) string {
 
 // unprintable counts the files whose names cannot be printed as they are.
 func unprintable(files []skill.File) int {
-	n := 0
-	for _, f := range files {
-		if f.Unprintable() {
-			n++
+	count := 0
+	for _, file := range files {
+		if file.Unprintable() {
+			count++
 		}
 	}
-	return n
+	return count
 }

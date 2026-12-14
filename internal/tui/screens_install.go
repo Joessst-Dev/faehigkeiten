@@ -40,8 +40,8 @@ type trackingPolicy struct {
 }
 
 var policies = []trackingPolicy{
-	{"Version, otherwise hash", "Track versioned skills by version and all others by content hash", func(s skill.Skill) lock.Tracking {
-		if s.HasVersion() {
+	{"Version, otherwise hash", "Track versioned skills by version and all others by content hash", func(candidate skill.Skill) lock.Tracking {
+		if candidate.HasVersion() {
 			return lock.TrackVersion
 		}
 		return lock.TrackHash
@@ -91,33 +91,33 @@ type wizardScreen struct {
 	err  error
 }
 
-// newWizard installs skills of the checkout co.
-func newWizard(e *env, co *source.Checkout, skills []skill.Skill) *wizardScreen {
+// newWizard installs skills of the checkout.
+func newWizard(screenEnv *env, checkout *source.Checkout, skills []skill.Skill) *wizardScreen {
 	items := make([]wizardItem, len(skills))
 	names := make([]string, len(skills))
-	for i, s := range skills {
-		items[i], names[i] = wizardItem{co: co, skill: s}, s.Name
+	for i, chosen := range skills {
+		items[i], names[i] = wizardItem{co: checkout, skill: chosen}, chosen.Name
 	}
-	heading := fmt.Sprintf("Installing %s from %s", accentStyle.Render(strings.Join(names, ", ")), source.DisplayName(co.URL))
-	return newWizardFor(e, items, heading)
+	heading := fmt.Sprintf("Installing %s from %s", accentStyle.Render(strings.Join(names, ", ")), source.DisplayName(checkout.URL))
+	return newWizardFor(screenEnv, items, heading)
 }
 
-// newBundleWizard installs the skills of bundle b that could be loaded.
-func newBundleWizard(e *env, b config.Bundle, loaded []app.BundleItem) *wizardScreen {
+// newBundleWizard installs the skills of the bundle that could be loaded.
+func newBundleWizard(screenEnv *env, bundle config.Bundle, loaded []app.BundleItem) *wizardScreen {
 	items := make([]wizardItem, len(loaded))
-	for i, it := range loaded {
-		items[i] = wizardItem{co: it.Checkout, skill: it.Skill, sel: it.Selector()}
+	for i, item := range loaded {
+		items[i] = wizardItem{co: item.Checkout, skill: item.Skill, sel: item.Selector()}
 	}
-	heading := fmt.Sprintf("Installing bundle %s (%s)", accentStyle.Render(b.Name), plural(len(items), "skill", "skills"))
-	w := newWizardFor(e, items, heading)
-	w.bundle, w.refreshHistory = b.Name, true
-	return w
+	heading := fmt.Sprintf("Installing bundle %s (%s)", accentStyle.Render(bundle.Name), plural(len(items), "skill", "skills"))
+	wizard := newWizardFor(screenEnv, items, heading)
+	wizard.bundle, wizard.refreshHistory = bundle.Name, true
+	return wizard
 }
 
-func newWizardFor(e *env, items []wizardItem, heading string) *wizardScreen {
-	w := &wizardScreen{env: e, items: items, heading: heading, target: e.target, spin: newSpinner()}
-	w.track = newPickList(w.trackingItems(), false)
-	return w
+func newWizardFor(screenEnv *env, items []wizardItem, heading string) *wizardScreen {
+	wizard := &wizardScreen{env: screenEnv, items: items, heading: heading, target: screenEnv.target, spin: newSpinner()}
+	wizard.track = newPickList(wizard.trackingItems(), false)
+	return wizard
 }
 
 // setSel installs every skill with sel.
@@ -129,27 +129,27 @@ func (w *wizardScreen) setSel(sel app.Selector) {
 
 func (w *wizardScreen) trackingItems() []pickItem {
 	if len(w.items) == 1 {
-		s := w.items[0].skill
-		return trackingOptions(s, func(t lock.Tracking) string { return trackingDesc(t, s) })
+		only := w.items[0].skill
+		return trackingOptions(only, func(tracking lock.Tracking) string { return trackingDesc(tracking, only) })
 	}
 	var items []pickItem
-	for i, p := range policies {
-		items = append(items, pickItem{Title: p.label, Desc: p.desc, Value: i})
+	for i, policy := range policies {
+		items = append(items, pickItem{Title: policy.label, Desc: policy.desc, Value: i})
 	}
 	return items
 }
 
-// trackingOptions lists the tracking modes available for s, described by desc.
-func trackingOptions(s skill.Skill, desc func(lock.Tracking) string) []pickItem {
+// trackingOptions lists the tracking modes available for candidate, described by desc.
+func trackingOptions(candidate skill.Skill, desc func(lock.Tracking) string) []pickItem {
 	var items []pickItem
-	for _, t := range install.AvailableTracking(s) {
-		items = append(items, pickItem{Title: trackingLabel(t), Desc: desc(t), Value: t})
+	for _, tracking := range install.AvailableTracking(candidate) {
+		items = append(items, pickItem{Title: trackingLabel(tracking), Desc: desc(tracking), Value: tracking})
 	}
 	return items
 }
 
-func trackingLabel(t lock.Tracking) string {
-	switch t {
+func trackingLabel(tracking lock.Tracking) string {
+	switch tracking {
 	case lock.TrackVersion:
 		return "Track version"
 	case lock.TrackHash:
@@ -158,10 +158,10 @@ func trackingLabel(t lock.Tracking) string {
 	return "Untracked"
 }
 
-func trackingDesc(t lock.Tracking, s skill.Skill) string {
-	switch t {
+func trackingDesc(tracking lock.Tracking, tracked skill.Skill) string {
+	switch tracking {
 	case lock.TrackVersion:
-		return "Updates are offered when the version in SKILL.md increases (now " + s.Version + ")"
+		return "Updates are offered when the version in SKILL.md increases (now " + tracked.Version + ")"
 	case lock.TrackHash:
 		return "Stores a SHA-256 of the skill in the lockfile; updates are offered when upstream content changes"
 	}
@@ -185,24 +185,28 @@ func (w *wizardScreen) Help() string {
 }
 
 func (w *wizardScreen) Init() tea.Cmd {
-	return push(newTargetPicker(w.env, w.target.Scope, w.target.ProjectRoot, func(c targetChoice) {
-		t, err := w.env.app.Target(c.scope, c.root)
-		if err != nil {
-			w.err = err
-			return
-		}
-		w.target = t
-		// The lockfile is read again when installing, so changes made by
-		// others in the meantime are kept.
-		in, err := w.env.app.Installer(t)
-		if err != nil {
-			w.err = err
-			return
-		}
-		w.pins = w.pinsFor(in)
-		w.step = stepAgents
-		w.agents = w.agentItems()
-	}))
+	return push(newTargetPicker(w.env, w.target.Scope, w.target.ProjectRoot, w.chooseTarget))
+}
+
+// chooseTarget installs into the target chosen in the target picker and moves
+// on to the agents.
+func (w *wizardScreen) chooseTarget(choice targetChoice) {
+	target, err := w.env.app.Target(choice.scope, choice.root)
+	if err != nil {
+		w.err = err
+		return
+	}
+	w.target = target
+	// The lockfile is read again when installing, so changes made by
+	// others in the meantime are kept.
+	installer, err := w.env.app.Installer(target)
+	if err != nil {
+		w.err = err
+		return
+	}
+	w.pins = w.pinsFor(installer)
+	w.step = stepAgents
+	w.agents = w.agentItems()
 }
 
 // Resume is called when the target picker closes; cancelling it cancels the wizard.
@@ -214,32 +218,32 @@ func (w *wizardScreen) Resume() tea.Cmd {
 }
 
 func (w *wizardScreen) agentItems() *pickList {
-	pre := w.env.app.DefaultAgents(w.target)
+	preselected := w.env.app.DefaultAgents(w.target)
 	var items []pickItem
-	for _, a := range w.env.app.Agents.All() {
-		dir, err := a.Dir(w.target.Scope, w.target.ProjectRoot, w.target.Home)
+	for _, candidate := range w.env.app.Agents.All() {
+		dir, err := candidate.Dir(w.target.Scope, w.target.ProjectRoot, w.target.Home)
 		if err != nil {
 			continue
 		}
-		items = append(items, pickItem{Title: a.Name, Desc: dir, Checked: slices.Contains(pre, a.ID), Value: a})
+		items = append(items, pickItem{Title: candidate.Name, Desc: dir, Checked: slices.Contains(preselected, candidate.ID), Value: candidate})
 	}
 	return newPickList(items, true)
 }
 
 func (w *wizardScreen) chosenAgents() []agent.Agent {
-	var out []agent.Agent
-	for _, it := range w.agents.Checked() {
-		out = append(out, it.Value.(agent.Agent))
+	var chosen []agent.Agent
+	for _, item := range w.agents.Checked() {
+		chosen = append(chosen, item.Value.(agent.Agent))
 	}
-	return out
+	return chosen
 }
 
-// pinsFor lists the items that installing with in pins.
-func (w *wizardScreen) pinsFor(in *install.Installer) map[int]string {
+// pinsFor lists the items that installing with installer pins.
+func (w *wizardScreen) pinsFor(installer *install.Installer) map[int]string {
 	pins := map[int]string{}
-	for i, it := range w.items {
-		if p := app.PinFor(in, it.co, it.skill, it.sel); p.Pinned {
-			pins[i] = p.Version
+	for i, item := range w.items {
+		if pin := app.PinFor(installer, item.co, item.skill, item.sel); pin.Pinned {
+			pins[i] = pin.Version
 		}
 	}
 	return pins
@@ -251,8 +255,8 @@ func (w *wizardScreen) allPinned() bool { return len(w.pins) == len(w.items) }
 
 // planLabel describes how the i-th item will be installed and tracked.
 func (w *wizardScreen) planLabel(i int) string {
-	if v, ok := w.pins[i]; ok {
-		return install.PinLabel(v)
+	if version, ok := w.pins[i]; ok {
+		return install.PinLabel(version)
 	}
 	return trackingLabel(w.trackingFor(i))
 }
@@ -261,38 +265,38 @@ func (w *wizardScreen) trackingFor(i int) lock.Tracking {
 	if _, ok := w.pins[i]; ok {
 		return lock.TrackVersion
 	}
-	it, _ := w.track.Current()
-	if t, ok := it.Value.(lock.Tracking); ok {
-		return t
+	item, _ := w.track.Current()
+	if tracking, ok := item.Value.(lock.Tracking); ok {
+		return tracking
 	}
-	return policies[it.Value.(int)].pick(w.items[i].skill)
+	return policies[item.Value.(int)].pick(w.items[i].skill)
 }
 
 func (w *wizardScreen) run() tea.Cmd {
 	w.step = stepRunning
-	e, items, target, agents, force, bundle, refresh := w.env, w.items, w.target, w.chosenAgents(), w.force, w.bundle, w.refreshHistory
+	screenEnv, items, target, agents, force, bundle, refresh := w.env, w.items, w.target, w.chosenAgents(), w.force, w.bundle, w.refreshHistory
 	tracking := make([]lock.Tracking, len(items))
 	for i := range items {
 		tracking[i] = w.trackingFor(i)
 	}
 	return tea.Batch(w.spin.Tick, async(w, func() tea.Msg {
-		in, err := e.app.Installer(target)
+		installer, err := screenEnv.app.Installer(target)
 		if err != nil {
 			return installDoneMsg{saveErr: err}
 		}
 		refresher := app.HistoryRefresher{}
-		var res []installResult
-		for i, it := range items {
-			req, err := e.app.Prepare(e.ctx, in, it.co, it.skill, it.sel, refresh && refresher.Refresh(it.co, it.sel))
+		var results []installResult
+		for i, item := range items {
+			req, err := screenEnv.app.Prepare(screenEnv.ctx, installer, item.co, item.skill, item.sel, refresh && refresher.Refresh(item.co, item.sel))
 			if err != nil {
-				res = append(res, installResult{name: it.skill.Name, err: err})
+				results = append(results, installResult{name: item.skill.Name, err: err})
 				continue
 			}
 			req.Agents, req.Tracking, req.Force, req.Bundle = agents, tracking[i], force, bundle
-			entry, err := in.Install(req)
-			res = append(res, installResult{name: it.skill.Name, entry: entry, err: err})
+			entry, err := installer.Install(req)
+			results = append(results, installResult{name: item.skill.Name, entry: entry, err: err})
 		}
-		return installDoneMsg{results: res, saveErr: in.Lock.Save()}
+		return installDoneMsg{results: results, saveErr: installer.Lock.Save()}
 	}))
 }
 
@@ -309,64 +313,88 @@ func (w *wizardScreen) Update(msg tea.Msg) tea.Cmd {
 	return nil
 }
 
-func (w *wizardScreen) key(k tea.KeyMsg) tea.Cmd {
+func (w *wizardScreen) key(key tea.KeyMsg) tea.Cmd {
 	switch w.step {
 	case stepAgents:
-		if handled, cmd := w.agents.Update(k); handled {
-			return cmd
-		}
-		switch k.String() {
-		case "esc":
-			w.step = stepTarget
-			return w.Init()
-		case "enter":
-			if len(w.agents.Checked()) == 0 {
-				w.err = errors.New("select at least one agent")
-				return nil
-			}
-			w.err = nil
-			w.step = stepTracking
-			if w.allPinned() {
-				w.step = stepConfirm
-			}
-		}
+		return w.agentsKey(key)
 	case stepTracking:
-		if handled, cmd := w.track.Update(k); handled {
-			return cmd
-		}
-		switch k.String() {
-		case "esc":
-			w.step = stepAgents
-		case "enter":
-			w.step = stepConfirm
-		}
+		return w.trackingKey(key)
 	case stepConfirm:
-		switch k.String() {
-		case "esc":
-			w.step = stepTracking
-			if w.allPinned() {
-				w.step = stepAgents
-			}
-		case "enter", "y":
-			return w.run()
-		}
+		return w.confirmKey(key)
 	case stepDone:
-		switch k.String() {
-		case "f":
-			if w.hasConflicts() {
-				w.force = true
-				return w.run()
-			}
-		case "enter", "esc", "q":
-			return pop
+		return w.doneKey(key)
+	}
+	return nil
+}
+
+// agentsKey handles a key on the step that chooses the agents.
+func (w *wizardScreen) agentsKey(key tea.KeyMsg) tea.Cmd {
+	if handled, cmd := w.agents.Update(key); handled {
+		return cmd
+	}
+	switch key.String() {
+	case "esc":
+		w.step = stepTarget
+		return w.Init()
+	case "enter":
+		if len(w.agents.Checked()) == 0 {
+			w.err = errors.New("select at least one agent")
+			return nil
+		}
+		w.err = nil
+		w.step = stepTracking
+		if w.allPinned() {
+			w.step = stepConfirm
 		}
 	}
 	return nil
 }
 
+// trackingKey handles a key on the step that chooses the tracking mode.
+func (w *wizardScreen) trackingKey(key tea.KeyMsg) tea.Cmd {
+	if handled, cmd := w.track.Update(key); handled {
+		return cmd
+	}
+	switch key.String() {
+	case "esc":
+		w.step = stepAgents
+	case "enter":
+		w.step = stepConfirm
+	}
+	return nil
+}
+
+// confirmKey handles a key on the step that shows what will be installed.
+func (w *wizardScreen) confirmKey(key tea.KeyMsg) tea.Cmd {
+	switch key.String() {
+	case "esc":
+		w.step = stepTracking
+		if w.allPinned() {
+			w.step = stepAgents
+		}
+	case "enter", "y":
+		return w.run()
+	}
+	return nil
+}
+
+// doneKey handles a key on the step that shows the results.
+func (w *wizardScreen) doneKey(key tea.KeyMsg) tea.Cmd {
+	switch key.String() {
+	case "f":
+		if w.hasConflicts() {
+			w.force = true
+			return w.run()
+		}
+	case "enter", "esc", "q":
+		return pop
+	}
+	return nil
+}
+
 func (w *wizardScreen) hasConflicts() bool {
-	for _, r := range w.res.results {
-		if errors.Is(r.err, install.ErrConflict) {
+	for _, result := range w.res.results {
+		if errors.Is(result.err, install.ErrConflict) {
 			return true
 		}
 	}
@@ -374,53 +402,63 @@ func (w *wizardScreen) hasConflicts() bool {
 }
 
 func (w *wizardScreen) View() string {
-	var b strings.Builder
-	b.WriteString(w.heading + "\n")
-	fmt.Fprintf(&b, "%s\n\n", subtleStyle.Render("into "+describeTarget(w.target)))
-	h := w.env.bodyHeight() - 4
+	var view strings.Builder
+	view.WriteString(w.heading + "\n")
+	fmt.Fprintf(&view, "%s\n\n", subtleStyle.Render("into "+describeTarget(w.target)))
+	height := w.env.bodyHeight() - 4
 	switch w.step {
 	case stepTarget:
-		b.WriteString(subtleStyle.Render("choose a target …"))
+		view.WriteString(subtleStyle.Render("choose a target …"))
 	case stepAgents:
-		b.WriteString("Which agents should get the skill?\n\n")
-		b.WriteString(w.agents.View(w.env.bodyWidth(), h-2))
+		view.WriteString("Which agents should get the skill?\n\n")
+		view.WriteString(w.agents.View(w.env.bodyWidth(), height-2))
 	case stepTracking:
-		b.WriteString("How should updates be tracked?\n\n")
-		b.WriteString(w.track.View(w.env.bodyWidth(), h-2))
+		view.WriteString("How should updates be tracked?\n\n")
+		view.WriteString(w.track.View(w.env.bodyWidth(), height-2))
 	case stepConfirm:
-		var agents []string
-		for _, a := range w.chosenAgents() {
-			agents = append(agents, a.Name)
-		}
-		fmt.Fprintf(&b, "Agents:   %s\n", strings.Join(agents, ", "))
-		for i, it := range w.items {
-			fmt.Fprintf(&b, "%-24s %s\n", it.skill.Name, subtleStyle.Render(w.planLabel(i)))
-		}
-		b.WriteString("\nPress enter to install.")
+		w.writeConfirm(&view)
 	case stepRunning:
-		b.WriteString(spinLine(w.spin, "installing"))
+		view.WriteString(spinLine(w.spin, "installing"))
 	case stepDone:
-		for _, r := range w.res.results {
-			if r.err != nil {
-				fmt.Fprintf(&b, "%s %s: %s\n", errStyle.Render("✗"), r.name, r.err)
-				continue
-			}
-			label := install.Describe(r.entry)
-			fmt.Fprintf(&b, "%s %s %s\n", okStyle.Render("✓"), r.name, subtleStyle.Render(label))
-		}
-		if w.res.saveErr != nil {
-			fmt.Fprintf(&b, "\n%s\n", errStyle.Render("lockfile: "+w.res.saveErr.Error()))
-		}
-		if w.hasConflicts() {
-			b.WriteString("\n")
-			b.WriteString(warnStyle.Render("Some directories already exist. Press f to overwrite them."))
-		}
+		w.writeDone(&view)
 	}
 	if w.err != nil {
-		b.WriteString("\n\n")
-		b.WriteString(errStyle.Render(w.err.Error()))
+		view.WriteString("\n\n")
+		view.WriteString(errStyle.Render(w.err.Error()))
 	}
-	return b.String()
+	return view.String()
+}
+
+// writeConfirm writes the chosen agents and how each skill will be installed.
+func (w *wizardScreen) writeConfirm(view *strings.Builder) {
+	var agents []string
+	for _, chosen := range w.chosenAgents() {
+		agents = append(agents, chosen.Name)
+	}
+	fmt.Fprintf(view, "Agents:   %s\n", strings.Join(agents, ", "))
+	for i, item := range w.items {
+		fmt.Fprintf(view, "%-24s %s\n", item.skill.Name, subtleStyle.Render(w.planLabel(i)))
+	}
+	view.WriteString("\nPress enter to install.")
+}
+
+// writeDone writes the result of installing each skill and saving the lockfile.
+func (w *wizardScreen) writeDone(view *strings.Builder) {
+	for _, result := range w.res.results {
+		if result.err != nil {
+			fmt.Fprintf(view, "%s %s: %s\n", errStyle.Render("✗"), result.name, result.err)
+			continue
+		}
+		label := install.Describe(result.entry)
+		fmt.Fprintf(view, "%s %s %s\n", okStyle.Render("✓"), result.name, subtleStyle.Render(label))
+	}
+	if w.res.saveErr != nil {
+		fmt.Fprintf(view, "\n%s\n", errStyle.Render("lockfile: "+w.res.saveErr.Error()))
+	}
+	if w.hasConflicts() {
+		view.WriteString("\n")
+		view.WriteString(warnStyle.Render("Some directories already exist. Press f to overwrite them."))
+	}
 }
 
 // ---- installed skills ----
@@ -452,10 +490,10 @@ func (s *installedScreen) notify(msg string, err error) {
 	}
 }
 
-func newInstalledScreen(e *env) *installedScreen {
-	l := newPickList(nil, true)
-	l.emptyMsg = "no skills installed here yet"
-	return &installedScreen{env: e, list: l}
+func newInstalledScreen(screenEnv *env) *installedScreen {
+	list := newPickList(nil, true)
+	list.emptyMsg = "no skills installed here yet"
+	return &installedScreen{env: screenEnv, list: list}
 }
 
 func (s *installedScreen) Title() string   { return "Installed" }
@@ -471,28 +509,29 @@ func (s *installedScreen) Help() string {
 	if s.confirm != nil {
 		return "y confirm • n cancel"
 	}
-	var init string
+	var prefix string
 	if s.in != nil && !s.in.Lock.Exists() {
-		init = "i create lockfile • "
+		prefix = "i create lockfile • "
 	}
 	if s.missing > 0 {
-		init += "r restore missing • "
+		prefix += "r restore missing • "
 	}
-	if it, ok := s.list.Current(); ok {
-		if _, foreign := it.Value.(lock.Foreign); foreign {
-			return init + "u check updates • t change target • / filter"
-		}
-		if _, unmanaged := it.Value.(install.Found); unmanaged {
-			return init + "space select • a select all • m manage • p preview • l license • d remove • B save as bundle • u check updates • t change target • F favourites only • / filter"
-		}
-		return init + "c change tracking • p preview • l license • f favourite • b add to bundle • B save as bundle • d remove • u check updates • t change target • F favourites only • / filter"
+	item, ok := s.list.Current()
+	if !ok {
+		return prefix + "u check updates • t change target • F favourites only • / filter"
 	}
-	return init + "u check updates • t change target • F favourites only • / filter"
+	if _, foreign := item.Value.(lock.Foreign); foreign {
+		return prefix + "u check updates • t change target • / filter"
+	}
+	if _, unmanaged := item.Value.(install.Found); unmanaged {
+		return prefix + "space select • a select all • m manage • p preview • l license • d remove • B save as bundle • u check updates • t change target • F favourites only • / filter"
+	}
+	return prefix + "c change tracking • p preview • l license • f favourite • b add to bundle • B save as bundle • d remove • u check updates • t change target • F favourites only • / filter"
 }
 
 func (s *installedScreen) reload() {
-	in, err := s.env.app.Installer(s.env.target)
-	s.in, s.err, s.missing = in, err, 0
+	installer, err := s.env.app.Installer(s.env.target)
+	s.in, s.err, s.missing = installer, err, 0
 	if err != nil {
 		s.list.SetItems(nil)
 		return
@@ -501,71 +540,90 @@ func (s *installedScreen) reload() {
 	// another target, where the same names are different skills.
 	checked := map[string]bool{}
 	if s.target == s.env.target {
-		for _, f := range s.checked() {
-			checked[f.Name] = true
+		for _, found := range s.checked() {
+			checked[found.Name] = true
 		}
 	}
 	s.target = s.env.target
-	found := in.Unmanaged()
-	items := make([]pickItem, 0, len(in.Lock.Skills)+len(found))
-	for _, e := range in.Lock.Skills {
-		desc := source.DisplayName(e.Source) + " • " + strings.Join(e.Agents, ", ")
-		if len(e.Bundles) > 0 {
-			desc += " • bundle " + strings.Join(e.Bundles, ", ")
-		}
-		badge := install.Describe(e)
-		if in.Missing(e) {
-			badge = "missing"
-			s.missing++
-		}
-		items = append(items, pickItem{
-			Title:   e.Name,
-			Badge:   badge,
-			Desc:    withLicense(desc, install.License(e).Label()),
-			NoCheck: true,
-			Starred: s.env.app.Config.IsFavourite(e.Source, e.Path),
-			Value:   e,
-		})
+	unmanaged := installer.Unmanaged()
+	items := make([]pickItem, 0, len(installer.Lock.Skills)+len(unmanaged))
+	for _, entry := range installer.Lock.Skills {
+		items = append(items, s.entryItem(installer, entry))
 	}
-	for _, x := range in.Lock.Foreign {
+	for _, foreign := range installer.Lock.Foreign {
 		items = append(items, pickItem{
-			Title:   x.Name,
+			Title:   foreign.Name,
 			Badge:   "skills CLI only",
-			Desc:    strings.TrimPrefix(x.Source+" • "+x.Reason, " • "),
+			Desc:    strings.TrimPrefix(foreign.Source+" • "+foreign.Reason, " • "),
 			NoCheck: true,
-			Value:   x,
+			Value:   foreign,
 		})
 	}
-	for _, f := range found {
-		desc := strings.Join(f.Agents, ", ")
-		if f.Description != "" {
-			desc += " • " + f.Description
-		}
-		desc = withLicense(desc, f.License().Label())
-		it := pickItem{Title: f.Name, Badge: "not managed", Desc: desc, Checked: checked[f.Name], Value: f}
-		if _, managed := in.Lock.Get(f.Name); managed {
-			// Another copy of a managed skill: removable, but not adoptable.
-			it.Desc, it.NoCheck, it.Checked = "copy of the managed skill • "+desc, true, false
-		}
-		items = append(items, it)
+	for _, found := range unmanaged {
+		_, managed := installer.Lock.Get(found.Name)
+		items = append(items, s.unmanagedItem(found, checked[found.Name], managed))
 	}
 	s.list.SetItems(items)
 }
 
-func (s *installedScreen) remove(v any) error {
-	switch v := v.(type) {
+// entryItem is the list row of a lockfile entry; it counts the entry as
+// missing when it has no copy on disk.
+func (s *installedScreen) entryItem(installer *install.Installer, entry lock.Entry) pickItem {
+	desc := source.DisplayName(entry.Source) + " • " + strings.Join(entry.Agents, ", ")
+	if len(entry.Bundles) > 0 {
+		desc += " • bundle " + strings.Join(entry.Bundles, ", ")
+	}
+	badge := install.Describe(entry)
+	if installer.Missing(entry) {
+		badge = "missing"
+		s.missing++
+	}
+	return pickItem{
+		Title:   entry.Name,
+		Badge:   badge,
+		Desc:    withLicense(desc, install.License(entry).Label()),
+		NoCheck: true,
+		Starred: s.env.app.Config.IsFavourite(entry.Source, entry.Path),
+		Value:   entry,
+	}
+}
+
+// unmanagedItem is the list row of a skill found on disk but not in the
+// lockfile; managed says that it is another copy of a managed skill.
+func (s *installedScreen) unmanagedItem(found install.Found, checked, managed bool) pickItem {
+	desc := strings.Join(found.Agents, ", ")
+	if found.Description != "" {
+		desc += " • " + found.Description
+	}
+	desc = withLicense(desc, found.License().Label())
+	item := pickItem{Title: found.Name, Badge: "not managed", Desc: desc, Checked: checked, Value: found}
+	if managed {
+		// Another copy of a managed skill: removable, but not adoptable.
+		item.Desc, item.NoCheck, item.Checked = "copy of the managed skill • "+desc, true, false
+	}
+	return item
+}
+
+func (s *installedScreen) remove(pending any) error {
+	switch pending := pending.(type) {
 	case lock.Entry:
-		if err := s.in.Uninstall(v.Name); err != nil {
+		if err := s.in.Uninstall(pending.Name); err != nil {
 			return err
 		}
 		return s.in.Lock.Save()
 	case install.Found:
-		return install.RemoveFound(v)
+		return install.RemoveFound(pending)
 	case []install.Found:
-		for _, f := range v {
-			if err := install.RemoveFound(f); err != nil {
-				return err
-			}
+		return s.removeAll(pending)
+	}
+	return nil
+}
+
+// removeAll deletes the unmanaged skills, stopping at the first error.
+func (s *installedScreen) removeAll(skills []install.Found) error {
+	for _, found := range skills {
+		if err := install.RemoveFound(found); err != nil {
+			return err
 		}
 	}
 	return nil
@@ -573,23 +631,23 @@ func (s *installedScreen) remove(v any) error {
 
 // checked returns the unmanaged skills selected for adoption.
 func (s *installedScreen) checked() []install.Found {
-	var out []install.Found
-	for _, it := range s.list.Checked() {
-		if f, ok := it.Value.(install.Found); ok {
-			out = append(out, f)
+	var checked []install.Found
+	for _, item := range s.list.Checked() {
+		if found, ok := item.Value.(install.Found); ok {
+			checked = append(checked, found)
 		}
 	}
-	return out
+	return checked
 }
 
-func confirmName(v any) string {
-	switch v := v.(type) {
+func confirmName(pending any) string {
+	switch pending := pending.(type) {
 	case lock.Entry:
-		return v.Name
+		return pending.Name
 	case install.Found:
-		return v.Name
+		return pending.Name
 	case []install.Found:
-		return fmt.Sprintf("%d skills", len(v))
+		return fmt.Sprintf("%d skills", len(pending))
 	}
 	return ""
 }
@@ -601,158 +659,228 @@ func (s *installedScreen) restore() tea.Cmd {
 		return nil
 	}
 	s.busy = fmt.Sprintf("restoring %d skill(s)", len(missing))
-	a, in, ctx := s.env.app, s.in, s.env.ctx
+	application, installer, ctx := s.env.app, s.in, s.env.ctx
 	return async(s, func() tea.Msg {
-		var res restoredMsg
-		for _, e := range missing {
-			if _, err := a.Restore(ctx, in, e, false); err != nil {
-				res.errs = append(res.errs, err)
+		var result restoredMsg
+		for _, entry := range missing {
+			if _, err := application.Restore(ctx, installer, entry, false); err != nil {
+				result.errs = append(result.errs, err)
 				continue
 			}
-			res.restored = append(res.restored, e.Name)
+			result.restored = append(result.restored, entry.Name)
 		}
-		if err := in.Lock.Save(); err != nil {
-			res.errs = append(res.errs, err)
+		if err := installer.Lock.Save(); err != nil {
+			result.errs = append(result.errs, err)
 		}
-		return res
+		return result
 	})
 }
 
 func (s *installedScreen) Update(msg tea.Msg) tea.Cmd {
-	if m, ok := msg.(restoredMsg); ok {
+	if restored, ok := msg.(restoredMsg); ok {
 		s.busy = ""
 		s.reload()
-		s.notify("restored "+strings.Join(m.restored, ", "), errors.Join(m.errs...))
+		s.notify("restored "+strings.Join(restored.restored, ", "), errors.Join(restored.errs...))
 		return nil
 	}
-	k, ok := msg.(tea.KeyMsg)
+	key, ok := msg.(tea.KeyMsg)
 	if !ok || s.busy != "" {
 		return nil
 	}
 	if s.confirm != nil {
-		v := s.confirm
-		s.confirm = nil
-		if k.String() != "y" {
-			return nil
-		}
-		if err := s.remove(v); err != nil {
-			s.notify("", err)
-			return nil
-		}
-		s.notify("removed "+confirmName(v), nil)
-		s.reload()
+		s.confirmKey(key)
 		return nil
 	}
-	if handled, cmd := s.list.Update(k); handled {
+	if handled, cmd := s.list.Update(key); handled {
 		return cmd
 	}
-	switch k.String() {
+	return s.handleKey(key)
+}
+
+// confirmKey removes the skills awaiting confirmation when key is y.
+func (s *installedScreen) confirmKey(key tea.KeyMsg) {
+	pending := s.confirm
+	s.confirm = nil
+	if key.String() != "y" {
+		return
+	}
+	if err := s.remove(pending); err != nil {
+		s.notify("", err)
+		return
+	}
+	s.notify("removed "+confirmName(pending), nil)
+	s.reload()
+}
+
+func (s *installedScreen) handleKey(key tea.KeyMsg) tea.Cmd {
+	switch key.String() {
 	case "esc":
 		return pop
 	case "d":
-		if checked := s.checked(); len(checked) > 0 {
-			s.confirm = checked
-			return nil
-		}
-		if it, ok := s.list.Current(); ok {
-			if x, foreign := it.Value.(lock.Foreign); foreign {
-				s.notify("", fmt.Errorf("%s is managed by the skills CLI; remove it with \"npx skills remove %s\"", x.Name, x.Name))
-				return nil
-			}
-			s.confirm = it.Value
-		}
+		s.askRemove()
 	case "r":
 		if s.in != nil {
 			return s.restore()
 		}
 	case "m":
-		if checked := s.checked(); len(checked) > 0 {
-			return push(newAdoptManyScreen(s.env, s.in, checked))
-		}
-		if it, ok := s.list.Current(); ok {
-			if f, ok := it.Value.(install.Found); ok {
-				return push(newAdoptScreen(s.env, s.in, f))
-			}
-		}
+		return s.manage()
 	case "l":
-		if it, ok := s.list.Current(); ok {
-			if ls := licenseOfInstalled(s.env, s.in, it.Value); ls != nil {
-				return push(ls)
-			}
-		}
+		return s.openLicense()
 	case "p":
-		if it, ok := s.list.Current(); ok {
-			if ps := previewOfInstalled(s.env, s.in, it.Value); ps != nil {
-				return push(ps)
-			}
-		}
+		return s.openPreview()
 	case "c":
-		if it, ok := s.list.Current(); ok {
-			if e, ok := it.Value.(lock.Entry); ok {
-				return push(newTrackingScreen(s.env, s.in, e, func(msg string) { s.notify(msg, nil) }))
-			}
-		}
+		return s.changeTracking()
 	case "i":
-		if s.in == nil || s.in.Lock.Exists() {
-			return nil
-		}
-		switch err := s.in.Lock.Init(); {
-		case errors.Is(err, fs.ErrExist):
-			// Created elsewhere since the list was loaded: show its skills,
-			// or why it cannot be loaded.
-			s.reload()
-			s.notify("the lockfile already exists", nil)
-		case err != nil:
-			s.notify("", err)
-		default:
-			s.notify("created the lockfile", nil)
-		}
+		s.initLockfile()
 	case "f":
-		it, ok := s.list.Current()
-		if !ok {
-			return nil
-		}
-		e, ok := it.Value.(lock.Entry)
-		if !ok || e.Source == "" {
-			s.notify("", errors.New("manage the skill with a source to mark it as a favourite"))
-			return nil
-		}
-		s.notify(toggleStar(s.env, s.list, it, config.Favourite{Name: e.Name, URL: e.Source, Ref: e.Ref, Path: e.Path}))
+		s.toggleFavourite()
 	case "F":
 		s.list.SetFavouritesOnly(!s.list.FavouritesOnly())
 	case "b":
-		it, ok := s.list.Current()
-		if !ok {
-			return nil
-		}
-		e, _ := it.Value.(lock.Entry)
-		bs, ok := app.BundleSkillFromEntry(e)
-		if !ok {
-			s.notify("", errors.New("manage the skill with a source to add it to a bundle"))
-			return nil
-		}
-		return push(newBundlePicker(s.env, []config.BundleSkill{bs}, func(msg string) { s.notify(msg, nil) }))
+		return s.addToBundle()
 	case "B":
-		if s.in == nil {
-			return nil
-		}
-		skills, skipped := app.BundleSkillsFromInstalled(s.in.Lock.Skills)
-		if len(skills) == 0 {
-			s.notify("", errors.New("no installed skills with a source to save as a bundle"))
-			return nil
-		}
-		return push(newBundlePicker(s.env, skills, func(msg string) {
-			if len(skipped) > 0 {
-				msg += " • left out local-only " + strings.Join(skipped, ", ")
-			}
-			s.notify(msg, nil)
-		}))
+		return s.saveAsBundle()
 	case "u":
 		return push(newUpdatesScreen(s.env))
 	case "t":
 		return push(newTargetScreen(s.env))
 	}
 	return nil
+}
+
+// askRemove asks to confirm removing the selected skills, or the one under
+// the cursor when none are selected.
+func (s *installedScreen) askRemove() {
+	if checked := s.checked(); len(checked) > 0 {
+		s.confirm = checked
+		return
+	}
+	item, ok := s.list.Current()
+	if !ok {
+		return
+	}
+	if foreign, ok := item.Value.(lock.Foreign); ok {
+		s.notify("", fmt.Errorf("%s is managed by the skills CLI; remove it with \"npx skills remove %s\"", foreign.Name, foreign.Name))
+		return
+	}
+	s.confirm = item.Value
+}
+
+// manage adopts the selected unmanaged skills, or the one under the cursor.
+func (s *installedScreen) manage() tea.Cmd {
+	if checked := s.checked(); len(checked) > 0 {
+		return push(newAdoptManyScreen(s.env, s.in, checked))
+	}
+	item, ok := s.list.Current()
+	if !ok {
+		return nil
+	}
+	if found, ok := item.Value.(install.Found); ok {
+		return push(newAdoptScreen(s.env, s.in, found))
+	}
+	return nil
+}
+
+// openLicense shows the license of the skill under the cursor.
+func (s *installedScreen) openLicense() tea.Cmd {
+	item, ok := s.list.Current()
+	if !ok {
+		return nil
+	}
+	if license := licenseOfInstalled(s.env, s.in, item.Value); license != nil {
+		return push(license)
+	}
+	return nil
+}
+
+// openPreview previews the skill under the cursor.
+func (s *installedScreen) openPreview() tea.Cmd {
+	item, ok := s.list.Current()
+	if !ok {
+		return nil
+	}
+	if preview := previewOfInstalled(s.env, s.in, item.Value); preview != nil {
+		return push(preview)
+	}
+	return nil
+}
+
+// changeTracking opens the tracking modes of the managed skill under the cursor.
+func (s *installedScreen) changeTracking() tea.Cmd {
+	item, ok := s.list.Current()
+	if !ok {
+		return nil
+	}
+	if entry, ok := item.Value.(lock.Entry); ok {
+		return push(newTrackingScreen(s.env, s.in, entry, func(notice string) { s.notify(notice, nil) }))
+	}
+	return nil
+}
+
+// initLockfile creates the lockfile of the target when it does not exist yet.
+func (s *installedScreen) initLockfile() {
+	if s.in == nil || s.in.Lock.Exists() {
+		return
+	}
+	switch err := s.in.Lock.Init(); {
+	case errors.Is(err, fs.ErrExist):
+		// Created elsewhere since the list was loaded: show its skills,
+		// or why it cannot be loaded.
+		s.reload()
+		s.notify("the lockfile already exists", nil)
+	case err != nil:
+		s.notify("", err)
+	default:
+		s.notify("created the lockfile", nil)
+	}
+}
+
+// toggleFavourite marks or unmarks the managed skill under the cursor as a
+// favourite; only skills with a source can be favourites.
+func (s *installedScreen) toggleFavourite() {
+	item, ok := s.list.Current()
+	if !ok {
+		return
+	}
+	entry, ok := item.Value.(lock.Entry)
+	if !ok || entry.Source == "" {
+		s.notify("", errors.New("manage the skill with a source to mark it as a favourite"))
+		return
+	}
+	s.notify(toggleStar(s.env, s.list, item, config.Favourite{Name: entry.Name, URL: entry.Source, Ref: entry.Ref, Path: entry.Path}))
+}
+
+// addToBundle opens the bundle picker for the managed skill under the cursor.
+func (s *installedScreen) addToBundle() tea.Cmd {
+	item, ok := s.list.Current()
+	if !ok {
+		return nil
+	}
+	entry, _ := item.Value.(lock.Entry)
+	bundleSkill, ok := app.BundleSkillFromEntry(entry)
+	if !ok {
+		s.notify("", errors.New("manage the skill with a source to add it to a bundle"))
+		return nil
+	}
+	return push(newBundlePicker(s.env, []config.BundleSkill{bundleSkill}, func(notice string) { s.notify(notice, nil) }))
+}
+
+// saveAsBundle opens the bundle picker for every installed skill with a source.
+func (s *installedScreen) saveAsBundle() tea.Cmd {
+	if s.in == nil {
+		return nil
+	}
+	skills, skipped := app.BundleSkillsFromInstalled(s.in.Lock.Skills)
+	if len(skills) == 0 {
+		s.notify("", errors.New("no installed skills with a source to save as a bundle"))
+		return nil
+	}
+	return push(newBundlePicker(s.env, skills, func(notice string) {
+		if len(skipped) > 0 {
+			notice += " • left out local-only " + strings.Join(skipped, ", ")
+		}
+		s.notify(notice, nil)
+	}))
 }
 
 func (s *installedScreen) View() string {
@@ -769,37 +897,48 @@ func (s *installedScreen) View() string {
 	if s.in.Shared != nil {
 		lockfile += " • shared with the skills CLI: " + s.in.Shared.Path
 	}
-	v := subtleStyle.Render(lockfile) + "\n\n" + s.list.View(s.env.bodyWidth(), s.env.bodyHeight()-4)
-	switch c := s.confirm.(type) {
+	view := subtleStyle.Render(lockfile) + "\n\n" + s.list.View(s.env.bodyWidth(), s.env.bodyHeight()-4)
+	switch pending := s.confirm.(type) {
 	case lock.Entry:
-		v += "\n" + warnStyle.Render("Remove "+c.Name+" from all agents? (y/n)")
+		view += "\n" + warnStyle.Render("Remove "+pending.Name+" from all agents? (y/n)")
 	case install.Found:
-		v += "\n" + warnStyle.Render("Delete "+c.Name+"? It was not installed by faehigkeiten. (y/n)") +
-			"\n" + subtleStyle.Render(strings.Join(c.Dirs, "\n"))
+		view += "\n" + warnStyle.Render("Delete "+pending.Name+"? It was not installed by faehigkeiten. (y/n)") +
+			"\n" + subtleStyle.Render(strings.Join(pending.Dirs, "\n"))
 	case []install.Found:
-		names := make([]string, 0, len(c))
-		for _, f := range c {
-			names = append(names, f.Name)
+		names := make([]string, 0, len(pending))
+		for _, found := range pending {
+			names = append(names, found.Name)
 		}
-		v += "\n" + warnStyle.Render(fmt.Sprintf("Delete the %d selected skills? They were not installed by faehigkeiten. (y/n)", len(c))) +
+		view += "\n" + warnStyle.Render(fmt.Sprintf("Delete the %d selected skills? They were not installed by faehigkeiten. (y/n)", len(pending))) +
 			"\n" + subtleStyle.Render(strings.Join(names, ", "))
 	default:
-		if n := len(s.checked()); n > 0 {
-			sel := fmt.Sprintf("%d selected", n)
-			if h := s.list.HiddenChecked(); h > 0 {
-				sel += fmt.Sprintf(" (%d hidden by the filter)", h)
-			}
-			v += "\n" + subtleStyle.Render(sel+" • m manage selected • d delete selected")
-		}
-		switch {
-		case s.msg == "":
-		case s.msgErr:
-			v += "\n" + errStyle.Render(s.msg)
-		default:
-			v += "\n" + okStyle.Render(s.msg)
-		}
+		view += s.selectionLine() + s.messageLine()
 	}
-	return v
+	return view
+}
+
+// selectionLine says how many unmanaged skills are selected, if any.
+func (s *installedScreen) selectionLine() string {
+	count := len(s.checked())
+	if count == 0 {
+		return ""
+	}
+	selection := fmt.Sprintf("%d selected", count)
+	if hidden := s.list.HiddenChecked(); hidden > 0 {
+		selection += fmt.Sprintf(" (%d hidden by the filter)", hidden)
+	}
+	return "\n" + subtleStyle.Render(selection+" • m manage selected • d delete selected")
+}
+
+// messageLine shows the result of the last action, if any.
+func (s *installedScreen) messageLine() string {
+	switch {
+	case s.msg == "":
+		return ""
+	case s.msgErr:
+		return "\n" + errStyle.Render(s.msg)
+	}
+	return "\n" + okStyle.Render(s.msg)
 }
 
 // ---- tracking mode of an installed skill ----
@@ -825,39 +964,39 @@ type (
 	}
 )
 
-func newTrackingScreen(e *env, in *install.Installer, entry lock.Entry, onDone func(string)) *trackingScreen {
-	return &trackingScreen{env: e, in: in, entry: entry, list: newPickList(nil, false), spin: newSpinner(), onDone: onDone}
+func newTrackingScreen(screenEnv *env, installer *install.Installer, entry lock.Entry, onDone func(string)) *trackingScreen {
+	return &trackingScreen{env: screenEnv, in: installer, entry: entry, list: newPickList(nil, false), spin: newSpinner(), onDone: onDone}
 }
 
 // Init works out the choices in the background: it may hash the installed
 // copy.
 func (s *trackingScreen) Init() tea.Cmd {
 	s.busy = "reading the installed copy"
-	in, entry := s.in, s.entry
-	return tea.Batch(s.spin.Tick, async(s, func() tea.Msg { return choicesMsg(in.Choices(entry)) }))
+	installer, entry := s.in, s.entry
+	return tea.Batch(s.spin.Tick, async(s, func() tea.Msg { return choicesMsg(installer.Choices(entry)) }))
 }
 
 // setChoices lists every tracking mode; the ones the entry cannot switch to
 // are disabled and say why.
 func (s *trackingScreen) setChoices(choices []install.Choice) {
 	items := make([]pickItem, 0, len(choices))
-	for _, c := range choices {
-		it := pickItem{Title: trackingLabel(c.Tracking), Value: c}
+	for _, choice := range choices {
+		item := pickItem{Title: trackingLabel(choice.Tracking), Value: choice}
 		switch {
-		case c.Err != nil:
-			it.Disabled, it.Desc = true, c.Err.Error()
-		case c.NeedsUpstream:
-			it.Desc = "No version installed; checks whether upstream declares one and offers it as an update"
+		case choice.Err != nil:
+			item.Disabled, item.Desc = true, choice.Err.Error()
+		case choice.NeedsUpstream:
+			item.Desc = "No version installed; checks whether upstream declares one and offers it as an update"
 		default:
-			it.Desc = trackingDesc(c.Tracking, skill.Skill{Version: c.Entry.Version})
+			item.Desc = trackingDesc(choice.Tracking, skill.Skill{Version: choice.Entry.Version})
 		}
-		if c.Tracking == s.entry.Tracking {
-			it.Badge = "current"
+		if choice.Tracking == s.entry.Tracking {
+			item.Badge = "current"
 		}
-		items = append(items, it)
+		items = append(items, item)
 	}
 	s.list.SetItems(items)
-	s.list.Focus(func(it pickItem) bool { return it.Value.(install.Choice).Tracking == s.entry.Tracking })
+	s.list.Focus(func(item pickItem) bool { return item.Value.(install.Choice).Tracking == s.entry.Tracking })
 }
 
 func (s *trackingScreen) Title() string { return s.entry.Name + " tracking" }
@@ -884,42 +1023,48 @@ func (s *trackingScreen) Update(msg tea.Msg) tea.Cmd {
 		}
 		return s.apply(msg.entry)
 	}
-	k, ok := msg.(tea.KeyMsg)
+	key, ok := msg.(tea.KeyMsg)
 	if !ok || s.busy != "" {
 		return nil
 	}
-	if handled, cmd := s.list.Update(k); handled {
+	if handled, cmd := s.list.Update(key); handled {
 		return cmd
 	}
-	switch k.String() {
+	switch key.String() {
 	case "esc":
 		return pop
 	case "enter":
-		it, ok := s.list.Current()
-		if !ok || it.Disabled {
-			return nil
-		}
-		c := it.Value.(install.Choice)
-		switch {
-		case c.Tracking == s.entry.Tracking:
-			return pop
-		case c.NeedsUpstream:
-			s.busy, s.err = "checking upstream for a version", nil
-			r, ctx := s.env.app.NewRetracker(s.in), s.env.ctx
-			return tea.Batch(s.spin.Tick, async(s, func() tea.Msg {
-				e, err := r.Confirm(ctx, c)
-				return retrackedMsg{entry: e, err: err}
-			}))
-		}
-		return s.apply(c.Entry)
+		return s.choose()
 	}
 	return nil
 }
 
-// apply records e in the lockfile and returns to the installed skills.
-func (s *trackingScreen) apply(e lock.Entry) tea.Cmd {
-	s.in.Lock.Upsert(e)
-	done := e.Name + " now uses " + install.Describe(e)
+// choose switches to the tracking mode under the cursor, after checking
+// upstream when the mode needs a version.
+func (s *trackingScreen) choose() tea.Cmd {
+	item, ok := s.list.Current()
+	if !ok || item.Disabled {
+		return nil
+	}
+	choice := item.Value.(install.Choice)
+	switch {
+	case choice.Tracking == s.entry.Tracking:
+		return pop
+	case choice.NeedsUpstream:
+		s.busy, s.err = "checking upstream for a version", nil
+		retracker, ctx := s.env.app.NewRetracker(s.in), s.env.ctx
+		return tea.Batch(s.spin.Tick, async(s, func() tea.Msg {
+			entry, err := retracker.Confirm(ctx, choice)
+			return retrackedMsg{entry: entry, err: err}
+		}))
+	}
+	return s.apply(choice.Entry)
+}
+
+// apply records entry in the lockfile and returns to the installed skills.
+func (s *trackingScreen) apply(entry lock.Entry) tea.Cmd {
+	s.in.Lock.Upsert(entry)
+	done := entry.Name + " now uses " + install.Describe(entry)
 	if err := s.in.Lock.Save(); err != nil {
 		if !errors.Is(err, lock.ErrNotShared) {
 			// Keep the lockfile in memory as it is on disk.
@@ -934,15 +1079,15 @@ func (s *trackingScreen) apply(e lock.Entry) tea.Cmd {
 }
 
 func (s *trackingScreen) View() string {
-	v := "How should " + s.entry.Name + " be checked for updates? The installed files stay as they are.\n\n" +
+	view := "How should " + s.entry.Name + " be checked for updates? The installed files stay as they are.\n\n" +
 		s.list.View(s.env.bodyWidth(), s.env.bodyHeight()-4)
 	switch {
 	case s.busy != "":
-		v += "\n" + spinLine(s.spin, s.busy)
+		view += "\n" + spinLine(s.spin, s.busy)
 	case s.err != nil:
-		v += "\n" + errStyle.Render(s.err.Error())
+		view += "\n" + errStyle.Render(s.err.Error())
 	}
-	return v
+	return view
 }
 
 // ---- updates ----
@@ -975,10 +1120,10 @@ type updatesScreen struct {
 	err      error
 }
 
-func newUpdatesScreen(e *env) *updatesScreen {
-	l := newPickList(nil, true)
-	l.emptyMsg = "no tracked skills in this target"
-	return &updatesScreen{env: e, list: l, spin: newSpinner(), confirm: -1}
+func newUpdatesScreen(screenEnv *env) *updatesScreen {
+	list := newPickList(nil, true)
+	list.emptyMsg = "no tracked skills in this target"
+	return &updatesScreen{env: screenEnv, list: list, spin: newSpinner(), confirm: -1}
 }
 
 func (s *updatesScreen) Title() string { return "Updates" }
@@ -989,7 +1134,7 @@ func (s *updatesScreen) Help() string {
 	if s.confirm >= 0 {
 		return "y overwrite and update • n cancel"
 	}
-	if it, ok := s.list.Current(); ok && s.statuses[it.Value.(int)].Entry.Pinned {
+	if item, ok := s.list.Current(); ok && s.statuses[item.Value.(int)].Entry.Pinned {
 		return "space toggle • enter update selected • u unpin and update • r re-check"
 	}
 	return "space toggle • enter update selected • r re-check"
@@ -999,13 +1144,13 @@ func (s *updatesScreen) Init() tea.Cmd { return s.check() }
 
 func (s *updatesScreen) check() tea.Cmd {
 	s.busy = "checking sources"
-	e := s.env
+	screenEnv := s.env
 	return tea.Batch(s.spin.Tick, async(s, func() tea.Msg {
-		in, err := e.app.Installer(e.target)
+		installer, err := screenEnv.app.Installer(screenEnv.target)
 		if err != nil {
 			return checkedMsg{err: err}
 		}
-		return checkedMsg{in: in, statuses: update.Check(e.ctx, e.app.Sources, in)}
+		return checkedMsg{in: installer, statuses: update.Check(screenEnv.ctx, screenEnv.app.Sources, installer)}
 	}))
 }
 
@@ -1014,176 +1159,190 @@ func (s *updatesScreen) Update(msg tea.Msg) tea.Cmd {
 	case spinner.TickMsg:
 		return tick(&s.spin, s.busy != "", msg)
 	case checkedMsg:
-		s.busy, s.err, s.statuses, s.in = "", msg.err, msg.statuses, msg.in
-		items := make([]pickItem, 0, len(msg.statuses))
-		for i, st := range msg.statuses {
-			items = append(items, statusItem(i, st))
-		}
-		s.list.SetItems(items)
+		s.checked(msg)
 		return nil
 	case appliedMsg:
-		s.busy, s.errs = "", msg.errs
-		switch {
-		case len(msg.unpinned) > 0 && len(msg.updated) == 0:
-			s.msg = "unpinned " + strings.Join(msg.unpinned, ", ")
-		case len(msg.updated) > 0 || len(msg.errs) == 0:
-			s.msg = fmt.Sprintf("updated %d skill(s)", len(msg.updated))
-		default:
-			s.msg = ""
-		}
+		s.applied(msg)
 		return s.check()
 	case tea.KeyMsg:
-		if s.busy != "" {
-			if msg.String() == "esc" {
-				return pop
-			}
-			return nil
-		}
-		if s.confirm >= 0 {
-			i := s.confirm
-			s.confirm = -1
-			if msg.String() == "y" {
-				return s.unpinAt(i)
-			}
-			return nil
-		}
-		if handled, cmd := s.list.Update(msg); handled {
-			return cmd
-		}
-		switch msg.String() {
-		case "esc":
-			return pop
-		case "r":
-			s.msg, s.errs = "", nil
-			return s.check()
-		case "enter":
-			return s.apply()
-		case "u":
-			return s.unpin()
-		}
+		return s.handleKey(msg)
 	}
 	return nil
 }
 
-// statusItem is the list row of st, the i-th status.
-func statusItem(i int, st update.Status) pickItem {
-	it := pickItem{Title: st.Entry.Name, Value: i}
-	if st.Err != nil {
-		it.Disabled, it.Badge, it.Desc = true, "error", st.Err.Error()
-		return it
+// checked lists the statuses of the tracked skills.
+func (s *updatesScreen) checked(msg checkedMsg) {
+	s.busy, s.err, s.statuses, s.in = "", msg.err, msg.statuses, msg.in
+	items := make([]pickItem, 0, len(msg.statuses))
+	for i, status := range msg.statuses {
+		items = append(items, statusItem(i, status))
 	}
-	notes := st.Notes()
-	if !st.Entry.Pinned && !st.Available {
+	s.list.SetItems(items)
+}
+
+// applied reports which skills were updated or unpinned.
+func (s *updatesScreen) applied(msg appliedMsg) {
+	s.busy, s.errs = "", msg.errs
+	switch {
+	case len(msg.unpinned) > 0 && len(msg.updated) == 0:
+		s.msg = "unpinned " + strings.Join(msg.unpinned, ", ")
+	case len(msg.updated) > 0 || len(msg.errs) == 0:
+		s.msg = fmt.Sprintf("updated %d skill(s)", len(msg.updated))
+	default:
+		s.msg = ""
+	}
+}
+
+func (s *updatesScreen) handleKey(key tea.KeyMsg) tea.Cmd {
+	if s.busy != "" {
+		if key.String() == "esc" {
+			return pop
+		}
+		return nil
+	}
+	if s.confirm >= 0 {
+		index := s.confirm
+		s.confirm = -1
+		if key.String() == "y" {
+			return s.unpinAt(index)
+		}
+		return nil
+	}
+	if handled, cmd := s.list.Update(key); handled {
+		return cmd
+	}
+	switch key.String() {
+	case "esc":
+		return pop
+	case "r":
+		s.msg, s.errs = "", nil
+		return s.check()
+	case "enter":
+		return s.apply()
+	case "u":
+		return s.unpin()
+	}
+	return nil
+}
+
+// statusItem is the list row of status, the i-th status.
+func statusItem(i int, status update.Status) pickItem {
+	item := pickItem{Title: status.Entry.Name, Value: i}
+	if status.Err != nil {
+		item.Disabled, item.Badge, item.Desc = true, "error", status.Err.Error()
+		return item
+	}
+	notes := status.Notes()
+	if !status.Entry.Pinned && !status.Available {
 		notes = notes[1:] // "up to date" is in the description
 	}
-	it.Badge = strings.Join(notes, " • ")
-	if st.Available {
-		it.Desc = fmt.Sprintf("%s: %s → %s", st.Entry.Tracking, short(st.Current), short(st.Latest))
-	} else {
-		it.Desc = fmt.Sprintf("%s: %s (up to date)", st.Entry.Tracking, short(st.Current))
+	item.Badge = strings.Join(notes, " • ")
+	item.Desc = fmt.Sprintf("%s: %s (up to date)", status.Entry.Tracking, short(status.Current))
+	if status.Available {
+		item.Desc = fmt.Sprintf("%s: %s → %s", status.Entry.Tracking, short(status.Current), short(status.Latest))
 	}
 	switch {
-	case st.Entry.Pinned && st.Available:
-		it.NoCheck = true
-		it.Desc += " • press u to unpin and update"
-	case st.Entry.Pinned:
-		it.NoCheck = true
-		it.Desc += " • press u to unpin"
-	case !st.Available:
-		it.Disabled = true
+	case status.Entry.Pinned && status.Available:
+		item.NoCheck = true
+		item.Desc += " • press u to unpin and update"
+	case status.Entry.Pinned:
+		item.NoCheck = true
+		item.Desc += " • press u to unpin"
+	case !status.Available:
+		item.Disabled = true
 	default:
 		// Modified skills are not preselected: updating overwrites the local edits.
-		it.Checked = !st.Modified
+		item.Checked = !status.Modified
 	}
-	if st.Available && st.Modified {
-		it.Desc += " • updating overwrites your local changes"
+	if status.Available && status.Modified {
+		item.Desc += " • updating overwrites your local changes"
 	}
-	return it
+	return item
 }
 
 // unpin removes the pin of the skill under the cursor and updates it. Local
 // changes are only overwritten after confirmation.
 func (s *updatesScreen) unpin() tea.Cmd {
-	it, ok := s.list.Current()
+	item, ok := s.list.Current()
 	if !ok || s.in == nil {
 		return nil
 	}
-	i := it.Value.(int)
-	st := s.statuses[i]
-	if !st.Entry.Pinned || st.Err != nil {
+	index := item.Value.(int)
+	status := s.statuses[index]
+	if !status.Entry.Pinned || status.Err != nil {
 		return nil
 	}
-	if st.UnpinChanges() && st.Modified {
-		s.confirm = i
+	if status.UnpinChanges() && status.Modified {
+		s.confirm = index
 		return nil
 	}
-	return s.unpinAt(i)
+	return s.unpinAt(index)
 }
 
-func (s *updatesScreen) unpinAt(i int) tea.Cmd {
-	st := s.statuses[i]
-	return s.runApply("unpinning", func(in *install.Installer, res *appliedMsg) {
-		switch _, updated, err := update.Unpin(in, st); {
+func (s *updatesScreen) unpinAt(index int) tea.Cmd {
+	status := s.statuses[index]
+	return s.runApply("unpinning", func(installer *install.Installer, result *appliedMsg) {
+		switch _, updated, err := update.Unpin(installer, status); {
 		case err != nil:
-			res.errs = append(res.errs, fmt.Errorf("%s: %w", st.Entry.Name, err))
+			result.errs = append(result.errs, fmt.Errorf("%s: %w", status.Entry.Name, err))
 		case updated:
-			res.updated = append(res.updated, st.Entry.Name)
+			result.updated = append(result.updated, status.Entry.Name)
 		default:
-			res.unpinned = append(res.unpinned, st.Entry.Name)
+			result.unpinned = append(result.unpinned, status.Entry.Name)
 		}
 	})
 }
 
-// runApply shows busy while f changes the skills in the background, then
+// runApply shows busy while change changes the skills in the background, then
 // saves the lockfile and reports the result.
-func (s *updatesScreen) runApply(busy string, f func(*install.Installer, *appliedMsg)) tea.Cmd {
+func (s *updatesScreen) runApply(busy string, change func(*install.Installer, *appliedMsg)) tea.Cmd {
 	s.busy = busy
-	in := s.in
+	installer := s.in
 	return tea.Batch(s.spin.Tick, async(s, func() tea.Msg {
-		var res appliedMsg
-		f(in, &res)
-		if err := in.Lock.Save(); err != nil {
-			res.errs = append(res.errs, err)
+		var result appliedMsg
+		change(installer, &result)
+		if err := installer.Lock.Save(); err != nil {
+			result.errs = append(result.errs, err)
 		}
-		return res
+		return result
 	}))
 }
 
 // short abbreviates a version or hash for display.
-func short(v string) string {
-	if v == "" {
+func short(value string) string {
+	if value == "" {
 		return "-"
 	}
-	return skill.ShortHash(v)
+	return skill.ShortHash(value)
 }
 
 func (s *updatesScreen) apply() tea.Cmd {
 	var picked []update.Status
-	for _, it := range s.list.Checked() {
-		picked = append(picked, s.statuses[it.Value.(int)])
+	for _, item := range s.list.Checked() {
+		picked = append(picked, s.statuses[item.Value.(int)])
 	}
 	if len(picked) == 0 || s.in == nil {
 		return nil
 	}
-	return s.runApply("updating", func(in *install.Installer, res *appliedMsg) {
-		for _, st := range picked {
-			if _, err := update.Apply(in, st); err != nil {
-				res.errs = append(res.errs, fmt.Errorf("%s: %w", st.Entry.Name, err))
+	return s.runApply("updating", func(installer *install.Installer, result *appliedMsg) {
+		for _, status := range picked {
+			if _, err := update.Apply(installer, status); err != nil {
+				result.errs = append(result.errs, fmt.Errorf("%s: %w", status.Entry.Name, err))
 				continue
 			}
-			res.updated = append(res.updated, st.Entry.Name)
+			result.updated = append(result.updated, status.Entry.Name)
 		}
 	})
 }
 
 func (s *updatesScreen) modifiedUpdates() int {
-	n := 0
-	for _, st := range s.statuses {
-		if st.Updatable() && st.Modified {
-			n++
+	count := 0
+	for _, status := range s.statuses {
+		if status.Updatable() && status.Modified {
+			count++
 		}
 	}
-	return n
+	return count
 }
 
 func (s *updatesScreen) View() string {
@@ -1193,27 +1352,27 @@ func (s *updatesScreen) View() string {
 	if s.err != nil {
 		return errStyle.Render(s.err.Error())
 	}
-	var b strings.Builder
-	b.WriteString(subtleStyle.Render("Untracked skills are not checked."))
-	b.WriteString("\n")
-	if n := s.modifiedUpdates(); n > 0 {
-		b.WriteString(warnStyle.Render(fmt.Sprintf(
-			"Warning: %d skill(s) with updates were modified locally. Updating them overwrites your changes, so they are not selected.", n)))
+	var view strings.Builder
+	view.WriteString(subtleStyle.Render("Untracked skills are not checked."))
+	view.WriteString("\n")
+	if count := s.modifiedUpdates(); count > 0 {
+		view.WriteString(warnStyle.Render(fmt.Sprintf(
+			"Warning: %d skill(s) with updates were modified locally. Updating them overwrites your changes, so they are not selected.", count)))
 	}
-	b.WriteString("\n")
-	b.WriteString(s.list.View(s.env.bodyWidth(), s.env.bodyHeight()-4))
+	view.WriteString("\n")
+	view.WriteString(s.list.View(s.env.bodyWidth(), s.env.bodyHeight()-4))
 	if s.confirm >= 0 {
-		b.WriteString("\n")
-		b.WriteString(warnStyle.Render(fmt.Sprintf(
+		view.WriteString("\n")
+		view.WriteString(warnStyle.Render(fmt.Sprintf(
 			"%s was modified locally. Unpin and update it, overwriting your changes? (y/n)", s.statuses[s.confirm].Entry.Name)))
 	}
 	if s.msg != "" {
-		b.WriteString("\n")
-		b.WriteString(okStyle.Render(s.msg))
+		view.WriteString("\n")
+		view.WriteString(okStyle.Render(s.msg))
 	}
 	for _, err := range s.errs {
-		b.WriteString("\n")
-		b.WriteString(errStyle.Render(err.Error()))
+		view.WriteString("\n")
+		view.WriteString(errStyle.Render(err.Error()))
 	}
-	return b.String()
+	return view.String()
 }
