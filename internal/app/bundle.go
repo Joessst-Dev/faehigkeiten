@@ -230,9 +230,11 @@ func readBundleFile(co *source.Checkout, ref string, rules sourceRules) (config.
 			if r.Local() {
 				continue
 			}
-			if r.Source, err = bundleSkillSource(co, r.Source, rules); err != nil {
+			src, err := bundleSkillSource(co, r.Source, rules)
+			if err != nil {
 				return config.BundleFile{}, fmt.Errorf("%s of %s: bundle %s extends %s: %w", found[0], repo, b.Name, r, err)
 			}
+			r.Source = src
 		}
 		for i := range b.Exclude {
 			e := &b.Exclude[i]
