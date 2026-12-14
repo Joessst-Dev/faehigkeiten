@@ -46,8 +46,8 @@ func NewRemoteSearch() *RemoteSearch {
 
 // Search returns up to limit skills matching query, most installed first.
 func (r *RemoteSearch) Search(ctx context.Context, query string, limit int) ([]RemoteSkill, error) {
-	q := url.Values{"q": {query}, "limit": {strconv.Itoa(limit)}}
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, r.BaseURL+"/api/search?"+q.Encode(), nil)
+	params := url.Values{"q": {query}, "limit": {strconv.Itoa(limit)}}
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, r.BaseURL+"/api/search?"+params.Encode(), nil)
 	if err != nil {
 		return nil, err
 	}
@@ -67,10 +67,10 @@ func (r *RemoteSearch) Search(ctx context.Context, query string, limit int) ([]R
 		return nil, fmt.Errorf("skills.sh search: %w", err)
 	}
 	for i := range body.Skills {
-		s := &body.Skills[i]
-		s.ID = skill.Clean(s.ID)
-		s.Name = skill.Clean(s.Name)
-		s.Source = skill.Clean(s.Source)
+		remoteSkill := &body.Skills[i]
+		remoteSkill.ID = skill.Clean(remoteSkill.ID)
+		remoteSkill.Name = skill.Clean(remoteSkill.Name)
+		remoteSkill.Source = skill.Clean(remoteSkill.Source)
 	}
 	return body.Skills, nil
 }

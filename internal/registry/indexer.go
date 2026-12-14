@@ -68,27 +68,27 @@ type indexRequest struct {
 }
 
 // add merges a later request into q. The most recent repository list wins.
-func (q *indexRequest) add(o *indexRequest) {
-	q.refresh = q.refresh || o.refresh
-	q.repos = o.repos
-	q.progress = append(q.progress, o.progress...)
-	q.ctxs = append(q.ctxs, o.ctxs...)
+func (q *indexRequest) add(later *indexRequest) {
+	q.refresh = q.refresh || later.refresh
+	q.repos = later.repos
+	q.progress = append(q.progress, later.progress...)
+	q.ctxs = append(q.ctxs, later.ctxs...)
 }
 
 // ctx returns the earliest caller context that is still live, so a caller
 // that went away after queueing does not cancel the build for the others.
 func (q *indexRequest) ctx() context.Context {
-	for _, c := range q.ctxs {
-		if c.Err() == nil {
-			return c
+	for _, callerCtx := range q.ctxs {
+		if callerCtx.Err() == nil {
+			return callerCtx
 		}
 	}
 	return q.ctxs[0]
 }
 
-func (q *indexRequest) report(done, total int, r Repo, entries []Entry, err error) {
-	for _, p := range q.progress {
-		p(done, total, r, entries, err)
+func (q *indexRequest) report(done, total int, repo Repo, entries []Entry, err error) {
+	for _, progress := range q.progress {
+		progress(done, total, repo, entries, err)
 	}
 }
 
@@ -125,13 +125,13 @@ func (x *Indexer) start(ctx context.Context, refresh bool, progress Progress) *i
 
 	x.mu.Lock()
 	defer x.mu.Unlock()
-	if r := x.run; r != nil {
-		if r.queued == nil {
-			r.queued = req
+	if running := x.run; running != nil {
+		if running.queued == nil {
+			running.queued = req
 		} else {
-			r.queued.add(req)
+			running.queued.add(req)
 		}
-		return r
+		return running
 	}
 	before := x.idx
 	x.useCached(cached, req.repos)
@@ -142,15 +142,15 @@ func (x *Indexer) start(ctx context.Context, refresh bool, progress Progress) *i
 		if x.idx != before || x.st.Err != nil {
 			x.st = IndexStatus{Done: x.st.Done, Total: x.st.Total, Gen: x.st.Gen + 1}
 		}
-		r := &indexRun{done: make(chan struct{}), idx: x.idx}
-		close(r.done)
-		return r
+		finished := &indexRun{done: make(chan struct{}), idx: x.idx}
+		close(finished.done)
+		return finished
 	}
-	r := &indexRun{done: make(chan struct{})}
-	x.run = r
+	run := &indexRun{done: make(chan struct{})}
+	x.run = run
 	x.begin(len(todo))
-	go x.build(r, req, todo, full)
-	return r
+	go x.build(run, req, todo, full)
+	return run
 }
 
 // useCached sets x.idx to cached, or to an empty, stale index without one,
@@ -185,16 +185,16 @@ func (x *Indexer) plan(req *indexRequest) (todo []Repo, full bool) {
 	return x.idx.Missing(req.repos), false
 }
 
-// begin resets the status for a build of n repositories, or for only saving
-// when n is 0. x.mu must be held.
-func (x *Indexer) begin(n int) {
-	x.st = IndexStatus{Building: true, Total: n, Gen: x.st.Gen + 1}
+// begin resets the status for a build of total repositories, or for only
+// saving when total is 0. x.mu must be held.
+func (x *Indexer) begin(total int) {
+	x.st = IndexStatus{Building: true, Total: total, Gen: x.st.Gen + 1}
 }
 
 // build indexes todo and serves the requests queued meanwhile. With nothing
 // to index, a round only saves the index, which changed without a build:
 // repositories were dropped or an old cache was converted.
-func (x *Indexer) build(r *indexRun, req *indexRequest, todo []Repo, full bool) {
+func (x *Indexer) build(run *indexRun, req *indexRequest, todo []Repo, full bool) {
 	var err error
 	for {
 		if len(todo) > 0 {
@@ -207,24 +207,36 @@ func (x *Indexer) build(r *indexRun, req *indexRequest, todo []Repo, full bool) 
 		}
 
 		x.mu.Lock()
-		if r.queued != nil {
-			// Serve requests made during this build: they may want a
-			// re-fetch or know about repositories added since it began.
-			req, r.queued = r.queued, nil
-			if todo, full = x.plan(req); len(todo) > 0 || x.idx != x.saved {
-				x.begin(len(todo))
-				x.mu.Unlock()
-				continue
-			}
+		var another bool
+		if req, todo, full, another = x.takeQueued(run); another {
+			x.mu.Unlock()
+			continue
 		}
 		x.st.Building, x.st.Err = false, err
 		x.st.Gen++
-		r.idx, r.err = x.idx, err
+		run.idx, run.err = x.idx, err
 		x.run = nil
-		close(r.done)
+		close(run.done)
 		x.mu.Unlock()
 		return
 	}
+}
+
+// takeQueued takes the requests queued on run during a build round and plans
+// them. another is set when they need another round, which has then begun.
+// x.mu must be held.
+func (x *Indexer) takeQueued(run *indexRun) (req *indexRequest, todo []Repo, full, another bool) {
+	if run.queued == nil {
+		return nil, nil, false, false
+	}
+	// Serve requests made during this build: they may want a re-fetch or
+	// know about repositories added since it began.
+	req, run.queued = run.queued, nil
+	if todo, full = x.plan(req); len(todo) == 0 && x.idx == x.saved {
+		return req, todo, full, false
+	}
+	x.begin(len(todo))
+	return req, todo, full, true
 }
 
 // buildOnce indexes repos into x.idx and saves the result unless the
@@ -233,16 +245,16 @@ func (x *Indexer) buildOnce(req *indexRequest, repos []Repo, full bool) error {
 	ctx := req.ctx()
 	started := time.Now().UTC()
 	done := 0
-	scanAll(ctx, x.Fetcher, repos, req.refresh, func(r Repo, entries []Entry, err error) {
+	scanAll(ctx, x.Fetcher, repos, req.refresh, func(repo Repo, entries []Entry, err error) {
 		done++
 		if ctx.Err() == nil {
 			x.mu.Lock()
-			x.idx = x.idx.Merge(r, entries, err)
+			x.idx = x.idx.Merge(repo, entries, err)
 			x.st.Done = done
 			x.st.Gen++
 			x.mu.Unlock()
 		}
-		req.report(done, len(repos), r, entries, err)
+		req.report(done, len(repos), repo, entries, err)
 	})
 
 	// A cancelled build keeps its partial results in memory but is never
@@ -252,9 +264,9 @@ func (x *Indexer) buildOnce(req *indexRequest, repos []Repo, full bool) error {
 	}
 	if full {
 		x.mu.Lock()
-		idx := x.idx.Clone()
-		idx.BuiltAt = started
-		x.idx = idx
+		built := x.idx.Clone()
+		built.BuiltAt = started
+		x.idx = built
 		x.mu.Unlock()
 	}
 	return x.save()
@@ -265,12 +277,12 @@ func (x *Indexer) buildOnce(req *indexRequest, repos []Repo, full bool) error {
 // needs no x.mu.
 func (x *Indexer) save() error {
 	x.mu.Lock()
-	idx := x.idx
+	current := x.idx
 	x.mu.Unlock()
-	err := idx.Save(x.Path)
+	err := current.Save(x.Path)
 	x.mu.Lock()
 	// Also after a failure, so a failing disk is not retried on every Start.
-	x.saved = idx
+	x.saved = current
 	x.mu.Unlock()
 	return err
 }
@@ -286,21 +298,21 @@ func (x *Indexer) Snapshot() (*Index, IndexStatus) {
 // Wait starts the indexer if needed and blocks until the index is complete.
 func (x *Indexer) Wait(ctx context.Context, refresh bool, progress Progress) (*Index, error) {
 	for {
-		r := x.start(ctx, refresh, progress)
+		run := x.start(ctx, refresh, progress)
 		select {
-		case <-r.done:
+		case <-run.done:
 		case <-ctx.Done():
 			return nil, ctx.Err()
 		}
 		// The build may have been cancelled or timed out through another
 		// caller's context; ours is still live, so start over.
-		if isContextErr(r.err) && ctx.Err() == nil {
+		if isContextErr(run.err) && ctx.Err() == nil {
 			continue
 		}
-		if r.err != nil {
-			return nil, r.err
+		if run.err != nil {
+			return nil, run.err
 		}
-		return r.idx, nil
+		return run.idx, nil
 	}
 }
 
