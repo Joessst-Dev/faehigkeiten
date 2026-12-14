@@ -30,24 +30,24 @@ const adoptConcurrency = 8
 type Resolver struct {
 	app *App
 
-	idx    memo[indexed]
-	src    *sourceCache
-	hashes memo[string]
+	searchIndex memo[indexed]
+	sources     *sourceCache
+	hashes      memo[string]
 }
 
 type indexed struct {
-	idx   *registry.Index
+	index *registry.Index
 	order map[string]int // registry position by URL
 }
 
 type loaded struct {
-	co     *source.Checkout
-	skills []skill.Skill
+	checkout *source.Checkout
+	skills   []skill.Skill
 }
 
 // NewResolver returns a Resolver for one adopt run.
 func (a *App) NewResolver() *Resolver {
-	return &Resolver{app: a, src: a.newSourceCache(false)}
+	return &Resolver{app: a, sources: a.newSourceCache(false)}
 }
 
 // memo computes a value once per key, even when asked concurrently, and
@@ -55,14 +55,14 @@ func (a *App) NewResolver() *Resolver {
 // forgotten: compute runs with the context of whoever asked first, so a waiter
 // whose own ctx is still live computes it again.
 type memo[V any] struct {
-	mu sync.Mutex
-	m  map[string]*memoEntry[V]
+	mu      sync.Mutex
+	entries map[string]*memoEntry[V]
 }
 
 type memoEntry[V any] struct {
-	once sync.Once
-	v    V
-	err  error
+	once  sync.Once
+	value V
+	err   error
 }
 
 // errInterrupted is left in an entry whose computation panicked.
@@ -73,29 +73,29 @@ var errInterrupted = errors.New("interrupted")
 func (c *memo[V]) get(ctx context.Context, key string, compute func() (V, error)) (V, error) {
 	for {
 		c.mu.Lock()
-		if c.m == nil {
-			c.m = map[string]*memoEntry[V]{}
+		if c.entries == nil {
+			c.entries = map[string]*memoEntry[V]{}
 		}
-		entry, ok := c.m[key]
+		entry, ok := c.entries[key]
 		if !ok {
 			entry = &memoEntry[V]{}
-			c.m[key] = entry
+			c.entries[key] = entry
 		}
 		c.mu.Unlock()
 		entry.once.Do(func() {
 			entry.err = errInterrupted // kept if compute panics
-			entry.v, entry.err = compute()
+			entry.value, entry.err = compute()
 		})
 		if !errors.Is(entry.err, errInterrupted) && !isContextErr(entry.err) {
-			return entry.v, entry.err
+			return entry.value, entry.err
 		}
 		c.mu.Lock()
-		if c.m[key] == entry {
-			delete(c.m, key)
+		if c.entries[key] == entry {
+			delete(c.entries, key)
 		}
 		c.mu.Unlock()
 		if isContextErr(entry.err) && ctx.Err() != nil {
-			return entry.v, entry.err
+			return entry.value, entry.err
 		}
 		// Panicked, or cancelled through another caller's context: compute
 		// it again.
@@ -107,7 +107,7 @@ func isContextErr(err error) bool {
 }
 
 func (r *Resolver) index(ctx context.Context) (*registry.Index, map[string]int, error) {
-	cached, err := r.idx.get(ctx, "", func() (indexed, error) {
+	cached, err := r.searchIndex.get(ctx, "", func() (indexed, error) {
 		skillIndex, err := r.app.Index(ctx, false, nil)
 		if err != nil {
 			return indexed{}, err
@@ -120,13 +120,13 @@ func (r *Resolver) index(ctx context.Context) (*registry.Index, map[string]int, 
 		}
 		return indexed{skillIndex.Retain(repos), order}, nil
 	})
-	return cached.idx, cached.order, err
+	return cached.index, cached.order, err
 }
 
 // Load fetches a source and discovers its skills, like App.Load, once per
 // source and ref.
-func (r *Resolver) Load(ctx context.Context, src, ref string) (*source.Checkout, []skill.Skill, error) {
-	return r.src.load(ctx, src, ref)
+func (r *Resolver) Load(ctx context.Context, sourceURL, ref string) (*source.Checkout, []skill.Skill, error) {
+	return r.sources.load(ctx, sourceURL, ref)
 }
 
 // hash returns skill.Hash of dir, once per directory.
@@ -203,19 +203,19 @@ func (r *Resolver) ResolveAdopt(ctx context.Context, found install.Found, option
 	if err := found.CheckDirs(); err != nil {
 		return install.AdoptRequest{}, err
 	}
-	src, ref, skillPath := options.From, options.Ref, options.Path
+	sourceURL, ref, skillPath := options.From, options.Ref, options.Path
 	var candidates []Candidate
-	if src == "" {
+	if sourceURL == "" {
 		var err error
 		if candidates, err = r.adoptCandidates(ctx, found, options); err != nil {
 			return install.AdoptRequest{}, err
 		}
-		src, skillPath = candidates[0].Entry.Repo.URL, candidates[0].Entry.Path
+		sourceURL, skillPath = candidates[0].Entry.Repo.URL, candidates[0].Entry.Path
 		if ref == "" {
 			ref = candidates[0].Entry.Repo.Ref
 		}
 	}
-	checkout, upstream, err := r.Upstream(ctx, src, ref, skillPath, found.Name)
+	checkout, upstream, err := r.Upstream(ctx, sourceURL, ref, skillPath, found.Name)
 	if err != nil {
 		return install.AdoptRequest{}, err
 	}
@@ -280,10 +280,10 @@ func (r *Resolver) checkIdenticalCopies(found install.Found, checkout *source.Ch
 	return nil
 }
 
-// Upstream fetches src and returns the skill at skillPath, or the skill named
-// name when skillPath is empty.
-func (r *Resolver) Upstream(ctx context.Context, src, ref, skillPath, name string) (*source.Checkout, *skill.Skill, error) {
-	checkout, skills, err := r.Load(ctx, src, ref)
+// Upstream fetches sourceURL and returns the skill at skillPath, or the skill
+// named name when skillPath is empty.
+func (r *Resolver) Upstream(ctx context.Context, sourceURL, ref, skillPath, name string) (*source.Checkout, *skill.Skill, error) {
+	checkout, skills, err := r.Load(ctx, sourceURL, ref)
 	if err != nil {
 		return nil, nil, err
 	}

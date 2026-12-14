@@ -21,12 +21,12 @@ import (
 var _ = Describe("Authentication", func() {
 	var (
 		ctx        context.Context
-		srcURL     string
+		sourceURL  string
 		scratchDir string
 	)
 
 	BeforeEach(func() {
-		gitBin, err := exec.LookPath("git")
+		gitBinary, err := exec.LookPath("git")
 		if err != nil {
 			Skip("git is not installed")
 		}
@@ -41,7 +41,7 @@ var _ = Describe("Authentication", func() {
 		scratchDir = GinkgoT().TempDir()
 
 		backend := &cgi.Handler{
-			Path: gitBin,
+			Path: gitBinary,
 			Args: []string{"http-backend"},
 			Env:  []string{"GIT_PROJECT_ROOT=" + root, "GIT_HTTP_EXPORT_ALL=1"},
 		}
@@ -54,7 +54,7 @@ var _ = Describe("Authentication", func() {
 			backend.ServeHTTP(w, r)
 		}))
 		DeferCleanup(server.Close)
-		srcURL = server.URL + "/skills/.git"
+		sourceURL = server.URL + "/skills/.git"
 
 		// Isolate git from the developer's own configuration and helpers.
 		GinkgoT().Setenv("HOME", GinkgoT().TempDir())
@@ -74,7 +74,7 @@ var _ = Describe("Authentication", func() {
 		dir := filepath.Join(GinkgoT().TempDir(), "clone")
 
 		// when
-		err := source.Clone(ctx, srcURL, "", dir)
+		err := source.Clone(ctx, sourceURL, "", dir)
 
 		// then
 		Expect(err).NotTo(HaveOccurred())
@@ -85,7 +85,7 @@ var _ = Describe("Authentication", func() {
 		// given
 		useHelper("!f() { echo username=me; echo password=secret; }; f")
 		dir := filepath.Join(GinkgoT().TempDir(), "clone")
-		Expect(source.Clone(ctx, srcURL, "", dir)).To(Succeed())
+		Expect(source.Clone(ctx, sourceURL, "", dir)).To(Succeed())
 
 		// when
 		err := source.Pull(ctx, dir)
@@ -99,7 +99,7 @@ var _ = Describe("Authentication", func() {
 		dir := filepath.Join(GinkgoT().TempDir(), "clone")
 
 		// when
-		err := source.Clone(ctx, srcURL, "main", dir)
+		err := source.Clone(ctx, sourceURL, "main", dir)
 
 		// then
 		Expect(err).To(MatchError(transport.ErrAuthenticationRequired))
@@ -114,7 +114,7 @@ var _ = Describe("Authentication", func() {
 		dir := filepath.Join(GinkgoT().TempDir(), "clone")
 
 		// when
-		err := source.Clone(ctx, srcURL, "v1.0.0", dir)
+		err := source.Clone(ctx, sourceURL, "v1.0.0", dir)
 
 		// then
 		Expect(err).NotTo(HaveOccurred())
@@ -127,7 +127,7 @@ var _ = Describe("Authentication", func() {
 		dir := filepath.Join(GinkgoT().TempDir(), "clone")
 
 		// when
-		err := source.Clone(ctx, strings.Replace(srcURL, "://", "://me@", 1), "", dir)
+		err := source.Clone(ctx, strings.Replace(sourceURL, "://", "://me@", 1), "", dir)
 
 		// then
 		Expect(err).NotTo(HaveOccurred())
@@ -143,7 +143,7 @@ var _ = Describe("Authentication", func() {
 		dir := filepath.Join(GinkgoT().TempDir(), "clone")
 
 		// when
-		err := source.Clone(ctx, srcURL, "", dir)
+		err := source.Clone(ctx, sourceURL, "", dir)
 
 		// then
 		Expect(err).To(MatchError(transport.ErrAuthenticationRequired))
@@ -156,7 +156,7 @@ var _ = Describe("Authentication", func() {
 		dir := filepath.Join(GinkgoT().TempDir(), "clone")
 
 		// when
-		err := source.Clone(ctx, srcURL, "", dir)
+		err := source.Clone(ctx, sourceURL, "", dir)
 
 		// then
 		Expect(err).To(MatchError(transport.ErrAuthenticationRequired))
@@ -168,7 +168,7 @@ var _ = Describe("Authentication", func() {
 		calls := filepath.Join(scratchDir, "calls")
 		useHelper("!f() { echo call >> '" + calls + "'; echo username=me; echo password=secret; }; f")
 		dir := filepath.Join(GinkgoT().TempDir(), "clone")
-		injected := strings.Replace(srcURL, "://", "://x%0Ahost=example.com@", 1)
+		injected := strings.Replace(sourceURL, "://", "://x%0Ahost=example.com@", 1)
 
 		// when
 		err := source.Clone(ctx, injected, "", dir)

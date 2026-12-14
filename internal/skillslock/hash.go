@@ -163,11 +163,11 @@ func resolveCollectedSymlink(name, full, root string) (target string, isDir, inc
 // allowedTarget reports whether the resolved path target is root or inside
 // it, and not inside a .git folder.
 func allowedTarget(root, target string) bool {
-	rel, err := filepath.Rel(root, target)
-	if err != nil || rel != "." && !filepath.IsLocal(rel) {
+	relativePath, err := filepath.Rel(root, target)
+	if err != nil || relativePath != "." && !filepath.IsLocal(relativePath) {
 		return false
 	}
-	for _, part := range strings.Split(filepath.ToSlash(rel), "/") {
+	for _, part := range strings.Split(filepath.ToSlash(relativePath), "/") {
 		if strings.EqualFold(part, ".git") {
 			return false
 		}
@@ -214,7 +214,7 @@ func collectLegacy(dir string) ([]hashedFile, error) {
 		if !dirEntry.Type().IsRegular() {
 			return nil
 		}
-		rel, err := filepath.Rel(dir, walkedPath)
+		relativePath, err := filepath.Rel(dir, walkedPath)
 		if err != nil {
 			return err
 		}
@@ -222,7 +222,7 @@ func collectLegacy(dir string) ([]hashedFile, error) {
 		if err != nil {
 			return err
 		}
-		files = append(files, hashedFile{filepath.ToSlash(rel), content})
+		files = append(files, hashedFile{filepath.ToSlash(relativePath), content})
 		return nil
 	})
 	return files, err

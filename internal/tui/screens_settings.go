@@ -469,9 +469,9 @@ func newAgentFormScreen(screenEnv *env, agentIdentifier string) *agentFormScreen
 	override := screenEnv.app.Config.AgentOverrides()[agentIdentifier]
 	builtinDefaults, builtin := builtinAgent(agentIdentifier)
 	agentForm.builtin = builtin
-	idIn := formInput("id:          ", agentIdentifier, "my-agent")
+	idInput := formInput("id:          ", agentIdentifier, "my-agent")
 	agentForm.form.inputs = []textinput.Model{
-		idIn,
+		idInput,
 		formInput("name:        ", override.Name, builtinDefaults.Name),
 		formInput("project dir: ", override.ProjectDir, builtinDefaults.ProjectDir),
 		formInput("global dir:  ", override.GlobalDir, builtinDefaults.GlobalDir),
@@ -622,11 +622,11 @@ func (s *settingsReposScreen) reload() {
 		if name == "" {
 			name = source.DisplayName(repo.URL)
 		}
-		desc := repo.URL
+		description := repo.URL
 		if repo.Ref != "" {
-			desc += " @ " + repo.Ref
+			description += " @ " + repo.Ref
 		}
-		items = append(items, pickItem{Title: name, Desc: desc, Value: repo})
+		items = append(items, pickItem{Title: name, Desc: description, Value: repo})
 	}
 	s.list.SetItems(items)
 }
@@ -681,22 +681,22 @@ func (s *settingsReposScreen) View() string { return listWithMsg(s.env, s.list, 
 
 type repoFormScreen struct {
 	env *env
-	// orig is the repository being edited, nil for a new one.
-	orig *config.Repo
-	form form
+	// original is the repository being edited, nil for a new one.
+	original *config.Repo
+	form     form
 }
 
-func newRepoFormScreen(screenEnv *env, orig *config.Repo) *repoFormScreen {
+func newRepoFormScreen(screenEnv *env, original *config.Repo) *repoFormScreen {
 	var repo config.Repo
-	if orig != nil {
-		repo = *orig
+	if original != nil {
+		repo = *original
 		// A name derived from the source is derived again, so it follows
 		// a changed source.
 		if repo.Name == source.DisplayName(repo.URL) {
 			repo.Name = ""
 		}
 	}
-	return &repoFormScreen{env: screenEnv, orig: orig, form: form{inputs: []textinput.Model{
+	return &repoFormScreen{env: screenEnv, original: original, form: form{inputs: []textinput.Model{
 		formInput("source:     ", repo.URL, "owner/repo, https://…, git@…, or ./local/dir"),
 		formInput("branch/tag: ", repo.Ref, "default branch"),
 		formInput("name:       ", repo.Name, "derived from the source"),
@@ -705,7 +705,7 @@ func newRepoFormScreen(screenEnv *env, orig *config.Repo) *repoFormScreen {
 
 func (s *repoFormScreen) Init() tea.Cmd { return s.form.Focus() }
 func (s *repoFormScreen) Title() string {
-	if s.orig == nil {
+	if s.original == nil {
 		return "Add repository"
 	}
 	return "Edit repository"
@@ -731,26 +731,26 @@ func (s *repoFormScreen) Update(msg tea.Msg) tea.Cmd {
 }
 
 func (s *repoFormScreen) save() error {
-	src, err := source.Normalize(s.form.value(0))
+	sourceURL, err := source.Normalize(s.form.value(0))
 	if err != nil {
 		return err
 	}
-	repo := config.Repo{URL: src, Ref: s.form.value(1), Name: s.form.value(2)}
+	repo := config.Repo{URL: sourceURL, Ref: s.form.value(1), Name: s.form.value(2)}
 	if repo.Name == "" {
-		repo.Name = source.DisplayName(src)
+		repo.Name = source.DisplayName(sourceURL)
 	}
 	return commit(s.env, func(appConfig *config.Config) error {
-		if s.orig == nil {
+		if s.original == nil {
 			if !appConfig.AddRepo(repo) {
-				return fmt.Errorf("%s is already configured", src)
+				return fmt.Errorf("%s is already configured", sourceURL)
 			}
 			return nil
 		}
-		switch err := appConfig.UpdateRepo(s.orig.URL, repo); {
+		switch err := appConfig.UpdateRepo(s.original.URL, repo); {
 		case errors.Is(err, config.ErrRepoNotFound):
-			return fmt.Errorf("%s is no longer configured", s.orig.URL)
+			return fmt.Errorf("%s is no longer configured", s.original.URL)
 		case errors.Is(err, config.ErrRepoExists):
-			return fmt.Errorf("%s is already configured", src)
+			return fmt.Errorf("%s is already configured", sourceURL)
 		default:
 			return err
 		}

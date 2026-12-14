@@ -19,9 +19,9 @@ import (
 	"github.com/Joessst-Dev/faehigkeiten/internal/testutil"
 )
 
-// absDir is an absolute path on every platform; entries of a table cannot
+// absoluteDir is an absolute path on every platform; entries of a table cannot
 // use the directories made before each spec.
-var absDir, _ = filepath.Abs(filepath.Join(string(filepath.Separator), "abs", "x"))
+var absoluteDir, _ = filepath.Abs(filepath.Join(string(filepath.Separator), "abs", "x"))
 
 // invalidBundleFiles are bundle repositories without exactly one valid bundle
 // file, with the error they give.
@@ -137,10 +137,10 @@ var _ = Describe("Bundles", func() {
 			Expect(err).NotTo(HaveOccurred())
 		})
 
-		// link reads the bundle repository src and links its bundle pick (or
-		// its only one) under name, returning the skills the file lists.
-		link := func(src, pick, name string) (config.Bundle, []config.BundleSkill, error) {
-			bundleRepo, err := application.ReadBundleRepo(context.Background(), src, "", true)
+		// link reads the bundle repository sourceURL and links its bundle pick
+		// (or its only one) under name, returning the skills the file lists.
+		link := func(sourceURL, pick, name string) (config.Bundle, []config.BundleSkill, error) {
+			bundleRepo, err := application.ReadBundleRepo(context.Background(), sourceURL, "", true)
 			if err != nil {
 				return config.Bundle{}, nil, err
 			}
@@ -312,8 +312,8 @@ var _ = Describe("Bundles", func() {
 				// then
 				Expect(err).To(MatchError(ContainSubstring(message)))
 			},
-			Entry("an absolute path", absDir, "refusing local source"),
-			Entry("a file URL", testutil.FileURL(absDir), "refusing local source"),
+			Entry("an absolute path", absoluteDir, "refusing local source"),
+			Entry("a file URL", testutil.FileURL(absoluteDir), "refusing local source"),
 			Entry("a file URL in capitals", "FILE:///home/me/repo", "refusing local source"),
 			Entry("another scheme", "ftp://example.com/repo", "use owner/repo, https:// or ssh"),
 			Entry("git@ without a host and colon", "git@foo/bar", "write it as git@host:path"),

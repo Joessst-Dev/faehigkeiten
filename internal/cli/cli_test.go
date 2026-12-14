@@ -27,8 +27,8 @@ import (
 
 var _ = Describe("CLI", func() {
 	var (
-		project, origin, home, cfgDir string
-		repo                          *git.Repository
+		project, origin, home, configDir string
+		repo                             *git.Repository
 	)
 
 	run := func(args ...string) (int, string, string) {
@@ -67,15 +67,15 @@ var _ = Describe("CLI", func() {
 		GinkgoHelper()
 		appConfig, err := config.Load()
 		Expect(err).NotTo(HaveOccurred())
-		Expect(testutil.SeedIndex(appConfig, filepath.Join(filepath.Dir(cfgDir), "cache"),
+		Expect(testutil.SeedIndex(appConfig, filepath.Join(filepath.Dir(configDir), "cache"),
 			registry.Repo{Name: "fixture/skills", URL: origin})).To(Succeed())
 	}
 
 	BeforeEach(func() {
 		base := GinkgoT().TempDir()
-		cfgDir = filepath.Join(base, "config")
+		configDir = filepath.Join(base, "config")
 		home = filepath.Join(base, "home")
-		GinkgoT().Setenv(config.EnvConfigDir, cfgDir)
+		GinkgoT().Setenv(config.EnvConfigDir, configDir)
 		GinkgoT().Setenv(config.EnvCacheDir, filepath.Join(base, "cache"))
 		GinkgoT().Setenv("HOME", home)
 		GinkgoT().Setenv("XDG_STATE_HOME", "") // the skills CLI keeps its global lockfile below HOME then
@@ -870,11 +870,11 @@ var _ = Describe("CLI", func() {
 	})
 
 	Describe("versions", func() {
-		var src string
+		var sourceURL string
 		var commits map[string]string
 
 		BeforeEach(func() {
-			src = testutil.FileURL(origin)
+			sourceURL = testutil.FileURL(origin)
 			head, err := repo.Head()
 			Expect(err).NotTo(HaveOccurred())
 			commits = map[string]string{"1.0.0": head.Hash().String()}
@@ -888,7 +888,7 @@ var _ = Describe("CLI", func() {
 
 		It("lists the versions of a skill", func() {
 			// when
-			code, out, errOut := run("install", src, "alpha", "--versions")
+			code, out, errOut := run("install", sourceURL, "alpha", "--versions")
 
 			// then
 			Expect(code).To(Equal(0), errOut)
@@ -898,7 +898,7 @@ var _ = Describe("CLI", func() {
 
 		It("explains unknown versions", func() {
 			// when
-			code, _, errOut := run("install", src, "alpha@9.9.9", "-p", project)
+			code, _, errOut := run("install", sourceURL, "alpha@9.9.9", "-p", project)
 
 			// then
 			Expect(code).To(Equal(1))
@@ -907,7 +907,7 @@ var _ = Describe("CLI", func() {
 
 		It("pins a skill installed at an older version", func() {
 			// when
-			code, out, errOut := run("install", src, "alpha@1.0.0", "-p", project)
+			code, out, errOut := run("install", sourceURL, "alpha@1.0.0", "-p", project)
 
 			// then
 			Expect(code).To(Equal(0), errOut)
@@ -922,7 +922,7 @@ var _ = Describe("CLI", func() {
 
 		Context("with a skill pinned at an older version", func() {
 			BeforeEach(func() {
-				succeed("install", src, "alpha@1.0.0", "-p", project)
+				succeed("install", sourceURL, "alpha@1.0.0", "-p", project)
 			})
 
 			It("does not count it as an update", func() {
@@ -958,7 +958,7 @@ var _ = Describe("CLI", func() {
 
 			It("keeps the pin when the skill is installed again without a version", func() {
 				// when
-				code, out, errOut := run("install", src, "alpha", "-p", project, "--force")
+				code, out, errOut := run("install", sourceURL, "alpha", "-p", project, "--force")
 
 				// then
 				Expect(code).To(Equal(0), errOut)
@@ -974,7 +974,7 @@ var _ = Describe("CLI", func() {
 				Expect(os.WriteFile(filepath.Join(origin, ".git", "refs", "heads", "dev"), []byte(head.Hash().String()+"\n"), 0o644)).To(Succeed())
 
 				// when
-				code, out, errOut := run("install", src, "alpha", "--ref", "dev", "-p", project, "--force")
+				code, out, errOut := run("install", sourceURL, "alpha", "--ref", "dev", "-p", project, "--force")
 
 				// then
 				Expect(code).To(Equal(0), errOut)
@@ -984,7 +984,7 @@ var _ = Describe("CLI", func() {
 
 			It("unpins skills named @latest with --all", func() {
 				// when
-				code, out, errOut := run("install", src, "--all", "alpha@latest", "-p", project, "--force")
+				code, out, errOut := run("install", sourceURL, "--all", "alpha@latest", "-p", project, "--force")
 
 				// then
 				Expect(code).To(Equal(0), errOut)
@@ -993,11 +993,11 @@ var _ = Describe("CLI", func() {
 
 			It("shares one history between --versions and installs", func() {
 				// when
-				code, _, errOut := run("install", src, "alpha", "--versions")
+				code, _, errOut := run("install", sourceURL, "alpha", "--versions")
 
 				// then
 				Expect(code).To(Equal(0), errOut)
-				histories, _ := filepath.Glob(filepath.Join(filepath.Dir(cfgDir), "cache", "repos", "*.history"))
+				histories, _ := filepath.Glob(filepath.Join(filepath.Dir(configDir), "cache", "repos", "*.history"))
 				Expect(histories).To(HaveLen(1))
 			})
 
@@ -1028,7 +1028,7 @@ var _ = Describe("CLI", func() {
 
 			It("removes the pin when installing @latest", func() {
 				// when
-				code, out, errOut := run("install", src, "alpha@latest", "-p", project)
+				code, out, errOut := run("install", sourceURL, "alpha@latest", "-p", project)
 
 				// then
 				Expect(code).To(Equal(0), errOut)
@@ -1041,13 +1041,13 @@ var _ = Describe("CLI", func() {
 			Expect(testutil.Commit(repo, origin, map[string]string{
 				"skills/beta/SKILL.md": testutil.SkillMD("beta", "Unversioned", "1.0.0"),
 			}, "version beta")).To(Succeed())
-			succeed("install", src, "alpha@1.0.0", "-p", project)
+			succeed("install", sourceURL, "alpha@1.0.0", "-p", project)
 			Expect(testutil.Commit(repo, origin, map[string]string{
 				"skills/beta/SKILL.md": testutil.SkillMD("beta", "Unversioned", "2.0.0"),
 			}, "bump beta")).To(Succeed())
 
 			// when
-			code, out, errOut := run("install", src, "alpha", "beta@2.0.0", "-p", project, "--force")
+			code, out, errOut := run("install", sourceURL, "alpha", "beta@2.0.0", "-p", project, "--force")
 
 			// then
 			Expect(code).To(Equal(0), errOut)
@@ -1056,7 +1056,7 @@ var _ = Describe("CLI", func() {
 
 		It("decides tracking per skill", func() {
 			// when
-			code, _, errOut := run("install", src, "alpha@1.0.0", "beta", "-p", project, "--track", "hash")
+			code, _, errOut := run("install", sourceURL, "alpha@1.0.0", "beta", "-p", project, "--track", "hash")
 
 			// then
 			Expect(code).To(Equal(0), errOut)
@@ -1071,7 +1071,7 @@ var _ = Describe("CLI", func() {
 			}, "drop version")).To(Succeed())
 
 			// when
-			code, out, errOut := run("install", src, "alpha", "--versions")
+			code, out, errOut := run("install", sourceURL, "alpha", "--versions")
 
 			// then
 			Expect(code).To(Equal(0), errOut)
@@ -1081,7 +1081,7 @@ var _ = Describe("CLI", func() {
 
 		It("unpins a skill pinned at the latest version", func() {
 			// given
-			succeed("install", src, "alpha@2.0.0", "-p", project)
+			succeed("install", sourceURL, "alpha@2.0.0", "-p", project)
 
 			// when
 			code, out, _ := run("update", "alpha", "--unpin", "-p", project)
@@ -1102,7 +1102,7 @@ var _ = Describe("CLI", func() {
 
 		It("rejects --all with a version", func() {
 			// when
-			code, _, errOut := run("install", src, "--all", "alpha@1.0.0", "-p", project)
+			code, _, errOut := run("install", sourceURL, "--all", "alpha@1.0.0", "-p", project)
 
 			// then
 			Expect(code).To(Equal(1))
@@ -1461,7 +1461,7 @@ var _ = Describe("CLI", func() {
 		// then
 		Expect(code).To(Equal(0), errOut)
 		Expect(filepath.Join(home, ".claude", "skills", "alpha", "SKILL.md")).To(BeAnExistingFile())
-		Expect(filepath.Join(cfgDir, lock.GlobalFileName)).To(BeAnExistingFile())
+		Expect(filepath.Join(configDir, lock.GlobalFileName)).To(BeAnExistingFile())
 	})
 
 	Describe("repositories", func() {

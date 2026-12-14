@@ -242,7 +242,7 @@ var _ = Describe("Bundle inheritance", func() {
 		It("refuses local parents in bundles fetched from elsewhere", func() {
 			// given
 			checkout := &source.Checkout{URL: "https://example.com/bundles", Dir: teamDir}
-			Expect(testutil.WriteFiles(teamDir, map[string]string{".bundle.yaml": "extends: ['" + absDir + "#x']\n"})).To(Succeed())
+			Expect(testutil.WriteFiles(teamDir, map[string]string{".bundle.yaml": "extends: ['" + absoluteDir + "#x']\n"})).To(Succeed())
 
 			// when
 			_, err := app.ReadBundleFile(checkout, "")

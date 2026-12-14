@@ -42,12 +42,12 @@ var _ = Describe("ProjectRoot", func() {
 	It("finds the enclosing git root", func() {
 		// given
 		root := GinkgoT().TempDir()
-		sub := filepath.Join(root, "a", "b")
-		Expect(os.MkdirAll(sub, 0o755)).To(Succeed())
+		nested := filepath.Join(root, "a", "b")
+		Expect(os.MkdirAll(nested, 0o755)).To(Succeed())
 		Expect(os.Mkdir(filepath.Join(root, ".git"), 0o755)).To(Succeed())
 
 		// when
-		got, err := app.ProjectRoot(sub)
+		got, err := app.ProjectRoot(nested)
 
 		// then
 		Expect(err).NotTo(HaveOccurred())

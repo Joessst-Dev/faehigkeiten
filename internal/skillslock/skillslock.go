@@ -107,18 +107,18 @@ type Entry struct {
 
 // field names of the entries.
 const (
-	fSource            = "source"
-	fSourceType        = "sourceType"
-	fSourceURL         = "sourceUrl"
-	fRef               = "ref"
-	fCommit            = "commit"
-	fSkillPath         = "skillPath"
-	fSkillName         = "skillName"
-	fComputedHash      = "computedHash"
-	fComputedHashScope = "computedHashScope"
-	fSkillFolderHash   = "skillFolderHash"
-	fInstalledAt       = "installedAt"
-	fUpdatedAt         = "updatedAt"
+	fieldSource            = "source"
+	fieldSourceType        = "sourceType"
+	fieldSourceURL         = "sourceUrl"
+	fieldRef               = "ref"
+	fieldCommit            = "commit"
+	fieldSkillPath         = "skillPath"
+	fieldSkillName         = "skillName"
+	fieldComputedHash      = "computedHash"
+	fieldComputedHashScope = "computedHashScope"
+	fieldSkillFolderHash   = "skillFolderHash"
+	fieldInstalledAt       = "installedAt"
+	fieldUpdatedAt         = "updatedAt"
 )
 
 // ScopeSkillFile is the ComputedHashScope of a hash over the SKILL.md only.
@@ -133,18 +133,18 @@ func decodeEntry(data json.RawMessage) (Entry, error) {
 		return Entry{}, errors.New("entry is not an object")
 	}
 	entry := Entry{raw: raw}
-	for name, dst := range map[string]*string{
-		fSource: &entry.Source, fSourceType: &entry.SourceType, fSourceURL: &entry.SourceURL,
-		fRef: &entry.Ref, fCommit: &entry.Commit, fSkillPath: &entry.SkillPath, fSkillName: &entry.SkillName,
-		fComputedHash: &entry.ComputedHash, fComputedHashScope: &entry.ComputedHashScope,
-		fSkillFolderHash: &entry.SkillFolderHash, fInstalledAt: &entry.InstalledAt, fUpdatedAt: &entry.UpdatedAt,
+	for name, target := range map[string]*string{
+		fieldSource: &entry.Source, fieldSourceType: &entry.SourceType, fieldSourceURL: &entry.SourceURL,
+		fieldRef: &entry.Ref, fieldCommit: &entry.Commit, fieldSkillPath: &entry.SkillPath, fieldSkillName: &entry.SkillName,
+		fieldComputedHash: &entry.ComputedHash, fieldComputedHashScope: &entry.ComputedHashScope,
+		fieldSkillFolderHash: &entry.SkillFolderHash, fieldInstalledAt: &entry.InstalledAt, fieldUpdatedAt: &entry.UpdatedAt,
 	} {
 		value, ok := raw[name]
 		if !ok {
 			continue
 		}
 		// Fields of another type are kept as they are but not used.
-		_ = json.Unmarshal(value, dst)
+		_ = json.Unmarshal(value, target)
 	}
 	return entry, nil
 }
@@ -163,20 +163,20 @@ func (e Entry) encode(kind Kind) map[string]json.RawMessage {
 		}
 		out[name] = mustString(value)
 	}
-	set(fSource, e.Source, true)
-	set(fSourceType, e.SourceType, true)
-	set(fSourceURL, e.SourceURL, kind == Global)
-	set(fRef, e.Ref, false)
-	set(fCommit, e.Commit, false)
-	set(fSkillPath, e.SkillPath, false)
-	set(fSkillName, e.SkillName, false)
+	set(fieldSource, e.Source, true)
+	set(fieldSourceType, e.SourceType, true)
+	set(fieldSourceURL, e.SourceURL, kind == Global)
+	set(fieldRef, e.Ref, false)
+	set(fieldCommit, e.Commit, false)
+	set(fieldSkillPath, e.SkillPath, false)
+	set(fieldSkillName, e.SkillName, false)
 	if kind == Project {
-		set(fComputedHash, e.ComputedHash, true)
-		set(fComputedHashScope, e.ComputedHashScope, false)
+		set(fieldComputedHash, e.ComputedHash, true)
+		set(fieldComputedHashScope, e.ComputedHashScope, false)
 	} else {
-		set(fSkillFolderHash, e.SkillFolderHash, true)
-		set(fInstalledAt, e.InstalledAt, true)
-		set(fUpdatedAt, e.UpdatedAt, true)
+		set(fieldSkillFolderHash, e.SkillFolderHash, true)
+		set(fieldInstalledAt, e.InstalledAt, true)
+		set(fieldUpdatedAt, e.UpdatedAt, true)
 	}
 	return out
 }
@@ -485,9 +485,9 @@ func writeAtomic(lockfilePath string, data []byte) error {
 	if resolved, err := filepath.EvalSymlinks(lockfilePath); err == nil {
 		target = resolved
 	}
-	perm := fs.FileMode(0o644)
+	mode := fs.FileMode(0o644)
 	if fileInfo, err := os.Stat(target); err == nil {
-		perm = fileInfo.Mode().Perm()
+		mode = fileInfo.Mode().Perm()
 	}
 	tempFile, err := os.CreateTemp(filepath.Dir(target), filepath.Base(target)+".*.tmp")
 	if err != nil {
@@ -501,7 +501,7 @@ func writeAtomic(lockfilePath string, data []byte) error {
 	if err != nil {
 		return err
 	}
-	if err := os.Chmod(tempFile.Name(), perm); err != nil {
+	if err := os.Chmod(tempFile.Name(), mode); err != nil {
 		return err
 	}
 	return rename(tempFile.Name(), target)

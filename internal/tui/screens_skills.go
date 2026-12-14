@@ -21,30 +21,30 @@ import (
 // ---- skills of one repository ----
 
 type skillsLoadedMsg struct {
-	co     *source.Checkout
-	skills []skill.Skill
-	err    error
+	checkout *source.Checkout
+	skills   []skill.Skill
+	err      error
 }
 
 type skillsScreen struct {
-	env      *env
-	name     string
-	src, ref string
-	focus    string
-	loading  bool
-	spin     spinner.Model
-	list     *pickList
-	co       *source.Checkout
-	msg      string
-	err      error
+	env            *env
+	name           string
+	sourceURL, ref string
+	focus          string
+	loading        bool
+	spin           spinner.Model
+	list           *pickList
+	checkout       *source.Checkout
+	msg            string
+	err            error
 }
 
 // newSkillsScreen lists the skills of a source; focus optionally names a
 // skill (by name or path) to put the cursor on.
-func newSkillsScreen(screenEnv *env, name, src, ref, focus string) *skillsScreen {
+func newSkillsScreen(screenEnv *env, name, sourceURL, ref, focus string) *skillsScreen {
 	list := newPickList(nil, true)
 	list.emptyMsg = "no SKILL.md found in this repository"
-	return &skillsScreen{env: screenEnv, name: name, src: src, ref: ref, focus: focus, spin: newSpinner(), list: list}
+	return &skillsScreen{env: screenEnv, name: name, sourceURL: sourceURL, ref: ref, focus: focus, spin: newSpinner(), list: list}
 }
 
 func (s *skillsScreen) Title() string { return s.name }
@@ -61,7 +61,7 @@ func (s *skillsScreen) load(refresh bool) tea.Cmd {
 	s.loading, s.err = true, nil
 	screenEnv := s.env
 	return tea.Batch(s.spin.Tick, async(s, func() tea.Msg {
-		checkout, skills, err := screenEnv.app.Load(screenEnv.ctx, s.src, s.ref, refresh)
+		checkout, skills, err := screenEnv.app.Load(screenEnv.ctx, s.sourceURL, s.ref, refresh)
 		return skillsLoadedMsg{checkout, skills, err}
 	}))
 }
@@ -86,14 +86,14 @@ func (s *skillsScreen) loaded(msg skillsLoadedMsg) {
 		s.err = msg.err
 		return
 	}
-	s.co = msg.co
+	s.checkout = msg.checkout
 	items := make([]pickItem, 0, len(msg.skills))
 	for _, found := range msg.skills {
 		items = append(items, pickItem{
 			Title:   found.Name,
 			Desc:    withLicense(found.Description, found.License.Label()),
 			Badge:   versionBadge(found.Version),
-			Starred: s.env.app.Config.IsFavourite(s.co.URL, found.Path),
+			Starred: s.env.app.Config.IsFavourite(s.checkout.URL, found.Path),
 			Value:   found,
 		})
 	}
@@ -130,15 +130,15 @@ func (s *skillsScreen) handleKey(key tea.KeyMsg) tea.Cmd {
 		return s.addToBundle()
 	case "v":
 		if current, ok := s.currentSkill(); ok {
-			return push(newVersionsScreen(s.env, s.co, s.ref, current))
+			return push(newVersionsScreen(s.env, s.checkout, s.ref, current))
 		}
 	case "l":
 		if current, ok := s.currentSkill(); ok {
-			return push(licenseOfSkill(s.env, s.co, current))
+			return push(licenseOfSkill(s.env, s.checkout, current))
 		}
 	case "p":
 		if current, ok := s.currentSkill(); ok {
-			return push(previewOfSkill(s.env, s.co, current, app.Selector{}, installLatest(s.env)))
+			return push(previewOfSkill(s.env, s.checkout, current, app.Selector{}, installLatest(s.env)))
 		}
 	case "enter":
 		return s.install()
@@ -149,7 +149,7 @@ func (s *skillsScreen) handleKey(key tea.KeyMsg) tea.Cmd {
 // currentSkill returns the skill under the cursor, once the checkout is loaded.
 func (s *skillsScreen) currentSkill() (skill.Skill, bool) {
 	item, ok := s.list.Current()
-	if !ok || s.co == nil {
+	if !ok || s.checkout == nil {
 		return skill.Skill{}, false
 	}
 	return item.Value.(skill.Skill), true
@@ -158,11 +158,11 @@ func (s *skillsScreen) currentSkill() (skill.Skill, bool) {
 // toggleFavourite marks or unmarks the skill under the cursor as a favourite.
 func (s *skillsScreen) toggleFavourite() {
 	item, ok := s.list.Current()
-	if !ok || s.co == nil {
+	if !ok || s.checkout == nil {
 		return
 	}
 	current := item.Value.(skill.Skill)
-	notice, err := toggleStar(s.env, s.list, item, config.Favourite{Name: current.Name, URL: s.co.URL, Ref: s.ref, Path: current.Path})
+	notice, err := toggleStar(s.env, s.list, item, config.Favourite{Name: current.Name, URL: s.checkout.URL, Ref: s.ref, Path: current.Path})
 	if err != nil {
 		notice = err.Error()
 	}
@@ -172,23 +172,23 @@ func (s *skillsScreen) toggleFavourite() {
 // addToBundle opens the bundle picker for the picked skills.
 func (s *skillsScreen) addToBundle() tea.Cmd {
 	picked := s.pickedSkills()
-	if len(picked) == 0 || s.co == nil {
+	if len(picked) == 0 || s.checkout == nil {
 		return nil
 	}
 	skills := make([]config.BundleSkill, len(picked))
 	for i, pickedSkill := range picked {
-		skills[i] = app.NewBundleSkill(s.co, s.ref, pickedSkill, "")
+		skills[i] = app.NewBundleSkill(s.checkout, s.ref, pickedSkill, "")
 	}
 	return push(newBundlePicker(s.env, skills, func(notice string) { s.msg = notice }))
 }
 
 // install opens the install wizard for the picked skills.
 func (s *skillsScreen) install() tea.Cmd {
-	if s.co == nil {
+	if s.checkout == nil {
 		return nil
 	}
 	if picked := s.pickedSkills(); len(picked) > 0 {
-		return push(newWizard(s.env, s.co, picked))
+		return push(newWizard(s.env, s.checkout, picked))
 	}
 	return nil
 }
@@ -210,14 +210,14 @@ func (s *skillsScreen) pickedSkills() []skill.Skill {
 }
 
 // withLicense appends a license label to a list item description.
-func withLicense(desc, label string) string {
+func withLicense(description, label string) string {
 	switch {
 	case label == "":
-		return desc
-	case desc == "":
+		return description
+	case description == "":
 		return label
 	}
-	return desc + " • " + label
+	return description + " • " + label
 }
 
 func versionBadge(version string) string {
@@ -229,12 +229,12 @@ func versionBadge(version string) string {
 
 func (s *skillsScreen) View() string {
 	if s.loading {
-		return spinLine(s.spin, "fetching "+s.src)
+		return spinLine(s.spin, "fetching "+s.sourceURL)
 	}
 	if s.err != nil {
 		return errStyle.Render("Could not load repository: "+s.err.Error()) + "\n\n" + subtleStyle.Render("press r to retry")
 	}
-	head := subtleStyle.Render(fmt.Sprintf("%s @ %s • %d skills", s.co.URL, checkoutLabel(s.co), len(s.list.items)))
+	head := subtleStyle.Render(fmt.Sprintf("%s @ %s • %d skills", s.checkout.URL, checkoutLabel(s.checkout), len(s.list.items)))
 	if s.msg == "" {
 		return head + "\n\n" + s.list.View(s.env.bodyWidth(), s.env.bodyHeight()-2)
 	}
@@ -260,22 +260,22 @@ type (
 		err      error
 	}
 	latestLoadedMsg struct {
-		co    *source.Checkout
-		skill skill.Skill
-		err   error
+		checkout *source.Checkout
+		skill    skill.Skill
+		err      error
 	}
 )
 
 type versionsScreen struct {
-	env   *env
-	co    *source.Checkout
-	ref   string // the ref the skills screen was opened with, "" for the default branch
-	skill skill.Skill
-	busy  string
-	spin  spinner.Model
-	list  *pickList
-	msg   string
-	err   error
+	env      *env
+	checkout *source.Checkout
+	ref      string // the ref the skills screen was opened with, "" for the default branch
+	skill    skill.Skill
+	busy     string
+	spin     spinner.Model
+	list     *pickList
+	msg      string
+	err      error
 }
 
 // newVersionsScreen lists the versions in the history of a skill's SKILL.md
@@ -283,7 +283,7 @@ type versionsScreen struct {
 // unpinned, older ones pinned.
 func newVersionsScreen(screenEnv *env, checkout *source.Checkout, ref string, versioned skill.Skill) *versionsScreen {
 	list := newPickList(nil, false)
-	return &versionsScreen{env: screenEnv, co: checkout, ref: ref, skill: versioned, spin: newSpinner(), list: list}
+	return &versionsScreen{env: screenEnv, checkout: checkout, ref: ref, skill: versioned, spin: newSpinner(), list: list}
 }
 
 func (s *versionsScreen) Title() string { return s.skill.Name + " versions" }
@@ -298,7 +298,7 @@ func (s *versionsScreen) Init() tea.Cmd {
 	s.busy = "reading history"
 	screenEnv := s.env
 	return tea.Batch(s.spin.Tick, async(s, func() tea.Msg {
-		versions, err := screenEnv.app.Versions(screenEnv.ctx, s.co.URL, s.co.Ref, s.skill.Path, true)
+		versions, err := screenEnv.app.Versions(screenEnv.ctx, s.checkout.URL, s.checkout.Ref, s.skill.Path, true)
 		return versionsLoadedMsg{versions, err}
 	}))
 }
@@ -316,7 +316,7 @@ func (s *versionsScreen) Update(msg tea.Msg) tea.Cmd {
 			s.err = msg.err
 			return nil
 		}
-		return replace(s.latestWizard(msg.co, msg.skill))
+		return replace(s.latestWizard(msg.checkout, msg.skill))
 	case tea.KeyMsg:
 		return s.handleKey(msg)
 	}
@@ -388,7 +388,7 @@ func (s *versionsScreen) addToBundle(version source.Version) tea.Cmd {
 	}
 	// The ref the skills screen stores too, so adding the skill from
 	// either screen gives the same entry.
-	bundleSkill := app.NewBundleSkill(s.co, s.ref, s.skill, bundleVersion)
+	bundleSkill := app.NewBundleSkill(s.checkout, s.ref, s.skill, bundleVersion)
 	return push(newBundlePicker(s.env, []config.BundleSkill{bundleSkill}, func(notice string) { s.msg = notice }))
 }
 
@@ -396,9 +396,9 @@ func (s *versionsScreen) addToBundle(version source.Version) tea.Cmd {
 // pinned, the latest one from its newest commit.
 func (s *versionsScreen) install(version source.Version) tea.Cmd {
 	if !version.Latest {
-		wizard := newWizard(s.env, s.co, []skill.Skill{s.skill})
+		wizard := newWizard(s.env, s.checkout, []skill.Skill{s.skill})
 		// The commit is known, so the install needs no second walk.
-		wizard.setSel(app.Selector{Version: version.Version, Commit: version.Commit})
+		wizard.setSelection(app.Selector{Version: version.Version, Commit: version.Commit})
 		return replace(wizard)
 	}
 	// The skills screen may show an older checkout than the history,
@@ -406,7 +406,7 @@ func (s *versionsScreen) install(version source.Version) tea.Cmd {
 	s.busy, s.err = "fetching "+versionBadge(version.Version), nil
 	screenEnv := s.env
 	return tea.Batch(s.spin.Tick, async(s, func() tea.Msg {
-		checkout, latest, err := screenEnv.app.LoadCommit(screenEnv.ctx, s.co.URL, s.co.Ref, s.skill.Path, version.Commit)
+		checkout, latest, err := screenEnv.app.LoadCommit(screenEnv.ctx, s.checkout.URL, s.checkout.Ref, s.skill.Path, version.Commit)
 		return latestLoadedMsg{checkout, latest, err}
 	}))
 }
@@ -414,12 +414,12 @@ func (s *versionsScreen) install(version source.Version) tea.Cmd {
 // preview shows the skill as it is at version; installing it from there
 // works like enter on version.
 func (s *versionsScreen) preview(version source.Version) *previewScreen {
-	screenEnv, checkout := s.env, s.co
+	screenEnv, checkout := s.env, s.checkout
 	if !version.Latest {
-		sel := app.Selector{Version: version.Version, Commit: version.Commit}
-		return previewOfSkill(screenEnv, checkout, s.skill, sel, func(app.Preview) *wizardScreen {
+		selector := app.Selector{Version: version.Version, Commit: version.Commit}
+		return previewOfSkill(screenEnv, checkout, s.skill, selector, func(app.Preview) *wizardScreen {
 			wizard := newWizard(screenEnv, checkout, []skill.Skill{s.skill})
-			wizard.setSel(sel)
+			wizard.setSelection(selector)
 			return wizard
 		})
 	}
@@ -438,7 +438,7 @@ func (s *versionsScreen) preview(version source.Version) *previewScreen {
 // replacing a pin instead of keeping it.
 func (s *versionsScreen) latestWizard(checkout *source.Checkout, latest skill.Skill) *wizardScreen {
 	wizard := newWizard(s.env, checkout, []skill.Skill{latest})
-	wizard.setSel(app.Selector{Version: app.Latest})
+	wizard.setSelection(app.Selector{Version: app.Latest})
 	return wizard
 }
 
@@ -473,19 +473,19 @@ type (
 )
 
 type searchScreen struct {
-	env     *env
-	input   textinput.Model
-	list    *pickList
-	spin    spinner.Model
-	loading bool
-	idx     *registry.Index
-	ist     registry.IndexStatus
-	idxErr  error // from the last index build; err is for remote search
-	polling bool
-	remote  bool
-	lastQ   string
-	msg     string // result of the last action
-	err     error
+	env         *env
+	input       textinput.Model
+	list        *pickList
+	spin        spinner.Model
+	loading     bool
+	index       *registry.Index
+	indexStatus registry.IndexStatus
+	indexErr    error // from the last index build; err is for remote search
+	polling     bool
+	remote      bool
+	lastQuery   string
+	msg         string // result of the last action
+	err         error
 }
 
 func newSearchScreen(screenEnv *env) *searchScreen {
@@ -500,11 +500,11 @@ func newSearchScreen(screenEnv *env) *searchScreen {
 
 func (s *searchScreen) Title() string { return "Search" }
 func (s *searchScreen) Help() string {
-	mode, favs := "tab search skills.sh", "ctrl+f favourite • ctrl+o favourites only • ctrl+b add to bundle • "
+	mode, favouriteKeys := "tab search skills.sh", "ctrl+f favourite • ctrl+o favourites only • ctrl+b add to bundle • "
 	if s.remote {
-		mode, favs = "tab search known repositories", "" // skills.sh hits cannot be favourites or added to bundles
+		mode, favouriteKeys = "tab search known repositories", "" // skills.sh hits cannot be favourites or added to bundles
 	}
-	return "↑/↓ move • enter open • ctrl+p preview • ctrl+l license • " + favs + mode + " • ctrl+r refresh index"
+	return "↑/↓ move • enter open • ctrl+p preview • ctrl+l license • " + favouriteKeys + mode + " • ctrl+r refresh index"
 }
 
 // Resume shows favourites marked or unmarked on a screen opened from here.
@@ -531,16 +531,16 @@ func (s *searchScreen) loadIndex(refresh bool) tea.Cmd {
 // it builds.
 func (s *searchScreen) syncIndex(force bool) tea.Cmd {
 	index, status := s.env.app.Indexer().Snapshot()
-	if !force && !status.Building && status.Gen != s.ist.Gen && errors.Is(status.Err, context.Canceled) && s.env.ctx.Err() == nil {
+	if !force && !status.Building && status.Gen != s.indexStatus.Gen && errors.Is(status.Err, context.Canceled) && s.env.ctx.Err() == nil {
 		// Another caller cancelled the shared build (e.g. it left its
 		// screen); finish it for this screen.
 		s.env.app.Indexer().Start(s.env.ctx, false, nil)
 		index, status = s.env.app.Indexer().Snapshot()
 	}
-	if force || status.Gen != s.ist.Gen {
+	if force || status.Gen != s.indexStatus.Gen {
 		s.showIndex(index, status)
 	}
-	s.ist = status
+	s.indexStatus = status
 	if !status.Building || s.polling {
 		return nil
 	}
@@ -554,9 +554,9 @@ func (s *searchScreen) syncIndex(force bool) tea.Cmd {
 
 // showIndex searches index, built as status says, from now on.
 func (s *searchScreen) showIndex(index *registry.Index, status registry.IndexStatus) {
-	s.idx, s.idxErr = index, nil
+	s.index, s.indexErr = index, nil
 	if status.Err != nil && !errors.Is(status.Err, context.Canceled) {
-		s.idxErr = status.Err
+		s.indexErr = status.Err
 	}
 	if !s.remote {
 		s.refreshLocal()
@@ -569,10 +569,10 @@ func (s *searchScreen) searchRemote() tea.Cmd {
 		return nil
 	}
 	var spin tea.Cmd
-	if !s.loading && !s.ist.Building {
+	if !s.loading && !s.indexStatus.Building {
 		spin = s.spin.Tick // otherwise the spinner is already ticking
 	}
-	s.lastQ, s.loading, s.err = query, true, nil
+	s.lastQuery, s.loading, s.err = query, true, nil
 	screenEnv := s.env
 	return tea.Batch(spin, async(s, func() tea.Msg {
 		hits, err := screenEnv.app.Remote.Search(screenEnv.ctx, query, 50)
@@ -581,10 +581,10 @@ func (s *searchScreen) searchRemote() tea.Cmd {
 }
 
 func (s *searchScreen) refreshLocal() {
-	if s.idx == nil {
+	if s.index == nil {
 		return
 	}
-	hits := s.idx.Search(s.input.Value())
+	hits := s.index.Search(s.input.Value())
 	items := make([]pickItem, 0, min(len(hits), 200))
 	for _, hit := range hits {
 		if len(items) == 200 {
@@ -608,7 +608,7 @@ func (s *searchScreen) refreshLocal() {
 func (s *searchScreen) Update(msg tea.Msg) tea.Cmd {
 	switch msg := msg.(type) {
 	case spinner.TickMsg:
-		return tick(&s.spin, s.loading || s.ist.Building, msg)
+		return tick(&s.spin, s.loading || s.indexStatus.Building, msg)
 	case indexTickMsg:
 		s.polling = false
 		return s.syncIndex(false)
@@ -688,7 +688,7 @@ func (s *searchScreen) toggleRemote() tea.Cmd {
 	s.list.SetItems(nil)
 	if s.remote {
 		s.list.SetFavouritesOnly(false) // skills.sh hits cannot be favourites
-		s.lastQ = ""
+		s.lastQuery = ""
 		return s.searchRemote()
 	}
 	s.refreshLocal()
@@ -754,7 +754,7 @@ func (s *searchScreen) addToBundle() tea.Cmd {
 // open searches skills.sh for a changed query, or opens the repository of the
 // hit under the cursor.
 func (s *searchScreen) open() tea.Cmd {
-	if s.remote && strings.TrimSpace(s.input.Value()) != s.lastQ {
+	if s.remote && strings.TrimSpace(s.input.Value()) != s.lastQuery {
 		return s.searchRemote()
 	}
 	item, ok := s.list.Current()
@@ -779,8 +779,8 @@ func (s *searchScreen) View() string {
 	switch {
 	case s.loading:
 		view += spinLine(s.spin, "searching") + "\n"
-	case s.ist.Building && s.ist.Total > 0 && !s.remote:
-		view += spinLine(s.spin, fmt.Sprintf("indexing repositories %d/%d", s.ist.Done, s.ist.Total)) + "\n"
+	case s.indexStatus.Building && s.indexStatus.Total > 0 && !s.remote:
+		view += spinLine(s.spin, fmt.Sprintf("indexing repositories %d/%d", s.indexStatus.Done, s.indexStatus.Total)) + "\n"
 	}
 	switch {
 	case s.err != nil:
@@ -788,11 +788,11 @@ func (s *searchScreen) View() string {
 	case s.msg != "":
 		view += okStyle.Render(s.msg) + "\n"
 	}
-	if s.idxErr != nil && !s.remote {
-		view += errStyle.Render(s.idxErr.Error()) + "\n"
+	if s.indexErr != nil && !s.remote {
+		view += errStyle.Render(s.indexErr.Error()) + "\n"
 	}
-	if s.idx != nil && !s.remote && len(s.idx.Errors) > 0 {
-		view += warnStyle.Render(fmt.Sprintf("%d repositories could not be indexed", len(s.idx.Errors))) + "\n"
+	if s.index != nil && !s.remote && len(s.index.Errors) > 0 {
+		view += warnStyle.Render(fmt.Sprintf("%d repositories could not be indexed", len(s.index.Errors))) + "\n"
 	}
 	return view + s.list.View(s.env.bodyWidth(), s.env.bodyHeight()-5)
 }

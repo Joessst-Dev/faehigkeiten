@@ -54,16 +54,16 @@ type menuScreen struct {
 }
 
 const (
-	menuBrowse    = "browse"
-	menuSearch    = "search"
-	menuFavs      = "favourites"
-	menuBundles   = "bundles"
-	menuAdd       = "add"
-	menuInstalled = "installed"
-	menuUpdates   = "updates"
-	menuTarget    = "target"
-	menuSettings  = "settings"
-	menuQuit      = "quit"
+	menuBrowse     = "browse"
+	menuSearch     = "search"
+	menuFavourites = "favourites"
+	menuBundles    = "bundles"
+	menuAdd        = "add"
+	menuInstalled  = "installed"
+	menuUpdates    = "updates"
+	menuTarget     = "target"
+	menuSettings   = "settings"
+	menuQuit       = "quit"
 )
 
 func newMenu(screenEnv *env) *menuScreen {
@@ -73,7 +73,7 @@ func newMenu(screenEnv *env) *menuScreen {
 		{Title: "Add repository", Desc: "Install from any GitHub repo, git URL or local directory", Value: menuAdd},
 		{Title: "Installed skills", Desc: "Show and remove skills installed in the current target", Value: menuInstalled},
 		{Title: "Check for updates", Desc: "Compare tracked skills by version or content hash", Value: menuUpdates},
-		{Title: "Favourite skills", Desc: "Skills you marked with f, from every repository", Value: menuFavs},
+		{Title: "Favourite skills", Desc: "Skills you marked with f, from every repository", Value: menuFavourites},
 		{Title: "Skill bundles", Desc: "Your named collections of skills, installed in one step", Value: menuBundles},
 		{Title: "Change target", Desc: "Switch between a project directory and the global scope", Value: menuTarget},
 		{Title: "Settings", Desc: "Default agents, agent directories and repositories", Value: menuSettings},
@@ -106,7 +106,7 @@ func (s *menuScreen) Update(msg tea.Msg) tea.Cmd {
 			return push(newReposScreen(s.env))
 		case menuSearch:
 			return push(newSearchScreen(s.env))
-		case menuFavs:
+		case menuFavourites:
 			return push(newFavouritesScreen(s.env))
 		case menuBundles:
 			return push(newBundlesScreen(s.env))
@@ -271,11 +271,11 @@ func (s *reposScreen) reload() {
 		case repo.Stars > 0:
 			badge = fmt.Sprintf("★ %s", humanCount(repo.Stars))
 		}
-		desc := repo.Description
-		if desc == "" {
-			desc = repo.URL
+		description := repo.Description
+		if description == "" {
+			description = repo.URL
 		}
-		items = append(items, pickItem{Title: repo.Name, Desc: desc, Badge: badge, Value: repo})
+		items = append(items, pickItem{Title: repo.Name, Desc: description, Badge: badge, Value: repo})
 	}
 	s.list.SetItems(items)
 }
@@ -349,11 +349,11 @@ func newAddRepoScreen(screenEnv *env) *addRepoScreen {
 
 // newSourceRefForm asks for a repository and an optional branch or tag.
 func newSourceRefForm() form {
-	src := formInput("source: ", "", "owner/repo, https://…, git@…, or ./local/dir")
-	src.Width = 60
+	sourceInput := formInput("source: ", "", "owner/repo, https://…, git@…, or ./local/dir")
+	sourceInput.Width = 60
 	ref := formInput("branch/tag (optional): ", "", "")
 	ref.Width = 30
-	return form{inputs: []textinput.Model{src, ref}}
+	return form{inputs: []textinput.Model{sourceInput, ref}}
 }
 
 func (s *addRepoScreen) Init() tea.Cmd { return s.form.Focus() }
@@ -369,22 +369,22 @@ func (s *addRepoScreen) Update(msg tea.Msg) tea.Cmd {
 	case "esc":
 		return pop
 	case "enter":
-		src, err := source.Normalize(s.form.value(0))
+		sourceURL, err := source.Normalize(s.form.value(0))
 		if err != nil {
 			s.form.err = err
 			return nil
 		}
 		ref := s.form.value(1)
-		name := source.DisplayName(src)
+		name := source.DisplayName(sourceURL)
 		err = commit(s.env, func(appConfig *config.Config) error {
-			appConfig.AddRepo(config.Repo{Name: name, URL: src, Ref: ref})
+			appConfig.AddRepo(config.Repo{Name: name, URL: sourceURL, Ref: ref})
 			return nil
 		})
 		if err != nil {
 			s.form.err = err
 			return nil
 		}
-		return replace(newSkillsScreen(s.env, name, src, ref, ""))
+		return replace(newSkillsScreen(s.env, name, sourceURL, ref, ""))
 	}
 	return s.form.Update(key)
 }

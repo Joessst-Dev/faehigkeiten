@@ -134,8 +134,8 @@ func (a *App) Index(ctx context.Context, refresh bool, progress registry.Progres
 }
 
 // Load fetches a source and discovers its skills.
-func (a *App) Load(ctx context.Context, src, ref string, refresh bool) (*source.Checkout, []skill.Skill, error) {
-	checkout, err := a.Sources.Fetch(ctx, src, ref, refresh)
+func (a *App) Load(ctx context.Context, sourceURL, ref string, refresh bool) (*source.Checkout, []skill.Skill, error) {
+	checkout, err := a.Sources.Fetch(ctx, sourceURL, ref, refresh)
 	if err != nil {
 		return nil, nil, err
 	}
@@ -147,9 +147,9 @@ func (a *App) Load(ctx context.Context, src, ref string, refresh bool) (*source.
 }
 
 // Versions lists the versions of the skill at path in the branch or tag ref
-// of src, newest first. Refresh updates the cached history first.
-func (a *App) Versions(ctx context.Context, src, ref, path string, refresh bool) ([]source.Version, error) {
-	versions, err := a.Sources.Versions(ctx, src, ref, path, refresh)
+// of sourceURL, newest first. Refresh updates the cached history first.
+func (a *App) Versions(ctx context.Context, sourceURL, ref, path string, refresh bool) ([]source.Version, error) {
+	versions, err := a.Sources.Versions(ctx, sourceURL, ref, path, refresh)
 	if err != nil {
 		return nil, err
 	}
@@ -159,11 +159,11 @@ func (a *App) Versions(ctx context.Context, src, ref, path string, refresh bool)
 	return versions, nil
 }
 
-// loadVersion fetches the skill at path of src as it was at version.
+// loadVersion fetches the skill at path of sourceURL as it was at version.
 // Refresh updates the cached history first; installing several versions from
 // one source only needs to do that once.
-func (a *App) loadVersion(ctx context.Context, src, ref, path, version string, refresh bool) (*source.Checkout, skill.Skill, error) {
-	versions, err := a.Versions(ctx, src, ref, path, refresh)
+func (a *App) loadVersion(ctx context.Context, sourceURL, ref, path, version string, refresh bool) (*source.Checkout, skill.Skill, error) {
+	versions, err := a.Versions(ctx, sourceURL, ref, path, refresh)
 	if err != nil {
 		return nil, skill.Skill{}, err
 	}
@@ -175,12 +175,12 @@ func (a *App) loadVersion(ctx context.Context, src, ref, path, version string, r
 		}
 		return nil, skill.Skill{}, fmt.Errorf("version %s of %s not found (available: %s)", version, path, strings.Join(known, ", "))
 	}
-	return a.LoadCommit(ctx, src, ref, path, versions[index].Commit)
+	return a.LoadCommit(ctx, sourceURL, ref, path, versions[index].Commit)
 }
 
-// LoadCommit fetches the skill at path of src as it was at commit.
-func (a *App) LoadCommit(ctx context.Context, src, ref, path, commit string) (*source.Checkout, skill.Skill, error) {
-	checkout, err := a.Sources.FetchCommit(ctx, src, ref, commit, path)
+// LoadCommit fetches the skill at path of sourceURL as it was at commit.
+func (a *App) LoadCommit(ctx context.Context, sourceURL, ref, path, commit string) (*source.Checkout, skill.Skill, error) {
+	checkout, err := a.Sources.FetchCommit(ctx, sourceURL, ref, commit, path)
 	if err != nil {
 		return nil, skill.Skill{}, err
 	}
@@ -338,24 +338,24 @@ func ProjectRoot(dir string) (string, error) {
 		}
 		dir = filepath.Join(home, dir[1:])
 	}
-	absDir, err := filepath.Abs(dir)
+	absoluteDir, err := filepath.Abs(dir)
 	if err != nil {
 		return "", err
 	}
-	fileInfo, err := os.Stat(absDir)
+	fileInfo, err := os.Stat(absoluteDir)
 	if err != nil {
 		return "", err
 	}
 	if !fileInfo.IsDir() {
-		return "", fmt.Errorf("%s is not a directory", absDir)
+		return "", fmt.Errorf("%s is not a directory", absoluteDir)
 	}
-	for current := absDir; ; {
+	for current := absoluteDir; ; {
 		if _, err := os.Stat(filepath.Join(current, ".git")); err == nil {
 			return current, nil
 		}
 		parent := filepath.Dir(current)
 		if parent == current {
-			return absDir, nil
+			return absoluteDir, nil
 		}
 		current = parent
 	}

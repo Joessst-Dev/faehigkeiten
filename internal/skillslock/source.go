@@ -30,17 +30,17 @@ func Supported(sourceType string) bool {
 func (e Entry) SourceOf(base string) (string, error) {
 	switch e.SourceType {
 	case TypeGitHub:
-		src := e.Source
+		sourceURL := e.Source
 		if e.SourceURL != "" {
-			src = e.SourceURL
+			sourceURL = e.SourceURL
 		}
-		return normalizeGit(src)
+		return normalizeGit(sourceURL)
 	case TypeGitLab, TypeGit:
-		src := e.SourceURL
-		if src == "" {
-			src = e.Source
+		sourceURL := e.SourceURL
+		if sourceURL == "" {
+			sourceURL = e.Source
 		}
-		return normalizeGit(src)
+		return normalizeGit(sourceURL)
 	case TypeLocal:
 		return resolveLocalSource(e.Source, base)
 	}
@@ -62,38 +62,38 @@ func resolveLocalSource(localSource, base string) (string, error) {
 
 // normalizeGit turns a git source of the skills CLI into faehigkeiten's form:
 // GitHub URLs without ".git", other URLs as they are.
-func normalizeGit(src string) (string, error) {
-	src = strings.TrimSpace(src)
-	if strings.HasPrefix(src, "git@") || strings.Contains(src, "://") {
-		if parsed, err := url.Parse(src); err == nil && strings.EqualFold(parsed.Host, "github.com") && parsed.Scheme == "https" {
+func normalizeGit(sourceURL string) (string, error) {
+	sourceURL = strings.TrimSpace(sourceURL)
+	if strings.HasPrefix(sourceURL, "git@") || strings.Contains(sourceURL, "://") {
+		if parsed, err := url.Parse(sourceURL); err == nil && strings.EqualFold(parsed.Host, "github.com") && parsed.Scheme == "https" {
 			return "https://github.com/" + strings.TrimSuffix(strings.Trim(parsed.Path, "/"), ".git"), nil
 		}
-		return strings.TrimSuffix(src, "/"), nil
+		return strings.TrimSuffix(sourceURL, "/"), nil
 	}
 	// owner/repo, without looking at the disk like source.Normalize does.
-	if strings.Count(src, "/") == 1 && !strings.HasPrefix(src, ".") {
-		return "https://github.com/" + strings.TrimSuffix(src, ".git"), nil
+	if strings.Count(sourceURL, "/") == 1 && !strings.HasPrefix(sourceURL, ".") {
+		return "https://github.com/" + strings.TrimSuffix(sourceURL, ".git"), nil
 	}
-	return "", fmt.Errorf("unrecognized source %q", src)
+	return "", fmt.Errorf("unrecognized source %q", sourceURL)
 }
 
-// SetSource records the faehigkeiten source src in e: owner/repo for GitHub,
-// the URL for other git hosts, and the path for local directories, relative
-// to base in a project lockfile.
-func (e *Entry) SetSource(src, base string, kind Kind) {
-	if source.IsLocal(src) {
+// SetSource records the faehigkeiten source sourceURL in e: owner/repo for
+// GitHub, the URL for other git hosts, and the path for local directories,
+// relative to base in a project lockfile.
+func (e *Entry) SetSource(sourceURL, base string, kind Kind) {
+	if source.IsLocal(sourceURL) {
 		e.SourceType = TypeLocal
 		e.SourceURL = ""
-		e.Source = src
+		e.Source = sourceURL
 		switch {
 		case kind == Global:
-			e.SourceURL = src
+			e.SourceURL = sourceURL
 		case base != "":
-			e.Source = portablePath(src, base)
+			e.Source = portablePath(sourceURL, base)
 		}
 		return
 	}
-	parsed, err := url.Parse(src)
+	parsed, err := url.Parse(sourceURL)
 	if err == nil && parsed.Scheme == "https" && strings.EqualFold(parsed.Host, "github.com") {
 		e.SourceType = TypeGitHub
 		e.Source = strings.TrimSuffix(strings.Trim(parsed.Path, "/"), ".git")
@@ -107,25 +107,25 @@ func (e *Entry) SetSource(src, base string, kind Kind) {
 	if err == nil && strings.EqualFold(parsed.Host, "gitlab.com") {
 		e.SourceType = TypeGitLab
 	}
-	e.Source = src
-	e.SourceURL = src
+	e.Source = sourceURL
+	e.SourceURL = sourceURL
 }
 
 // portablePath writes target relative to base with slashes, like "./skills"
 // or "../shared", or absolute when that is not possible.
 func portablePath(target, base string) string {
-	rel, err := filepath.Rel(base, target)
-	if err != nil || filepath.IsAbs(rel) {
+	relativePath, err := filepath.Rel(base, target)
+	if err != nil || filepath.IsAbs(relativePath) {
 		return filepath.ToSlash(target)
 	}
-	rel = filepath.ToSlash(rel)
+	relativePath = filepath.ToSlash(relativePath)
 	switch {
-	case rel == ".":
+	case relativePath == ".":
 		return "."
-	case rel == ".." || strings.HasPrefix(rel, "../"):
-		return rel
+	case relativePath == ".." || strings.HasPrefix(relativePath, "../"):
+		return relativePath
 	}
-	return "./" + rel
+	return "./" + relativePath
 }
 
 // SkillDir returns the slash-separated directory of the skill inside its

@@ -28,15 +28,15 @@ type pickItem struct {
 
 // pickList is a scrollable, filterable list with optional checkboxes.
 type pickList struct {
-	items    []pickItem
-	visible  []int
-	cursor   int
-	offset   int
-	multi    bool
-	filter   textinput.Model
-	editing  bool
-	emptyMsg string
-	favsOnly bool // show only starred items
+	items          []pickItem
+	visible        []int
+	cursor         int
+	offset         int
+	multi          bool
+	filter         textinput.Model
+	editing        bool
+	emptyMsg       string
+	favouritesOnly bool // show only starred items
 }
 
 func newPickList(items []pickItem, multi bool) *pickList {
@@ -58,7 +58,7 @@ func (l *pickList) applyFilter() {
 	query := strings.ToLower(strings.TrimSpace(l.filter.Value()))
 	l.visible = l.visible[:0]
 	for i, item := range l.items {
-		if l.favsOnly && !item.Starred {
+		if l.favouritesOnly && !item.Starred {
 			continue
 		}
 		if query == "" || strings.Contains(strings.ToLower(item.Title+" "+item.Desc+" "+item.Badge), query) {
@@ -85,11 +85,11 @@ func (l *pickList) Refilter() {
 }
 
 // FavouritesOnly reports whether the list shows only starred items.
-func (l *pickList) FavouritesOnly() bool { return l.favsOnly }
+func (l *pickList) FavouritesOnly() bool { return l.favouritesOnly }
 
 // SetFavouritesOnly shows only starred items, or all items again.
 func (l *pickList) SetFavouritesOnly(only bool) {
-	l.favsOnly = only
+	l.favouritesOnly = only
 	l.Refilter()
 }
 
@@ -142,10 +142,10 @@ func (l *pickList) HiddenChecked() int {
 	return count
 }
 
-// Focus moves the cursor to the first item matching pred.
-func (l *pickList) Focus(pred func(pickItem) bool) {
+// Focus moves the cursor to the first item for which matches reports true.
+func (l *pickList) Focus(matches func(pickItem) bool) {
 	for visibleIndex, i := range l.visible {
-		if pred(l.items[i]) {
+		if matches(l.items[i]) {
 			l.cursor = visibleIndex
 			return
 		}
@@ -248,7 +248,7 @@ const star = "★ "
 // View renders the list in at most height lines and width columns.
 func (l *pickList) View(width, height int) string {
 	var builder strings.Builder
-	if l.favsOnly {
+	if l.favouritesOnly {
 		builder.WriteString(starStyle.Render(star + "favourites only"))
 		builder.WriteString("\n")
 		height--
@@ -260,14 +260,14 @@ func (l *pickList) View(width, height int) string {
 	}
 	if len(l.visible) == 0 {
 		msg := l.emptyMsg
-		if l.favsOnly && len(l.items) > 0 {
+		if l.favouritesOnly && len(l.items) > 0 {
 			msg = "no favourites here — press f to mark one"
 		}
 		builder.WriteString(subtleStyle.Render(msg))
 		return builder.String()
 	}
-	rowsPer := 2
-	rows := max(1, height/rowsPer)
+	rowsPerItem := 2
+	rows := max(1, height/rowsPerItem)
 	if l.cursor < l.offset {
 		l.offset = l.cursor
 	}
@@ -313,11 +313,11 @@ func (l *pickList) viewRow(item pickItem, underCursor bool, width int) string {
 	if item.Badge != "" {
 		line += " " + badgeStyle.Render(item.Badge)
 	}
-	desc := strings.Join(strings.Fields(item.Desc), " ")
-	if descWidth := width - 6; descWidth > 10 && len([]rune(desc)) > descWidth {
-		desc = string([]rune(desc)[:descWidth-1]) + "…"
+	description := strings.Join(strings.Fields(item.Desc), " ")
+	if descriptionWidth := width - 6; descriptionWidth > 10 && len([]rune(description)) > descriptionWidth {
+		description = string([]rune(description)[:descriptionWidth-1]) + "…"
 	}
-	return line + "\n    " + subtleStyle.Render(desc)
+	return line + "\n    " + subtleStyle.Render(description)
 }
 
 // cursorMode is the cursor mode for text inputs; tests use a static cursor.

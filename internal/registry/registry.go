@@ -182,7 +182,7 @@ func (idx *Index) initMaps() {
 
 // Fetcher makes a source available on disk.
 type Fetcher interface {
-	Fetch(ctx context.Context, src, ref string, refresh bool) (*source.Checkout, error)
+	Fetch(ctx context.Context, sourceURL, ref string, refresh bool) (*source.Checkout, error)
 }
 
 // Progress is called after each repository was indexed with the entries

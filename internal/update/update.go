@@ -19,7 +19,7 @@ import (
 
 // Fetcher makes a source available on disk.
 type Fetcher interface {
-	Fetch(ctx context.Context, src, ref string, refresh bool) (*source.Checkout, error)
+	Fetch(ctx context.Context, sourceURL, ref string, refresh bool) (*source.Checkout, error)
 }
 
 // Status is the update state of one installed skill.
@@ -44,7 +44,7 @@ type Status struct {
 // skipped.
 func Check(ctx context.Context, fetcher Fetcher, installer *install.Installer) []Status {
 	lockfile := installer.Lock
-	type key struct{ src, ref string }
+	type key struct{ sourceURL, ref string }
 	checkouts := map[key]*source.Checkout{}
 	fetchErrs := map[key]error{}
 

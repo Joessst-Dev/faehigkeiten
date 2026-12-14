@@ -445,11 +445,11 @@ var _ = Describe("Sources", func() {
 	DescribeTable("maps sources of the skills CLI",
 		func(entry skillslock.Entry, want string) {
 			// when
-			src, err := entry.SourceOf("/project")
+			sourceURL, err := entry.SourceOf("/project")
 
 			// then
 			Expect(err).NotTo(HaveOccurred())
-			Expect(src).To(Equal(want))
+			Expect(sourceURL).To(Equal(want))
 		},
 		Entry("github shorthand", skillslock.Entry{Source: "o/r", SourceType: "github"}, "https://github.com/o/r"),
 		Entry("github URL", skillslock.Entry{Source: "o/r", SourceType: "github", SourceURL: "https://github.com/o/r.git"}, "https://github.com/o/r"),
@@ -482,12 +482,12 @@ var _ = Describe("Sources", func() {
 	)
 
 	DescribeTable("records faehigkeiten sources",
-		func(src string, kind skillslock.Kind, want [3]string) {
+		func(sourceURL string, kind skillslock.Kind, want [3]string) {
 			// given
 			var entry skillslock.Entry
 
 			// when
-			entry.SetSource(src, "/p", kind)
+			entry.SetSource(sourceURL, "/p", kind)
 
 			// then
 			Expect(fields(entry)).To(Equal(want))

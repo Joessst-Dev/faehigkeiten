@@ -33,15 +33,15 @@ const (
 
 type (
 	candidatesMsg struct {
-		cands []app.Candidate
-		err   error
+		candidates []app.Candidate
+		err        error
 	}
 	upstreamMsg struct {
-		co     *source.Checkout
-		up     *skill.Skill
-		ident  bool // up is identical to the local copy
-		skills []skill.Skill
-		err    error
+		checkout  *source.Checkout
+		upstream  *skill.Skill
+		identical bool // upstream is identical to the local copy
+		skills    []skill.Skill
+		err       error
 	}
 	adoptedMsg struct {
 		entry lock.Entry
@@ -56,23 +56,23 @@ type (
 )
 
 type adoptScreen struct {
-	env    *env
-	in     *install.Installer
-	found  install.Found
-	res    *app.Resolver // shared by the lookups between Init and adopting
-	step   adoptStep
-	spin   spinner.Model
-	list   *pickList
-	form   form
-	co     *source.Checkout
-	up     *skill.Skill
-	ident  bool
-	result lock.Entry
-	err    error
+	env       *env
+	installer *install.Installer
+	found     install.Found
+	resolver  *app.Resolver // shared by the lookups between Init and adopting
+	step      adoptStep
+	spin      spinner.Model
+	list      *pickList
+	form      form
+	checkout  *source.Checkout
+	upstream  *skill.Skill
+	identical bool
+	result    lock.Entry
+	err       error
 }
 
 func newAdoptScreen(screenEnv *env, installer *install.Installer, found install.Found) *adoptScreen {
-	return &adoptScreen{env: screenEnv, in: installer, found: found, spin: newSpinner(), form: newSourceRefForm()}
+	return &adoptScreen{env: screenEnv, installer: installer, found: found, spin: newSpinner(), form: newSourceRefForm()}
 }
 
 func (s *adoptScreen) Title() string { return "Manage " + s.found.Name }
@@ -92,8 +92,8 @@ func (s *adoptScreen) Help() string {
 func (s *adoptScreen) Init() tea.Cmd {
 	s.step = adoptFinding
 	// A new Resolver each time, so going back looks at the files again.
-	s.res = s.env.app.NewResolver()
-	screenEnv, found, resolver := s.env, s.found, s.res
+	s.resolver = s.env.app.NewResolver()
+	screenEnv, found, resolver := s.env, s.found, s.resolver
 	return tea.Batch(s.spin.Tick, async(s, func() tea.Msg {
 		candidates, err := resolver.Candidates(screenEnv.ctx, found)
 		return candidatesMsg{candidates, err}
@@ -107,11 +107,11 @@ func (s *adoptScreen) sourceList(candidates []app.Candidate) {
 		if candidate.Identical {
 			badge = "identical"
 		}
-		desc := candidate.Entry.Path
+		description := candidate.Entry.Path
 		if candidate.Entry.Version != "" {
-			desc += " • " + versionBadge(candidate.Entry.Version)
+			description += " • " + versionBadge(candidate.Entry.Version)
 		}
-		items = append(items, pickItem{Title: candidate.Entry.Repo.Name, Badge: badge, Desc: desc, Value: candidate})
+		items = append(items, pickItem{Title: candidate.Entry.Repo.Name, Badge: badge, Desc: description, Value: candidate})
 	}
 	items = append(items,
 		pickItem{Title: "Other repository…", Desc: "Enter the repository this skill came from", Value: otherRepo{}},
@@ -120,21 +120,21 @@ func (s *adoptScreen) sourceList(candidates []app.Candidate) {
 	s.list = newPickList(items, false)
 }
 
-func (s *adoptScreen) loadUpstream(src, ref, path string) tea.Cmd {
+func (s *adoptScreen) loadUpstream(sourceURL, ref, path string) tea.Cmd {
 	s.step, s.err = adoptLoading, nil
-	screenEnv, name, resolver, local := s.env, s.found.Name, s.res, s.found.Dirs[0]
+	screenEnv, name, resolver, local := s.env, s.found.Name, s.resolver, s.found.Dirs[0]
 	return tea.Batch(s.spin.Tick, async(s, func() tea.Msg {
 		if path == "" {
 			// Unknown location: list the repository so the user can pick.
-			checkout, skills, err := resolver.Load(screenEnv.ctx, src, ref)
-			return upstreamMsg{co: checkout, skills: skills, err: err}
+			checkout, skills, err := resolver.Load(screenEnv.ctx, sourceURL, ref)
+			return upstreamMsg{checkout: checkout, skills: skills, err: err}
 		}
 		// Reuses the repository and hashes from Init when they are known.
-		checkout, upstream, err := resolver.Upstream(screenEnv.ctx, src, ref, path, name)
+		checkout, upstream, err := resolver.Upstream(screenEnv.ctx, sourceURL, ref, path, name)
 		if err != nil {
 			return upstreamMsg{err: err}
 		}
-		return upstreamMsg{co: checkout, up: upstream, ident: resolver.Identical(upstream.Dir, local)}
+		return upstreamMsg{checkout: checkout, upstream: upstream, identical: resolver.Identical(upstream.Dir, local)}
 	}))
 }
 
@@ -142,19 +142,19 @@ func (s *adoptScreen) loadUpstream(src, ref, path string) tea.Cmd {
 // local copy in the background, then continues like loadUpstream.
 func (s *adoptScreen) pickUpstream(checkout *source.Checkout, upstream *skill.Skill) tea.Cmd {
 	s.step, s.err = adoptLoading, nil
-	resolver, local := s.res, s.found.Dirs[0]
+	resolver, local := s.resolver, s.found.Dirs[0]
 	return tea.Batch(s.spin.Tick, async(s, func() tea.Msg {
-		return upstreamMsg{co: checkout, up: upstream, ident: resolver.Identical(upstream.Dir, local)}
+		return upstreamMsg{checkout: checkout, upstream: upstream, identical: resolver.Identical(upstream.Dir, local)}
 	}))
 }
 
-func (s *adoptScreen) chooseUpstream(checkout *source.Checkout, upstream *skill.Skill, ident bool) {
-	s.co, s.up, s.ident = checkout, upstream, ident
-	s.list = newPickList(trackingOptions(*upstream, func(tracking lock.Tracking) string { return adoptTrackingDesc(tracking, s.found, upstream) }), false)
+func (s *adoptScreen) chooseUpstream(checkout *source.Checkout, upstream *skill.Skill, identical bool) {
+	s.checkout, s.upstream, s.identical = checkout, upstream, identical
+	s.list = newPickList(trackingOptions(*upstream, func(tracking lock.Tracking) string { return adoptTrackingDescription(tracking, s.found, upstream) }), false)
 	s.step = adoptTracking
 }
 
-func adoptTrackingDesc(tracking lock.Tracking, found install.Found, upstream *skill.Skill) string {
+func adoptTrackingDescription(tracking lock.Tracking, found install.Found, upstream *skill.Skill) string {
 	switch tracking {
 	case lock.TrackVersion:
 		local := found.Version
@@ -168,11 +168,11 @@ func adoptTrackingDesc(tracking lock.Tracking, found install.Found, upstream *sk
 	return "Record the source but never check for updates"
 }
 
-func (s *adoptScreen) adopt(req install.AdoptRequest) tea.Cmd {
+func (s *adoptScreen) adopt(request install.AdoptRequest) tea.Cmd {
 	s.step = adoptLoading
-	installer := s.in
+	installer := s.installer
 	return async(s, func() tea.Msg {
-		entry, err := installer.Adopt(req)
+		entry, err := installer.Adopt(request)
 		if err == nil {
 			if err = installer.Lock.Save(); err != nil && !errors.Is(err, lock.ErrNotShared) {
 				// Undo, so that a later save does not record it anyway.
@@ -190,22 +190,22 @@ func (s *adoptScreen) Update(msg tea.Msg) tea.Cmd {
 	case candidatesMsg:
 		// Index errors are not fatal: the user can still enter a source.
 		s.err = msg.err
-		s.sourceList(msg.cands)
+		s.sourceList(msg.candidates)
 		s.step = adoptSource
 		return nil
 	case upstreamMsg:
 		if msg.err != nil {
 			s.err = msg.err
 			// The Resolver remembers the failure; let a retry fetch again.
-			s.res = s.env.app.NewResolver()
+			s.resolver = s.env.app.NewResolver()
 			s.step = adoptOther
 			return s.form.Focus()
 		}
-		if msg.up != nil {
-			s.chooseUpstream(msg.co, msg.up, msg.ident)
+		if msg.upstream != nil {
+			s.chooseUpstream(msg.checkout, msg.upstream, msg.identical)
 			return nil
 		}
-		s.co = msg.co
+		s.checkout = msg.checkout
 		items := make([]pickItem, 0, len(msg.skills))
 		for _, candidate := range msg.skills {
 			items = append(items, pickItem{Title: candidate.Name, Desc: withLicense(candidate.Path+" • "+candidate.Description, candidate.License.Label()), Badge: versionBadge(candidate.Version), Value: candidate})
@@ -293,13 +293,13 @@ func (s *adoptScreen) otherKey(key tea.KeyMsg) tea.Cmd {
 		return nil
 	case "enter":
 		// Normalize trims the source, but quotes it untrimmed in errors.
-		src, err := source.Normalize(s.form.inputs[0].Value())
+		sourceURL, err := source.Normalize(s.form.inputs[0].Value())
 		if err != nil {
 			s.err = err
 			return nil
 		}
 		s.form.Blur()
-		return s.loadUpstream(src, s.form.value(1), "")
+		return s.loadUpstream(sourceURL, s.form.value(1), "")
 	}
 	return s.form.Update(key)
 }
@@ -319,7 +319,7 @@ func (s *adoptScreen) pickSkillKey(key tea.KeyMsg) tea.Cmd {
 			return nil
 		}
 		picked := item.Value.(skill.Skill)
-		return s.pickUpstream(s.co, &picked)
+		return s.pickUpstream(s.checkout, &picked)
 	}
 	return nil
 }
@@ -337,7 +337,7 @@ func (s *adoptScreen) trackingKey(key tea.KeyMsg) tea.Cmd {
 		if !ok {
 			return nil
 		}
-		return s.adopt(install.AdoptRequest{Found: s.found, Checkout: s.co, Upstream: s.up, Tracking: item.Value.(lock.Tracking)})
+		return s.adopt(install.AdoptRequest{Found: s.found, Checkout: s.checkout, Upstream: s.upstream, Tracking: item.Value.(lock.Tracking)})
 	}
 	return nil
 }
@@ -359,14 +359,14 @@ func (s *adoptScreen) View() string {
 	case adoptOther:
 		builder.WriteString(s.form.fields())
 	case adoptPickSkill:
-		fmt.Fprintf(&builder, "Which skill in %s is it?\n\n", source.DisplayName(s.co.URL))
+		fmt.Fprintf(&builder, "Which skill in %s is it?\n\n", source.DisplayName(s.checkout.URL))
 		builder.WriteString(s.list.View(s.env.bodyWidth(), listHeight-2))
 	case adoptTracking:
 		note := warnStyle.Render("Your copy differs from upstream; check for updates to get the upstream version.")
-		if s.ident {
+		if s.identical {
 			note = okStyle.Render("Your copy is identical to upstream.")
 		}
-		fmt.Fprintf(&builder, "Source: %s (%s)\n%s\n\nHow should updates be tracked?\n\n", source.DisplayName(s.co.URL), s.up.Path, note)
+		fmt.Fprintf(&builder, "Source: %s (%s)\n%s\n\nHow should updates be tracked?\n\n", source.DisplayName(s.checkout.URL), s.upstream.Path, note)
 		builder.WriteString(s.list.View(s.env.bodyWidth(), listHeight-5))
 	case adoptDone:
 		if s.err == nil {
@@ -400,7 +400,7 @@ type (
 	// adoptPlan is how one skill will be adopted. Unresolved plans have no
 	// source yet; reason says why.
 	adoptPlan struct {
-		req      install.AdoptRequest
+		request  install.AdoptRequest
 		resolved bool
 		reason   string
 	}
@@ -422,22 +422,22 @@ const (
 )
 
 type adoptManyScreen struct {
-	env     *env
-	in      *install.Installer
-	found   []install.Found
-	step    adoptManyStep
-	spin    spinner.Model
-	list    *pickList
-	plans   []adoptPlan
-	entries []lock.Entry
-	errs    []error
-	queue   []install.Found // skills still needing a source
-	current *install.Found  // skill open in adoptScreen during the walk
-	cancel  context.CancelFunc
+	env       *env
+	installer *install.Installer
+	found     []install.Found
+	step      adoptManyStep
+	spin      spinner.Model
+	list      *pickList
+	plans     []adoptPlan
+	entries   []lock.Entry
+	errs      []error
+	queue     []install.Found // skills still needing a source
+	current   *install.Found  // skill open in adoptScreen during the walk
+	cancel    context.CancelFunc
 }
 
 func newAdoptManyScreen(screenEnv *env, installer *install.Installer, found []install.Found) *adoptManyScreen {
-	return &adoptManyScreen{env: screenEnv, in: installer, found: found, spin: newSpinner()}
+	return &adoptManyScreen{env: screenEnv, installer: installer, found: found, spin: newSpinner()}
 }
 
 func (s *adoptManyScreen) Title() string { return fmt.Sprintf("Manage %d skills", len(s.found)) }
@@ -469,11 +469,11 @@ func (s *adoptManyScreen) Init() tea.Cmd {
 		}
 		plans := make([]adoptPlan, len(found))
 		for i, result := range results {
-			plans[i] = adoptPlan{req: install.AdoptRequest{Found: found[i]}}
+			plans[i] = adoptPlan{request: install.AdoptRequest{Found: found[i]}}
 			if result.Err != nil {
 				plans[i].reason = result.Err.Error()
 			} else {
-				plans[i].req, plans[i].resolved = result.Req, true
+				plans[i].request, plans[i].resolved = result.Req, true
 			}
 		}
 		return plansMsg{plans}
@@ -489,7 +489,7 @@ func (s *adoptManyScreen) Resume() tea.Cmd {
 	}
 	found := *s.current
 	s.current = nil
-	entry, ok := s.in.Lock.Get(found.Name)
+	entry, ok := s.installer.Lock.Get(found.Name)
 	if !ok {
 		s.queue = append(s.queue, found)
 		return nil
@@ -505,16 +505,16 @@ func (s *adoptManyScreen) next() tea.Cmd {
 	found := s.queue[0]
 	s.queue = s.queue[1:]
 	s.current = &found
-	return push(newAdoptScreen(s.env, s.in, found))
+	return push(newAdoptScreen(s.env, s.installer, found))
 }
 
 func (s *adoptManyScreen) reviewList() {
 	items := make([]pickItem, 0, len(s.plans))
 	for _, plan := range s.plans {
-		item := pickItem{Title: plan.req.Found.Name, Badge: "needs a source", Desc: plan.reason}
+		item := pickItem{Title: plan.request.Found.Name, Badge: "needs a source", Desc: plan.reason}
 		if plan.resolved {
 			item.Badge = "identical"
-			item.Desc = "from " + source.DisplayName(plan.req.Checkout.URL) + " • " + trackingLabel(plan.req.Tracking)
+			item.Desc = "from " + source.DisplayName(plan.request.Checkout.URL) + " • " + trackingLabel(plan.request.Tracking)
 		}
 		items = append(items, item)
 	}
@@ -530,14 +530,14 @@ func (s *adoptManyScreen) adopt(local bool) tea.Cmd {
 	for _, plan := range s.plans {
 		switch {
 		case plan.resolved:
-			requests = append(requests, plan.req)
+			requests = append(requests, plan.request)
 		case local:
-			requests = append(requests, install.AdoptRequest{Found: plan.req.Found})
+			requests = append(requests, install.AdoptRequest{Found: plan.request.Found})
 		default:
-			s.queue = append(s.queue, plan.req.Found)
+			s.queue = append(s.queue, plan.request.Found)
 		}
 	}
-	installer := s.in
+	installer := s.installer
 	return tea.Batch(s.spin.Tick, async(s, func() tea.Msg {
 		entries, errs, err := installer.AdoptAll(requests)
 		if err != nil {

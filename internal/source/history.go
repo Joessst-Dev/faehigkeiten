@@ -43,17 +43,17 @@ type history struct {
 }
 
 // Versions lists the versions of the skill at the slash-separated path in the
-// branch or tag ref of src, newest first. Every version maps to the newest
-// commit that still declared it, so fixes made without a version bump are
-// included. Commits without a parseable version are skipped. With refresh,
+// branch or tag ref of sourceURL, newest first. Every version maps to the
+// newest commit that still declared it, so fixes made without a version bump
+// are included. Commits without a parseable version are skipped. With refresh,
 // the cached history is updated first; if that fails, the cached history is
 // used.
-func (m *Manager) Versions(ctx context.Context, src, ref, skillPath string, refresh bool) ([]Version, error) {
-	src, err := Normalize(src)
+func (m *Manager) Versions(ctx context.Context, sourceURL, ref, skillPath string, refresh bool) ([]Version, error) {
+	sourceURL, err := Normalize(sourceURL)
 	if err != nil {
 		return nil, err
 	}
-	repoHistory, unlock, err := m.history(ctx, src, ref, refresh, false)
+	repoHistory, unlock, err := m.history(ctx, sourceURL, ref, refresh, false)
 	if err != nil {
 		return nil, err
 	}
@@ -61,58 +61,58 @@ func (m *Manager) Versions(ctx context.Context, src, ref, skillPath string, refr
 	return repoHistory.versions(skillPath)
 }
 
-// FetchCommit makes the skill at the slash-separated path skillPath of
-// commit in the branch or tag ref of src available on disk. Only the skill's
+// FetchCommit makes the skill at the slash-separated path skillPath of commit
+// in the branch or tag ref of sourceURL available on disk. Only the skill's
 // directory is written, once per commit and skill, into a cache directory that
 // is reused afterwards; the returned checkout's Dir is the repository root of
 // that tree. Symbolic links are not written.
-func (m *Manager) FetchCommit(ctx context.Context, src, ref, commit, skillPath string) (*Checkout, error) {
-	src, err := Normalize(src)
+func (m *Manager) FetchCommit(ctx context.Context, sourceURL, ref, commit, skillPath string) (*Checkout, error) {
+	sourceURL, err := Normalize(sourceURL)
 	if err != nil {
 		return nil, err
 	}
 	if !plumbing.IsHash(commit) {
 		return nil, fmt.Errorf("invalid commit %q", commit)
 	}
-	dir := m.cachePath(src, commit+":"+skillPath+":licenses")
+	dir := m.cachePath(sourceURL, commit+":"+skillPath+":licenses")
 	// Trees cached under the old key lack the repository's license files.
 	// They are replaced, but still used when the history is unavailable.
-	legacy := m.cachePath(src, commit+":"+skillPath)
-	remote := !IsLocal(src) && ref != ""
+	legacy := m.cachePath(sourceURL, commit+":"+skillPath)
+	remote := !IsLocal(sourceURL) && ref != ""
 	if remote {
 		// Cached trees need no history; only the ref has to be known.
 		if _, err := os.Stat(dir); err == nil {
 			os.RemoveAll(legacy)
-			return &Checkout{URL: src, Ref: ref, Commit: commit, Dir: dir}, nil
+			return &Checkout{URL: sourceURL, Ref: ref, Commit: commit, Dir: dir}, nil
 		}
 	}
-	repoHistory, unlock, err := m.history(ctx, src, ref, false, true)
+	repoHistory, unlock, err := m.history(ctx, sourceURL, ref, false, true)
 	if err != nil {
 		if _, statErr := os.Stat(legacy); remote && statErr == nil {
-			return &Checkout{URL: src, Ref: ref, Commit: commit, Dir: legacy}, nil
+			return &Checkout{URL: sourceURL, Ref: ref, Commit: commit, Dir: legacy}, nil
 		}
 		return nil, err
 	}
 	// unlock is replaced when the history is refreshed below.
 	defer func() { unlock() }()
-	checkout := &Checkout{URL: src, Ref: repoHistory.ref, Commit: commit, Dir: filepath.Join(dir, filepath.FromSlash(repoHistory.prefix))}
+	checkout := &Checkout{URL: sourceURL, Ref: repoHistory.ref, Commit: commit, Dir: filepath.Join(dir, filepath.FromSlash(repoHistory.prefix))}
 	if _, err := os.Stat(dir); err == nil {
 		os.RemoveAll(legacy)
 		return checkout, nil
 	}
 	commitObject, err := repoHistory.repo.CommitObject(plumbing.NewHash(commit))
-	if errors.Is(err, plumbing.ErrObjectNotFound) && !IsLocal(src) {
+	if errors.Is(err, plumbing.ErrObjectNotFound) && !IsLocal(sourceURL) {
 		// The commit may be newer than the cached history.
 		unlock()
 		unlock = func() {}
-		if repoHistory, unlock, err = m.history(ctx, src, ref, true, true); err != nil {
+		if repoHistory, unlock, err = m.history(ctx, sourceURL, ref, true, true); err != nil {
 			unlock = func() {}
 			return nil, err
 		}
 		commitObject, err = repoHistory.repo.CommitObject(plumbing.NewHash(commit))
 	}
 	if err != nil {
-		return nil, fmt.Errorf("commit %s of %s: %w", commit, DisplayName(src), err)
+		return nil, fmt.Errorf("commit %s of %s: %w", commit, DisplayName(sourceURL), err)
 	}
 	if err := writeTree(commitObject, path.Join(repoHistory.prefix, skillPath), repoHistory.prefix, dir); err != nil {
 		return nil, err
@@ -126,16 +126,16 @@ func (m *Manager) FetchCommit(ctx context.Context, src, ref, commit, skillPath s
 // when refresh is set. Callers that only read known commits pass anyBranch,
 // so local repositories may have another branch checked out. The returned
 // function releases the clone.
-func (m *Manager) history(ctx context.Context, src, ref string, refresh, anyBranch bool) (*history, func(), error) {
-	if IsLocal(src) {
-		repoHistory, err := localHistory(src, ref, anyBranch)
+func (m *Manager) history(ctx context.Context, sourceURL, ref string, refresh, anyBranch bool) (*history, func(), error) {
+	if IsLocal(sourceURL) {
+		repoHistory, err := localHistory(sourceURL, ref, anyBranch)
 		return repoHistory, func() {}, err
 	}
-	dir := m.cachePath(src, ref) + ".history"
+	dir := m.cachePath(sourceURL, ref) + ".history"
 	if ref != "" {
 		// Pins record the branch they got (e.g. "main") even when they read
 		// the default branch; reuse that history instead of cloning it again.
-		defaultDir := m.cachePath(src, "") + ".history"
+		defaultDir := m.cachePath(sourceURL, "") + ".history"
 		unlockDefault := m.lock(defaultDir)
 		if defaultHistory, err := openHistory(defaultDir, ""); err == nil && defaultHistory.ref == ref {
 			dir = defaultDir
@@ -147,14 +147,14 @@ func (m *Manager) history(ctx context.Context, src, ref string, refresh, anyBran
 	if err == nil && refresh {
 		if err := fetchHistory(ctx, repoHistory.repo); isAuthErr(err) {
 			unlock()
-			return nil, nil, fmt.Errorf("update %s: %w", src, err)
+			return nil, nil, fmt.Errorf("update %s: %w", sourceURL, err)
 		}
 		// Other failures (e.g. being offline) keep the cached history; a
 		// fresh clone would most likely fail the same way.
 	}
 	if err != nil {
 		// Missing or broken; clone it again.
-		if err := cloneInto(ctx, src, ref, dir, true, 0); err != nil {
+		if err := cloneInto(ctx, sourceURL, ref, dir, true, 0); err != nil {
 			unlock()
 			return nil, nil, err
 		}
@@ -191,19 +191,19 @@ func fetchHistory(ctx context.Context, repo *git.Repository) error {
 	return fetchRefSpec(ctx, repo, "+"+head.Name().String()+":"+head.Name().String(), 0)
 }
 
-// localHistory opens the repository containing the local directory src.
+// localHistory opens the repository containing the local directory sourceURL.
 // Unless anyBranch is set, ref must be its checked-out branch.
-func localHistory(src, ref string, anyBranch bool) (*history, error) {
-	repo, err := git.PlainOpenWithOptions(src, &git.PlainOpenOptions{DetectDotGit: true})
+func localHistory(sourceURL, ref string, anyBranch bool) (*history, error) {
+	repo, err := git.PlainOpenWithOptions(sourceURL, &git.PlainOpenOptions{DetectDotGit: true})
 	if err != nil {
-		return nil, fmt.Errorf("%s is not a git repository, so it has no version history", src)
+		return nil, fmt.Errorf("%s is not a git repository, so it has no version history", sourceURL)
 	}
 	head, err := repo.Head()
 	if err != nil {
 		return nil, err
 	}
 	if ref != "" && ref != head.Name().Short() && !anyBranch {
-		return nil, fmt.Errorf("%s has %s checked out, not %s", src, head.Name().Short(), ref)
+		return nil, fmt.Errorf("%s has %s checked out, not %s", sourceURL, head.Name().Short(), ref)
 	}
 	worktree, err := repo.Worktree()
 	if err != nil {
@@ -213,11 +213,11 @@ func localHistory(src, ref string, anyBranch bool) (*history, error) {
 	if err != nil {
 		return nil, err
 	}
-	dir, err := filepath.EvalSymlinks(src)
+	dir, err := filepath.EvalSymlinks(sourceURL)
 	if err != nil {
 		return nil, err
 	}
-	rel, err := filepath.Rel(root, dir)
+	relativePath, err := filepath.Rel(root, dir)
 	if err != nil {
 		return nil, err
 	}
@@ -225,8 +225,8 @@ func localHistory(src, ref string, anyBranch bool) (*history, error) {
 	if ref != "" {
 		repoHistory.ref = ref
 	}
-	if rel != "." {
-		repoHistory.prefix = filepath.ToSlash(rel)
+	if relativePath != "." {
+		repoHistory.prefix = filepath.ToSlash(relativePath)
 	}
 	return repoHistory, nil
 }
@@ -245,7 +245,7 @@ func (h *history) versions(skillPath string) ([]Version, error) {
 	if tipCommit, err := h.repo.CommitObject(head.Hash()); err == nil {
 		tip = fileVersion(tipCommit, file)
 	}
-	iter, err := h.repo.Log(&git.LogOptions{
+	commits, err := h.repo.Log(&git.LogOptions{
 		From: head.Hash(),
 		// Newest first also across merges, so every version maps to its
 		// newest commit.
@@ -257,11 +257,11 @@ func (h *history) versions(skillPath string) ([]Version, error) {
 	if err != nil {
 		return nil, err
 	}
-	defer iter.Close()
+	defer commits.Close()
 
 	var out []Version
 	seen := map[string]bool{}
-	err = iter.ForEach(func(commit *object.Commit) error {
+	err = commits.ForEach(func(commit *object.Commit) error {
 		version := fileVersion(commit, file)
 		if version == "" || seen[version] {
 			return nil
@@ -294,23 +294,23 @@ func fileVersion(commit *object.Commit, file string) string {
 	return parsed.Version
 }
 
-// writeTree writes the files below the slash-separated directory sub of
+// writeTree writes the files below the slash-separated directory subtree of
 // commit ("" or "." for all) into dir, keeping their paths relative to the
 // repository root. The license files directly in the directory licenses are
 // written too, so the license of a skill without its own can be found. The
 // directory is created atomically.
-func writeTree(commit *object.Commit, sub, licenses, dir string) error {
+func writeTree(commit *object.Commit, subtree, licenses, dir string) error {
 	root, err := commit.Tree()
 	if err != nil {
 		return err
 	}
 	tree := root
-	if sub = path.Clean(sub); sub == "." {
-		sub = ""
+	if subtree = path.Clean(subtree); subtree == "." {
+		subtree = ""
 	}
-	if sub != "" {
-		if tree, err = tree.Tree(sub); err != nil {
-			return fmt.Errorf("%s at commit %s: %w", sub, commit.Hash, err)
+	if subtree != "" {
+		if tree, err = tree.Tree(subtree); err != nil {
+			return fmt.Errorf("%s at commit %s: %w", subtree, commit.Hash, err)
 		}
 	}
 	if err := os.MkdirAll(filepath.Dir(dir), 0o755); err != nil {
@@ -326,7 +326,7 @@ func writeTree(commit *object.Commit, sub, licenses, dir string) error {
 			// Symlinks could point anywhere and are not installed anyway.
 			return nil
 		}
-		name := path.Join(sub, file.Name)
+		name := path.Join(subtree, file.Name)
 		if !filepath.IsLocal(filepath.FromSlash(name)) {
 			return fmt.Errorf("refusing unsafe path %q in commit %s", name, commit.Hash)
 		}
@@ -335,7 +335,7 @@ func writeTree(commit *object.Commit, sub, licenses, dir string) error {
 	if err != nil {
 		return err
 	}
-	if licenses = path.Clean(licenses); licenses != path.Clean(sub) {
+	if licenses = path.Clean(licenses); licenses != path.Clean(subtree) {
 		if err := writeLicenses(commit, root, licenses, tempDir); err != nil {
 			return err
 		}
@@ -387,16 +387,16 @@ func writeBlob(file *object.File, target string) error {
 	if err := os.MkdirAll(filepath.Dir(target), 0o755); err != nil {
 		return err
 	}
-	perm := os.FileMode(0o644)
+	mode := os.FileMode(0o644)
 	if file.Mode == filemode.Executable {
-		perm = 0o755
+		mode = 0o755
 	}
 	reader, err := file.Reader()
 	if err != nil {
 		return err
 	}
 	defer reader.Close()
-	out, err := os.OpenFile(target, os.O_WRONLY|os.O_CREATE|os.O_EXCL, perm)
+	out, err := os.OpenFile(target, os.O_WRONLY|os.O_CREATE|os.O_EXCL, mode)
 	if err != nil {
 		return err
 	}

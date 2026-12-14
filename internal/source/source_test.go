@@ -68,9 +68,9 @@ var _ = Describe("Normalize", func() {
 	)
 
 	DescribeTable("DisplayName",
-		func(src, want string) {
+		func(sourceURL, want string) {
 			// when
-			name := source.DisplayName(src)
+			name := source.DisplayName(sourceURL)
 
 			// then
 			Expect(name).To(Equal(want))

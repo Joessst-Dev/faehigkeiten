@@ -22,19 +22,19 @@ import (
 
 type fakeFetcher map[string]string
 
-func (f fakeFetcher) Fetch(ctx context.Context, src, _ string, _ bool) (*source.Checkout, error) {
+func (f fakeFetcher) Fetch(ctx context.Context, sourceURL, _ string, _ bool) (*source.Checkout, error) {
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
-	if f["block"] != "" && src == f["block"] {
+	if f["block"] != "" && sourceURL == f["block"] {
 		<-ctx.Done()
 		return nil, ctx.Err()
 	}
-	dir, ok := f[src]
+	dir, ok := f[sourceURL]
 	if !ok {
 		return nil, errors.New("unreachable")
 	}
-	return &source.Checkout{URL: src, Dir: dir}, nil
+	return &source.Checkout{URL: sourceURL, Dir: dir}, nil
 }
 
 var _ = Describe("Repos", func() {
@@ -885,22 +885,22 @@ type countingFetcher struct {
 	refreshed int
 }
 
-func (c *countingFetcher) Fetch(ctx context.Context, src, ref string, refresh bool) (*source.Checkout, error) {
+func (c *countingFetcher) Fetch(ctx context.Context, sourceURL, ref string, refresh bool) (*source.Checkout, error) {
 	c.mu.Lock()
-	c.calls[src]++
+	c.calls[sourceURL]++
 	if refresh {
 		c.refreshed++
 	}
 	gate := c.gate
 	c.mu.Unlock()
-	if gate != nil && src == c.gateURL {
+	if gate != nil && sourceURL == c.gateURL {
 		select {
 		case <-gate:
 		case <-ctx.Done():
 			return nil, ctx.Err()
 		}
 	}
-	return c.dirs.Fetch(ctx, src, ref, refresh)
+	return c.dirs.Fetch(ctx, sourceURL, ref, refresh)
 }
 
 func (c *countingFetcher) count() map[string]int {

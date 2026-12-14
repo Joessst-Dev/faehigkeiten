@@ -34,9 +34,9 @@ var _ = Describe("TreeHash", func() {
 		Expect(err).NotTo(HaveOccurred())
 		root, err := commit.Tree()
 		Expect(err).NotTo(HaveOccurred())
-		sub, err := root.Tree("skills/pdf")
+		subtree, err := root.Tree("skills/pdf")
 		Expect(err).NotTo(HaveOccurred())
-		rootHash, skillHash = root.Hash.String(), sub.Hash.String()
+		rootHash, skillHash = root.Hash.String(), subtree.Hash.String()
 
 		manager = source.NewManager(GinkgoT().TempDir())
 		checkout, err = manager.Fetch(context.Background(), testutil.FileURL(origin), "", false)

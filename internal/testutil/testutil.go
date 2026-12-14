@@ -18,8 +18,8 @@ import (
 
 // WriteFiles creates every file in files (slash-separated relative path → content) below root.
 func WriteFiles(root string, files map[string]string) error {
-	for rel, content := range files {
-		path := filepath.Join(root, filepath.FromSlash(rel))
+	for relativePath, content := range files {
+		path := filepath.Join(root, filepath.FromSlash(relativePath))
 		if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
 			return err
 		}

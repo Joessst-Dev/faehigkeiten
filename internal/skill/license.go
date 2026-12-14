@@ -165,11 +165,11 @@ func declaredLicenseFile(candidates []foundLicense, root, declared string) strin
 // relativeLicenseFile returns file slash-separated and relative to root, or ""
 // when it is not below root.
 func relativeLicenseFile(root, file string) string {
-	rel, err := filepath.Rel(root, file)
-	if err != nil || !filepath.IsLocal(rel) {
+	relativePath, err := filepath.Rel(root, file)
+	if err != nil || !filepath.IsLocal(relativePath) {
 		return ""
 	}
-	return filepath.ToSlash(rel)
+	return filepath.ToSlash(relativePath)
 }
 
 // namedFile returns the file in dir that the license field names, as in

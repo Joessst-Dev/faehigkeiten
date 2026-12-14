@@ -3,12 +3,12 @@ package app
 import "context"
 
 // Counts reports how many repositories r loaded and directories it hashed.
-func (r *Resolver) Counts() (loads, hashes int) { return r.src.loads.len(), r.hashes.len() }
+func (r *Resolver) Counts() (loads, hashes int) { return r.sources.loads.len(), r.hashes.len() }
 
 func (c *memo[V]) len() int {
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	return len(c.m)
+	return len(c.entries)
 }
 
 // Memo exposes the Resolver's cache to tests.

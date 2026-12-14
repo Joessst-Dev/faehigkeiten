@@ -205,7 +205,7 @@ func (f *EditableBundleFile) toMulti() error {
 	oldTop := f.top()
 	bundle := &yaml.Node{Kind: yaml.MappingNode, Tag: "!!map", Content: oldTop.Content}
 	if nameKey, _ := mapGet(bundle, "name"); nameKey == nil {
-		bundle.Content = append([]*yaml.Node{strNode("name"), strNode(file.Bundles[0].Name)}, bundle.Content...)
+		bundle.Content = append([]*yaml.Node{stringNode("name"), stringNode(file.Bundles[0].Name)}, bundle.Content...)
 	}
 	top := mappingNode()
 	top.HeadComment, top.FootComment = oldTop.HeadComment, oldTop.FootComment
@@ -294,7 +294,7 @@ func setBundleNodeName(node *yaml.Node, name string) {
 		nameValue.Value, nameValue.Tag, nameValue.Style = name, "!!str", 0
 		return
 	}
-	node.Content = append([]*yaml.Node{strNode("name"), strNode(name)}, node.Content...)
+	node.Content = append([]*yaml.Node{stringNode("name"), stringNode(name)}, node.Content...)
 }
 
 // renameExtendsRefs renames the parent oldName to newName in the bundles of
@@ -379,7 +379,7 @@ func setList[T any](bundleNode *yaml.Node, key string, items []T) error {
 	if skillsIndex := mapIndex(bundleNode, "skills"); skillsIndex >= 0 {
 		position = skillsIndex
 	}
-	bundleNode.Content = slices.Insert(bundleNode.Content, position, strNode(key), sequence)
+	bundleNode.Content = slices.Insert(bundleNode.Content, position, stringNode(key), sequence)
 	return nil
 }
 
@@ -403,7 +403,7 @@ func (f *EditableBundleFile) SetDescription(name, description string) error {
 	if nameIndex := mapIndex(node, "name"); nameIndex >= 0 {
 		position = nameIndex + 2
 	}
-	node.Content = slices.Insert(node.Content, position, strNode("description"), strNode(description))
+	node.Content = slices.Insert(node.Content, position, stringNode("description"), stringNode(description))
 	return nil
 }
 
@@ -596,9 +596,9 @@ func ValidateSkillName(name string) error {
 // newBundleNode returns the node of a bundle without skills.
 func newBundleNode(name, description string) *yaml.Node {
 	node := mappingNode()
-	mapSet(node, "name", strNode(name))
+	mapSet(node, "name", stringNode(name))
 	if description != "" {
-		mapSet(node, "description", strNode(description))
+		mapSet(node, "description", stringNode(description))
 	}
 	mapSet(node, "skills", &yaml.Node{Kind: yaml.SequenceNode, Tag: "!!seq", Style: yaml.FlowStyle})
 	return node
@@ -616,7 +616,7 @@ func setSkillNode(node *yaml.Node, skill BundleSkill) {
 			mapDelete(node, key)
 			return
 		}
-		mapSet(node, key, strNode(value))
+		mapSet(node, key, stringNode(value))
 	}
 	set("name", skill.Name)
 	set(urlKey, skill.URL)
@@ -627,7 +627,7 @@ func setSkillNode(node *yaml.Node, skill BundleSkill) {
 
 func mappingNode() *yaml.Node { return &yaml.Node{Kind: yaml.MappingNode, Tag: "!!map"} }
 
-func strNode(value string) *yaml.Node {
+func stringNode(value string) *yaml.Node {
 	return &yaml.Node{Kind: yaml.ScalarNode, Tag: "!!str", Value: value}
 }
 
@@ -654,7 +654,7 @@ func mapGet(mapping *yaml.Node, key string) (keyNode, valueNode *yaml.Node) {
 func mapSet(mapping *yaml.Node, key string, value *yaml.Node) {
 	_, current := mapGet(mapping, key)
 	if current == nil {
-		mapping.Content = append(mapping.Content, strNode(key), value)
+		mapping.Content = append(mapping.Content, stringNode(key), value)
 		return
 	}
 	if current.Kind == yaml.ScalarNode && value.Kind == yaml.ScalarNode {

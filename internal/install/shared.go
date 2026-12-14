@@ -34,7 +34,7 @@ type Shared struct {
 	// Notes describes changes the sync made that the user should know of.
 	Notes []string
 
-	in         *Installer
+	installer  *Installer
 	treeHashes map[string]string
 }
 
@@ -66,7 +66,7 @@ func (in *Installer) AttachShared(path string, defaults []string) (*Shared, erro
 	if err != nil {
 		return nil, err
 	}
-	shared := &Shared{Path: path, Kind: kind, in: in, treeHashes: map[string]string{}}
+	shared := &Shared{Path: path, Kind: kind, installer: in, treeHashes: map[string]string{}}
 	sharedFile.Upgrade(in.Target.ProjectRoot)
 	shared.sync(sharedFile, defaults)
 	in.Shared = shared
@@ -76,7 +76,7 @@ func (in *Installer) AttachShared(path string, defaults []string) (*Shared, erro
 
 func (sh *Shared) base() string {
 	if sh.Kind == skillslock.Project {
-		return sh.in.Target.ProjectRoot
+		return sh.installer.Target.ProjectRoot
 	}
 	return ""
 }
@@ -85,7 +85,7 @@ func (sh *Shared) base() string {
 // takes from sharedFile are not recorded as changed, so sharedFile is only
 // written for skills faehigkeiten changes.
 func (sh *Shared) sync(sharedFile *skillslock.File, defaults []string) {
-	installer := sh.in
+	installer := sh.installer
 	installer.Lock.Foreign = nil
 	// Changes an earlier run could not share are newer than the shared
 	// entries: the next save writes them.
@@ -110,7 +110,7 @@ func (sh *Shared) sync(sharedFile *skillslock.File, defaults []string) {
 // lockfile, unless the lockfile has newer changes (unshared) or already
 // records it. unmanaged returns the unmanaged skills by name.
 func (sh *Shared) syncEntry(sharedFile *skillslock.File, name string, unshared bool, unmanaged func() map[string]Found, defaults []string) {
-	installer := sh.in
+	installer := sh.installer
 	recorded, ok := sharedFile.Skills[name]
 	if !ok {
 		installer.Lock.Foreign = append(installer.Lock.Foreign, lock.Foreign{Name: name, Reason: "unreadable entry"})
@@ -121,13 +121,13 @@ func (sh *Shared) syncEntry(sharedFile *skillslock.File, name string, unshared b
 		installer.Lock.Foreign = append(installer.Lock.Foreign, lock.Foreign{Name: name, Source: recorded.Source, Reason: err.Error()})
 		return
 	}
-	prev, managed := installer.Lock.Get(name)
-	if unshared || managed && prev.SkillsLock == entry.SkillsLock {
+	previous, managed := installer.Lock.Get(name)
+	if unshared || managed && previous.SkillsLock == entry.SkillsLock {
 		return
 	}
 	found := unmanaged()
 	if managed {
-		entry = sh.refreshed(prev, entry)
+		entry = sh.refreshed(previous, entry)
 	} else {
 		entry = sh.adopted(entry, found[name], recorded, defaults)
 	}
@@ -141,7 +141,7 @@ func (sh *Shared) syncEntry(sharedFile *skillslock.File, name string, unshared b
 // syncRemoved forgets the skills the skills CLI removed from sharedFile and
 // marks those never shared as changed, so the next save shares them.
 func (sh *Shared) syncRemoved(sharedFile *skillslock.File, unshared map[string]bool) {
-	installer := sh.in
+	installer := sh.installer
 	for _, entry := range slices.Clone(installer.Lock.Skills) {
 		switch {
 		case sharedFile.Has(entry.Name), unshared[entry.Name]:
@@ -177,20 +177,20 @@ func (sh *Shared) entryFor(name string, recorded skillslock.Entry) (lock.Entry, 
 	}, nil
 }
 
-// refreshed applies the source fields of shared to prev, an entry the skills
-// CLI changed since it was synced, and records the installed copy again.
-func (sh *Shared) refreshed(prev, shared lock.Entry) lock.Entry {
-	entry := prev
-	if shared.Source != prev.Source {
+// refreshed applies the source fields of shared to previous, an entry the
+// skills CLI changed since it was synced, and records the installed copy again.
+func (sh *Shared) refreshed(previous, shared lock.Entry) lock.Entry {
+	entry := previous
+	if shared.Source != previous.Source {
 		entry.Bundles = nil // another skill now, as when Install replaces it from another source
 	}
 	entry.Source, entry.Path, entry.Ref, entry.Commit, entry.SkillsLock = shared.Source, shared.Path, shared.Ref, shared.Commit, shared.SkillsLock
-	if entry.Pinned && prev.SkillsLock != "" && entry.Commit != prev.Commit {
+	if entry.Pinned && previous.SkillsLock != "" && entry.Commit != previous.Commit {
 		entry.Pinned = false
 		sh.Notes = append(sh.Notes, fmt.Sprintf("%s was changed with the skills CLI and is no longer pinned", entry.Name))
 	}
 	sh.addCanonical(&entry)
-	dir, err := sh.in.InstalledDir(entry)
+	dir, err := sh.installer.InstalledDir(entry)
 	if err != nil {
 		return entry // missing; restored from the shared entry
 	}
@@ -216,7 +216,7 @@ func (sh *Shared) refreshed(prev, shared lock.Entry) lock.Entry {
 // adopted completes entry, a skill only the shared lockfile records as
 // recorded, from its copies on disk found, if any.
 func (sh *Shared) adopted(entry lock.Entry, found Found, recorded skillslock.Entry, defaults []string) lock.Entry {
-	entry.InstalledAt = sh.in.now()
+	entry.InstalledAt = sh.installer.now()
 	if installedAt, err := time.Parse(time.RFC3339, recorded.InstalledAt); err == nil {
 		entry.InstalledAt = installedAt.UTC().Truncate(time.Second)
 	}
@@ -228,7 +228,7 @@ func (sh *Shared) adopted(entry lock.Entry, found Found, recorded skillslock.Ent
 		sh.addCanonical(&entry)
 		return entry
 	}
-	entry.Agents = sh.in.distinctAgents(found.Agents)
+	entry.Agents = sh.installer.distinctAgents(found.Agents)
 	sh.addCanonical(&entry)
 	if installedSkill, err := skill.LoadDir(found.Dirs[0], found.Dirs[0]); err == nil {
 		entry.Tracking = DefaultAdoptTracking(installedSkill)
@@ -268,11 +268,11 @@ func (sh *Shared) canonicalDir() string {
 	if sh == nil || sh.Kind != skillslock.Project {
 		return ""
 	}
-	canonicalAgent, ok := sh.in.Registry.Get(CanonicalAgent)
+	canonicalAgent, ok := sh.installer.Registry.Get(CanonicalAgent)
 	if !ok {
 		return ""
 	}
-	dir, err := sh.in.Target.dir(canonicalAgent)
+	dir, err := sh.installer.Target.dir(canonicalAgent)
 	if err != nil {
 		return ""
 	}
@@ -286,11 +286,11 @@ func (sh *Shared) addCanonical(entry *lock.Entry) {
 	if canonical == "" {
 		return
 	}
-	dirs, _ := sh.in.entryDirs(*entry)
+	dirs, _ := sh.installer.entryDirs(*entry)
 	if slices.Contains(dirs, canonical) {
 		return
 	}
-	if exists(filepath.Join(canonical, entry.Name)) || !sh.in.anyCopy(*entry) {
+	if exists(filepath.Join(canonical, entry.Name)) || !sh.installer.anyCopy(*entry) {
 		entry.Agents = append(entry.Agents, CanonicalAgent)
 	}
 }
@@ -302,10 +302,10 @@ func (sh *Shared) withCanonical(agents []agent.Agent) []agent.Agent {
 	if canonical == "" {
 		return agents
 	}
-	if dirs, err := sh.in.Target.Dirs(agents); err == nil && slices.Contains(dirs, canonical) {
+	if dirs, err := sh.installer.Target.Dirs(agents); err == nil && slices.Contains(dirs, canonical) {
 		return agents
 	}
-	canonicalAgent, _ := sh.in.Registry.Get(CanonicalAgent)
+	canonicalAgent, _ := sh.installer.Registry.Get(CanonicalAgent)
 	return append(slices.Clone(agents), canonicalAgent)
 }
 
@@ -336,7 +336,7 @@ func (sh *Shared) save(lockfile *lock.File, changed []string) error {
 	}
 	written := map[string]string{}
 	err := skillslock.Update(sh.Path, sh.Kind, func(sharedFile *skillslock.File) error {
-		sharedFile.Upgrade(sh.in.Target.ProjectRoot)
+		sharedFile.Upgrade(sh.installer.Target.ProjectRoot)
 		sh.writeChanged(sharedFile, lockfile, changed, written)
 		return nil
 	})
@@ -362,7 +362,7 @@ func (sh *Shared) ensureCanonicalCopies(lockfile *lock.File, changed []string) e
 		if !ok || entry.Source == "" {
 			continue
 		}
-		if err := sh.in.EnsureCanonical(entry); err != nil {
+		if err := sh.installer.EnsureCanonical(entry); err != nil {
 			return err
 		}
 	}
@@ -384,30 +384,30 @@ func (sh *Shared) writeChanged(sharedFile *skillslock.File, lockfile *lock.File,
 		if entry.Source == "" {
 			continue // managed without a source, which the skills CLI cannot record
 		}
-		prev, had := sharedFile.Skills[name]
+		previous, had := sharedFile.Skills[name]
 		if !had && sharedFile.Has(name) {
 			continue // an entry faehigkeiten cannot read; leave it alone
 		}
-		updated := sh.sharedEntry(entry, prev, had)
+		updated := sh.sharedEntry(entry, previous, had)
 		sharedFile.Set(name, updated)
 		written[name] = updated.Fingerprint(sh.Kind)
 	}
 }
 
 // sharedEntry returns entry as an entry of the shared lockfile, based on
-// prev, its current entry there if had.
-func (sh *Shared) sharedEntry(entry lock.Entry, prev skillslock.Entry, had bool) skillslock.Entry {
-	updated := prev
-	oldSource, _ := prev.SourceOf(sh.base())
+// previous, its current entry there if had.
+func (sh *Shared) sharedEntry(entry lock.Entry, previous skillslock.Entry, had bool) skillslock.Entry {
+	updated := previous
+	oldSource, _ := previous.SourceOf(sh.base())
 	sameSource := had && oldSource == entry.Source
 	updated.SetSource(entry.Source, sh.base(), sh.Kind)
 	// Without a ref the skills CLI follows the default branch; keep that
 	// rather than recording the branch faehigkeiten resolved it to.
-	if !sameSource || prev.Ref != "" {
+	if !sameSource || previous.Ref != "" {
 		updated.Ref = entry.Ref
 	}
 	updated.Commit = entry.Commit
-	if !sameSource || prev.SkillDir() != entry.Path {
+	if !sameSource || previous.SkillDir() != entry.Path {
 		updated.SkillPath = skillslock.SkillPathFor(entry.Path)
 		updated.SkillName = ""
 	}
@@ -430,8 +430,8 @@ func (sh *Shared) sharedEntry(entry lock.Entry, prev skillslock.Entry, had bool)
 		case recorded:
 		case updated.SourceType == skillslock.TypeLocal && dir != "":
 			hash, _ = skillslock.Hash(dir)
-		case sameSource && prev.Commit == entry.Commit:
-			hash = prev.SkillFolderHash
+		case sameSource && previous.Commit == entry.Commit:
+			hash = previous.SkillFolderHash
 		case sh.TreeHash != nil:
 			// Installed in an earlier run that could not share it.
 			hash = sh.TreeHash(&source.Checkout{URL: entry.Source, Ref: entry.Ref, Commit: entry.Commit}, entry.Path)
@@ -440,7 +440,7 @@ func (sh *Shared) sharedEntry(entry lock.Entry, prev skillslock.Entry, had bool)
 		if updated.InstalledAt == "" {
 			updated.InstalledAt = skillslock.Timestamp(entry.InstalledAt)
 		}
-		updated.UpdatedAt = skillslock.Timestamp(sh.in.now())
+		updated.UpdatedAt = skillslock.Timestamp(sh.installer.now())
 	}
 	return updated
 }
@@ -452,7 +452,7 @@ func (sh *Shared) hashedDir(entry lock.Entry) string {
 	if canonical := sh.canonicalDir(); canonical != "" && exists(filepath.Join(canonical, entry.Name)) {
 		return filepath.Join(canonical, entry.Name)
 	}
-	dir, err := sh.in.InstalledDir(entry)
+	dir, err := sh.installer.InstalledDir(entry)
 	if err != nil {
 		return ""
 	}

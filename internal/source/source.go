@@ -125,16 +125,16 @@ func normalizeRemote(input, trimmed string) (string, error) {
 func ShortCommit(commit string) string { return commit[:min(7, len(commit))] }
 
 // IsLocal reports whether a normalized source is a directory on disk.
-func IsLocal(src string) bool {
-	return filepath.IsAbs(src) && !strings.Contains(src, "://")
+func IsLocal(sourceURL string) bool {
+	return filepath.IsAbs(sourceURL) && !strings.Contains(sourceURL, "://")
 }
 
 // DisplayName returns a short human-readable name like "owner/repo".
-func DisplayName(src string) string {
-	if IsLocal(src) {
-		return filepath.Base(src)
+func DisplayName(sourceURL string) string {
+	if IsLocal(sourceURL) {
+		return filepath.Base(sourceURL)
 	}
-	name := strings.TrimSuffix(src, ".git")
+	name := strings.TrimSuffix(sourceURL, ".git")
 	if strings.HasPrefix(name, "git@") {
 		if _, after, ok := strings.Cut(name, ":"); ok {
 			return after
@@ -173,58 +173,58 @@ func (m *Manager) lock(key string) func() {
 
 var unsafeChars = regexp.MustCompile(`[^A-Za-z0-9._-]+`)
 
-func (m *Manager) cachePath(src, ref string) string {
+func (m *Manager) cachePath(sourceURL, ref string) string {
 	// The readable part may collide (a/b vs a_b); the hash keeps keys unique.
-	sum := sha256.Sum256([]byte(src + "\x00" + ref))
-	key := unsafeChars.ReplaceAllString(strings.TrimPrefix(src, "https://"), "_")
+	sum := sha256.Sum256([]byte(sourceURL + "\x00" + ref))
+	key := unsafeChars.ReplaceAllString(strings.TrimPrefix(sourceURL, "https://"), "_")
 	if ref != "" {
 		key += "@" + unsafeChars.ReplaceAllString(ref, "_")
 	}
 	return filepath.Join(m.CacheDir, "repos", key+"-"+hex.EncodeToString(sum[:4]))
 }
 
-// Fetch makes src available on disk. Plain local directories are used in
+// Fetch makes sourceURL available on disk. Plain local directories are used in
 // place. Git sources are shallow-cloned into the cache; an existing clone is
 // reused as is, or updated to the latest commit when refresh is set (falling
 // back to a fresh clone if the update fails).
-func (m *Manager) Fetch(ctx context.Context, src, ref string, refresh bool) (*Checkout, error) {
-	src, err := Normalize(src)
+func (m *Manager) Fetch(ctx context.Context, sourceURL, ref string, refresh bool) (*Checkout, error) {
+	sourceURL, err := Normalize(sourceURL)
 	if err != nil {
 		return nil, err
 	}
-	if IsLocal(src) {
-		return localCheckout(src)
+	if IsLocal(sourceURL) {
+		return localCheckout(sourceURL)
 	}
-	dir := m.cachePath(src, ref)
+	dir := m.cachePath(sourceURL, ref)
 	if ref != "" {
 		// Installs record the branch they got (e.g. "main") even when they
 		// fetched the default branch; reuse that clone instead of cloning the
 		// same branch a second time under its name.
-		defaultDir := m.cachePath(src, "")
-		if checkout, err := openCheckout(src, defaultDir, ""); err == nil && checkout.Ref == ref {
+		defaultDir := m.cachePath(sourceURL, "")
+		if checkout, err := openCheckout(sourceURL, defaultDir, ""); err == nil && checkout.Ref == ref {
 			dir = defaultDir
 		}
 	}
 	defer m.lock(dir)()
 
-	if checkout, err := openCheckout(src, dir, ref); err == nil {
+	if checkout, err := openCheckout(sourceURL, dir, ref); err == nil {
 		if !refresh {
 			return checkout, nil
 		}
 		err := pull(ctx, dir)
 		if err == nil {
-			return openCheckout(src, dir, ref)
+			return openCheckout(sourceURL, dir, ref)
 		}
 		if isAuthErr(err) {
 			// A fresh clone would be rejected the same way.
-			return nil, fmt.Errorf("update %s: %w", src, err)
+			return nil, fmt.Errorf("update %s: %w", sourceURL, err)
 		}
 		// Fall back to a fresh clone if the incremental update failed.
 	}
-	if err := cloneInto(ctx, src, ref, dir, false, 1); err != nil {
+	if err := cloneInto(ctx, sourceURL, ref, dir, false, 1); err != nil {
 		return nil, err
 	}
-	return openCheckout(src, dir, ref)
+	return openCheckout(sourceURL, dir, ref)
 }
 
 // pull updates a shallow single-branch clone to the latest commit of its
@@ -262,12 +262,12 @@ func pull(ctx context.Context, dir string) error {
 	return worktree.Clean(&git.CleanOptions{Dir: true})
 }
 
-// fetchRefSpec fetches spec from the clone's origin remote. A depth of 0
+// fetchRefSpec fetches refSpec from the clone's origin remote. A depth of 0
 // fetches the full history.
-func fetchRefSpec(ctx context.Context, repo *git.Repository, spec string, depth int) error {
+func fetchRefSpec(ctx context.Context, repo *git.Repository, refSpec string, depth int) error {
 	return newAuthenticator(ctx, remoteURL(repo)).run(func(auth transport.AuthMethod) error {
 		err := repo.FetchContext(ctx, &git.FetchOptions{
-			RefSpecs: []config.RefSpec{config.RefSpec(spec)},
+			RefSpecs: []config.RefSpec{config.RefSpec(refSpec)},
 			Depth:    depth,
 			Tags:     git.NoTags,
 			Force:    true,
@@ -280,9 +280,9 @@ func fetchRefSpec(ctx context.Context, repo *git.Repository, spec string, depth 
 	})
 }
 
-// cloneInto clones ref of src into a temp dir next to dir and then replaces
-// dir with it.
-func cloneInto(ctx context.Context, src, ref, dir string, bare bool, depth int) error {
+// cloneInto clones ref of sourceURL into a temp dir next to dir and then
+// replaces dir with it.
+func cloneInto(ctx context.Context, sourceURL, ref, dir string, bare bool, depth int) error {
 	if err := os.MkdirAll(filepath.Dir(dir), 0o755); err != nil {
 		return err
 	}
@@ -292,7 +292,7 @@ func cloneInto(ctx context.Context, src, ref, dir string, bare bool, depth int) 
 		return err
 	}
 	defer os.RemoveAll(tempDir)
-	if err := cloneRepo(ctx, src, ref, tempDir, bare, depth); err != nil {
+	if err := cloneRepo(ctx, sourceURL, ref, tempDir, bare, depth); err != nil {
 		return err
 	}
 	if err := os.RemoveAll(dir); err != nil {
@@ -302,31 +302,31 @@ func cloneInto(ctx context.Context, src, ref, dir string, bare bool, depth int) 
 }
 
 // cloneRepo clones the branch or tag ref (the default branch when empty) of
-// src into dir. A depth of 0 fetches the full history.
-func cloneRepo(ctx context.Context, src, ref, dir string, bare bool, depth int) error {
+// sourceURL into dir. A depth of 0 fetches the full history.
+func cloneRepo(ctx context.Context, sourceURL, ref, dir string, bare bool, depth int) error {
 	// The branch and tag attempts share credentials, so they are looked up once.
-	sourceAuth := newAuthenticator(ctx, src)
+	sourceAuth := newAuthenticator(ctx, sourceURL)
 	cloneRef := func(name plumbing.ReferenceName) error {
 		return sourceAuth.run(func(auth transport.AuthMethod) error {
 			_ = os.RemoveAll(dir)
 			_, err := git.PlainCloneContext(ctx, dir, bare, &git.CloneOptions{
-				URL: src, Auth: auth, ReferenceName: name, Depth: depth, SingleBranch: true, Tags: git.NoTags,
+				URL: sourceURL, Auth: auth, ReferenceName: name, Depth: depth, SingleBranch: true, Tags: git.NoTags,
 			})
 			return err
 		})
 	}
 	if ref == "" {
-		return wrapCloneErr(src, cloneRef(""))
+		return wrapCloneErr(sourceURL, cloneRef(""))
 	}
 	err := cloneRef(plumbing.NewBranchReferenceName(ref))
 	if !errors.Is(err, git.NoMatchingRefSpecError{}) {
-		return wrapCloneErr(src, err)
+		return wrapCloneErr(sourceURL, err)
 	}
 	if err := cloneRef(plumbing.NewTagReferenceName(ref)); err != nil {
 		if errors.Is(err, git.NoMatchingRefSpecError{}) {
-			return wrapCloneErr(src, fmt.Errorf("ref %q not found", ref))
+			return wrapCloneErr(sourceURL, fmt.Errorf("ref %q not found", ref))
 		}
-		return wrapCloneErr(src, err)
+		return wrapCloneErr(sourceURL, err)
 	}
 	return nil
 }
@@ -340,18 +340,18 @@ func remoteURL(repo *git.Repository) string {
 	return remote.Config().URLs[0]
 }
 
-func wrapCloneErr(src string, err error) error {
+func wrapCloneErr(sourceURL string, err error) error {
 	if err == nil {
 		return nil
 	}
-	return fmt.Errorf("clone %s: %w", src, err)
+	return fmt.Errorf("clone %s: %w", sourceURL, err)
 }
 
-// SkillDir returns the directory at the slash-separated path rel inside the
-// checkout. It fails when the path resolves outside the checkout, e.g. through
-// a symlink committed to the repository.
-func (c *Checkout) SkillDir(rel string) (string, error) {
-	dir := filepath.Join(c.Dir, filepath.FromSlash(rel))
+// SkillDir returns the directory at the slash-separated path relativePath
+// inside the checkout. It fails when the path resolves outside the checkout,
+// e.g. through a symlink committed to the repository.
+func (c *Checkout) SkillDir(relativePath string) (string, error) {
+	dir := filepath.Join(c.Dir, filepath.FromSlash(relativePath))
 	root, err := filepath.EvalSymlinks(c.Dir)
 	if err != nil {
 		return "", err
@@ -361,14 +361,14 @@ func (c *Checkout) SkillDir(rel string) (string, error) {
 		return "", err
 	}
 	if relative, err := filepath.Rel(root, resolved); err != nil || (relative != "." && !filepath.IsLocal(relative)) {
-		return "", fmt.Errorf("%s points outside of %s", rel, DisplayName(c.URL))
+		return "", fmt.Errorf("%s points outside of %s", relativePath, DisplayName(c.URL))
 	}
 	return dir, nil
 }
 
 // openCheckout describes the clone at dir. Tag clones have a detached HEAD,
 // so they report the requested ref instead of "HEAD".
-func openCheckout(src, dir, ref string) (*Checkout, error) {
+func openCheckout(sourceURL, dir, ref string) (*Checkout, error) {
 	repo, err := git.PlainOpen(dir)
 	if err != nil {
 		return nil, err
@@ -377,7 +377,7 @@ func openCheckout(src, dir, ref string) (*Checkout, error) {
 	if err != nil {
 		return nil, err
 	}
-	return &Checkout{URL: src, Ref: headRef(head, ref), Commit: head.Hash().String(), Dir: dir}, nil
+	return &Checkout{URL: sourceURL, Ref: headRef(head, ref), Commit: head.Hash().String(), Dir: dir}, nil
 }
 
 // headRef names the checked out ref: the requested ref for a detached HEAD

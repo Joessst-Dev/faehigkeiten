@@ -28,16 +28,16 @@ import (
 // driver feeds messages into the model and runs the resulting commands
 // synchronously, dropping spinner ticks so animations do not loop forever.
 type driver struct {
-	m    *Model
-	quit bool
+	model *Model
+	quit  bool
 }
 
-func (d *driver) send(msgs ...tea.Msg) {
-	queue := msgs
+func (d *driver) send(messages ...tea.Msg) {
+	queue := messages
 	for len(queue) > 0 {
 		msg := queue[0]
 		queue = queue[1:]
-		_, cmd := d.m.Update(msg)
+		_, cmd := d.model.Update(msg)
 		queue = append(queue, d.run(cmd)...)
 	}
 }
@@ -53,11 +53,11 @@ func (d *driver) run(cmd tea.Cmd) []tea.Msg {
 		d.quit = true
 		return nil
 	case tea.BatchMsg:
-		var msgs []tea.Msg
+		var messages []tea.Msg
 		for _, batched := range msg {
-			msgs = append(msgs, d.run(batched)...)
+			messages = append(messages, d.run(batched)...)
 		}
-		return msgs
+		return messages
 	default:
 		return []tea.Msg{msg}
 	}
@@ -84,7 +84,7 @@ func (d *driver) keys(keys ...string) {
 	}
 }
 
-func (d *driver) view() string { return d.m.View() }
+func (d *driver) view() string { return d.model.View() }
 
 // flatView is the view with every run of whitespace, line breaks and padding
 // included, collapsed to one space, for text that can wrap at a width that
@@ -93,8 +93,8 @@ func (d *driver) flatView() string { return strings.Join(strings.Fields(d.view()
 
 var _ = BeforeSuite(func() { cursorMode = cursor.CursorStatic })
 
-// absDir is an absolute path on every platform.
-var absDir, _ = filepath.Abs(filepath.Join(string(filepath.Separator), "abs", "x"))
+// absoluteDir is an absolute path on every platform.
+var absoluteDir, _ = filepath.Abs(filepath.Join(string(filepath.Separator), "abs", "x"))
 
 var _ = Describe("TUI", func() {
 	var (
@@ -126,8 +126,8 @@ var _ = Describe("TUI", func() {
 		application, err = app.New()
 		Expect(err).NotTo(HaveOccurred())
 		target := install.Target{Scope: agent.ScopeProject, ProjectRoot: project, Home: application.Home}
-		session = &driver{m: newModel(context.Background(), application, "test", target)}
-		session.send(session.m.Init())
+		session = &driver{model: newModel(context.Background(), application, "test", target)}
+		session.send(session.model.Init())
 	})
 
 	// addRepo adds the origin repository from the menu, which leaves the
@@ -275,13 +275,13 @@ var _ = Describe("TUI", func() {
 		var search *searchScreen
 
 		BeforeEach(func() {
-			search = newSearchScreen(session.m.env)
-			search.idx = registry.NewIndex()
+			search = newSearchScreen(session.model.env)
+			search.index = registry.NewIndex()
 		})
 
 		It("shows indexing progress above the results", func() {
 			// given
-			search.ist = registry.IndexStatus{Building: true, Done: 3, Total: 19}
+			search.indexStatus = registry.IndexStatus{Building: true, Done: 3, Total: 19}
 
 			// when
 			view := search.View()
@@ -292,7 +292,7 @@ var _ = Describe("TUI", func() {
 
 		It("hides the indexing progress once the index is built", func() {
 			// given
-			search.ist = registry.IndexStatus{Building: false, Done: 3, Total: 19}
+			search.indexStatus = registry.IndexStatus{Building: false, Done: 3, Total: 19}
 
 			// when
 			view := search.View()
@@ -870,7 +870,7 @@ var _ = Describe("TUI", func() {
 	Context("with alpha pinned at 1.0.0 in the target and a newer version upstream", func() {
 		BeforeEach(func() {
 			ctx := context.Background()
-			installer, err := application.Installer(session.m.env.target)
+			installer, err := application.Installer(session.model.env.target)
 			Expect(err).NotTo(HaveOccurred())
 			checkout, found, err := application.FindSkill(ctx, origin, "", "alpha", false)
 			Expect(err).NotTo(HaveOccurred())
@@ -1357,7 +1357,7 @@ var _ = Describe("TUI", func() {
 			openInstalled()
 
 			// when / then
-			_, restore := session.m.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune("r")})
+			_, restore := session.model.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune("r")})
 			Expect(restore).NotTo(BeNil())
 			done := make(chan tea.Msg)
 			go func() { done <- restore() }()
@@ -1387,7 +1387,7 @@ var _ = Describe("TUI", func() {
 
 		unmanagedAlpha := func() (*install.Installer, install.Found) {
 			GinkgoHelper()
-			installer, err := application.Installer(session.m.env.target)
+			installer, err := application.Installer(session.model.env.target)
 			Expect(err).NotTo(HaveOccurred())
 			found, err := app.FindUnmanaged(installer, "alpha")
 			Expect(err).NotTo(HaveOccurred())
@@ -1535,14 +1535,14 @@ var _ = Describe("TUI", func() {
 			installer, found := unmanagedAlpha()
 
 			// when
-			msg := lookUp(newAdoptScreen(session.m.env, installer, found))
+			msg := lookUp(newAdoptScreen(session.model.env, installer, found))
 
 			// then
 			Expect(msg).To(BeAssignableToTypeOf(candidatesMsg{}))
 			candidates := msg.(candidatesMsg)
 			Expect(candidates.err).NotTo(HaveOccurred())
-			Expect(candidates.cands).NotTo(BeEmpty())
-			Expect(candidates.cands[0].Entry.Repo.Name).To(Equal("fixture/skills"))
+			Expect(candidates.candidates).NotTo(BeEmpty())
+			Expect(candidates.candidates[0].Entry.Repo.Name).To(Equal("fixture/skills"))
 		})
 
 		It("looks up the sources of several skills while repositories are added or removed", func() {
@@ -1550,7 +1550,7 @@ var _ = Describe("TUI", func() {
 			installer, found := unmanagedAlpha()
 
 			// when
-			msg := lookUp(newAdoptManyScreen(session.m.env, installer, []install.Found{found}))
+			msg := lookUp(newAdoptManyScreen(session.model.env, installer, []install.Found{found}))
 
 			// then
 			Expect(msg).To(BeAssignableToTypeOf(plansMsg{}))
@@ -1768,7 +1768,7 @@ var _ = Describe("TUI", func() {
 		var notes string
 
 		BeforeEach(func() {
-			installer, err := application.Installer(session.m.env.target)
+			installer, err := application.Installer(session.model.env.target)
 			Expect(err).NotTo(HaveOccurred())
 			checkout, skills, err := application.Load(context.Background(), origin, "", false)
 			Expect(err).NotTo(HaveOccurred())
@@ -2052,7 +2052,7 @@ var _ = Describe("TUI", func() {
 		// linkSource enters source in the import form of the bundles screen.
 		linkSource := func(source string) {
 			session.keys("i")
-			session.m.top().(*bundleFileScreen).form.inputs[0].SetValue(source)
+			session.model.top().(*bundleFileScreen).form.inputs[0].SetValue(source)
 		}
 		alpha := config.BundleSkill{Name: "alpha", Path: "skills/alpha"}
 
@@ -2553,7 +2553,7 @@ var _ = Describe("TUI", func() {
 					// then
 					// Temporary paths can be longer than the view is wide, so the path is
 					// checked on the form rather than on the screen.
-					Expect(session.m.top().(*bundleFileScreen).form.value(0)).To(Equal(file))
+					Expect(session.model.top().(*bundleFileScreen).form.value(0)).To(Equal(file))
 				})
 
 				It("exports bundles", func() {
@@ -2619,7 +2619,7 @@ var _ = Describe("TUI", func() {
 			It("links a bundle repository", func() {
 				// given
 				session.keys("i", "not a source", "enter")
-				session.m.top().(*bundleFileScreen).form.inputs[0].SetValue(bundleDir)
+				session.model.top().(*bundleFileScreen).form.inputs[0].SetValue(bundleDir)
 
 				// when
 				session.keys("enter")
@@ -2697,7 +2697,7 @@ var _ = Describe("TUI", func() {
 				It("does not offer linked bundles to add skills to", func() {
 					// given
 					Expect(application.Config.CreateBundle(config.Bundle{Name: "go"})).To(Succeed())
-					picker := newBundlePicker(session.m.env, []config.BundleSkill{alpha}, func(string) {})
+					picker := newBundlePicker(session.model.env, []config.BundleSkill{alpha}, func(string) {})
 
 					// when
 					view := picker.View()
@@ -3138,7 +3138,7 @@ var _ = Describe("TUI", func() {
 				Expect(saved().AgentOverrides()).To(BeEmpty())
 			},
 			Entry("outside the project", "../x", "", "must be a path inside the project"),
-			Entry("absolute project dir", absDir, "", "must be a path inside the project"),
+			Entry("absolute project dir", absoluteDir, "", "must be a path inside the project"),
 			Entry("home shorthand in project", "~/x", "", "must be a path inside the project"),
 			Entry("outside home", "", "../x", "relative to your home directory"),
 		)
@@ -3151,7 +3151,7 @@ var _ = Describe("TUI", func() {
 				// then
 				Expect(saved().AgentOverrides()).To(HaveKey("mine"))
 			},
-			Entry("absolute global dir", "", absDir),
+			Entry("absolute global dir", "", absoluteDir),
 			Entry("relative dirs", ".mine/skills", ".mine/skills"),
 		)
 

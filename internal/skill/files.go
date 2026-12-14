@@ -60,16 +60,16 @@ func Files(dir string) ([]File, error) {
 		if !entry.Type().IsRegular() {
 			return nil
 		}
-		rel, err := filepath.Rel(dir, walkedPath)
+		relativePath, err := filepath.Rel(dir, walkedPath)
 		if err != nil {
 			return err
 		}
-		rel = filepath.ToSlash(rel)
+		relativePath = filepath.ToSlash(relativePath)
 		info, err := entry.Info()
 		if err != nil {
 			return err
 		}
-		files = append(files, File{Path: rel, Size: info.Size()})
+		files = append(files, File{Path: relativePath, Size: info.Size()})
 		return nil
 	})
 	if err != nil {

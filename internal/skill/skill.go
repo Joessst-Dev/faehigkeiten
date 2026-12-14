@@ -191,16 +191,16 @@ func Discover(root string) ([]Skill, error) {
 			return nil
 		}
 		dir := filepath.Dir(filePath)
-		rel, err := filepath.Rel(root, dir)
+		relativePath, err := filepath.Rel(root, dir)
 		if err != nil {
 			return err
 		}
-		if hasControl(rel) {
+		if hasControl(relativePath) {
 			// Such paths cannot be printed safely or recorded in a lockfile.
 			return filepath.SkipDir
 		}
 		found.Dir = dir
-		found.Path = filepath.ToSlash(rel)
+		found.Path = filepath.ToSlash(relativePath)
 		found.resolveLicense(root, licenses)
 		skills = append(skills, found)
 		if dir != root {
@@ -226,11 +226,11 @@ func Hash(dir string) (string, error) {
 	}
 	var files []string
 	err = walkRegularFiles(dir, func(filePath string, _ fs.DirEntry) error {
-		rel, err := filepath.Rel(dir, filePath)
+		relativePath, err := filepath.Rel(dir, filePath)
 		if err != nil {
 			return err
 		}
-		files = append(files, filepath.ToSlash(rel))
+		files = append(files, filepath.ToSlash(relativePath))
 		return nil
 	})
 	if err != nil {
@@ -238,21 +238,21 @@ func Hash(dir string) (string, error) {
 	}
 	sort.Strings(files)
 	hasher := sha256.New()
-	for _, rel := range files {
-		if err := hashFile(hasher, dir, rel); err != nil {
+	for _, relativePath := range files {
+		if err := hashFile(hasher, dir, relativePath); err != nil {
 			return "", err
 		}
 	}
 	return HashPrefix + hex.EncodeToString(hasher.Sum(nil)), nil
 }
 
-func hashFile(hasher io.Writer, dir, rel string) error {
-	file, err := os.Open(filepath.Join(dir, filepath.FromSlash(rel)))
+func hashFile(hasher io.Writer, dir, relativePath string) error {
+	file, err := os.Open(filepath.Join(dir, filepath.FromSlash(relativePath)))
 	if err != nil {
 		return err
 	}
 	defer file.Close()
-	fmt.Fprintf(hasher, "%s\x00", path.Clean(rel))
+	fmt.Fprintf(hasher, "%s\x00", path.Clean(relativePath))
 	_, err = io.Copy(hasher, file)
 	fmt.Fprint(hasher, "\x00")
 	return err

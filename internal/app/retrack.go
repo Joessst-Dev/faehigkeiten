@@ -16,19 +16,19 @@ import (
 // Each source is fetched at most once; it is safe for concurrent use.
 type Retracker struct {
 	app       *App
-	in        *install.Installer
+	installer *install.Installer
 	checkouts memo[*source.Checkout]
 }
 
 // NewRetracker returns a retracker for the skills of installer.
 func (a *App) NewRetracker(installer *install.Installer) *Retracker {
-	return &Retracker{app: a, in: installer}
+	return &Retracker{app: a, installer: installer}
 }
 
 // Retracked returns entry as it is recorded after switching it to tracking
 // mode tracking, or why it cannot switch. The lockfile is not changed.
 func (r *Retracker) Retracked(ctx context.Context, entry lock.Entry, tracking lock.Tracking) (lock.Entry, error) {
-	return r.Confirm(ctx, r.in.Retracked(entry, tracking))
+	return r.Confirm(ctx, r.installer.Retracked(entry, tracking))
 }
 
 // Confirm returns the entry of choice, or why it cannot switch. A choice that

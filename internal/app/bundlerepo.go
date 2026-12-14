@@ -18,13 +18,13 @@ import (
 	"github.com/Joessst-Dev/faehigkeiten/internal/source"
 )
 
-// SelectVersions fetches src at the branch or tag ref, updating a cached
+// SelectVersions fetches sourceURL at the branch or tag ref, updating a cached
 // clone, and returns the skills named by selectors (skill[@version]) with the
 // version of each ("" or Latest for the newest). Versions are checked against
 // the history of each skill.
-func (a *App) SelectVersions(ctx context.Context, src, ref string, selectors []string) (*source.Checkout, []skill.Skill, []string, error) {
+func (a *App) SelectVersions(ctx context.Context, sourceURL, ref string, selectors []string) (*source.Checkout, []skill.Skill, []string, error) {
 	// Refreshed like install does, so skills added upstream are found.
-	checkout, available, err := a.Load(ctx, src, ref, true)
+	checkout, available, err := a.Load(ctx, sourceURL, ref, true)
 	if err != nil {
 		return nil, nil, nil, err
 	}
@@ -100,19 +100,19 @@ type BundleDir struct {
 // InspectBundleDir describes the directory dir, which must exist, without
 // opening its bundle file.
 func InspectBundleDir(dir string) (*BundleDir, error) {
-	absDir, err := filepath.Abs(dir)
+	absoluteDir, err := filepath.Abs(dir)
 	if err != nil {
 		return nil, err
 	}
-	fileInfo, err := os.Stat(absDir)
+	fileInfo, err := os.Stat(absoluteDir)
 	if err != nil {
 		return nil, err
 	}
 	if !fileInfo.IsDir() {
 		return nil, fmt.Errorf("%s is not a directory", dir)
 	}
-	bundleDir := &BundleDir{Dir: absDir}
-	repo, err := git.PlainOpen(absDir)
+	bundleDir := &BundleDir{Dir: absoluteDir}
+	repo, err := git.PlainOpen(absoluteDir)
 	if err != nil {
 		return bundleDir, nil
 	}
@@ -264,11 +264,11 @@ func (d *BundleDir) WriteSource(url string) (string, error) {
 // relativeSource returns the local directory dir relative to d, starting with
 // ./ or ../, or dir itself when it has no relative path.
 func (d *BundleDir) relativeSource(dir string) string {
-	rel, err := filepath.Rel(d.Dir, dir)
+	relativePath, err := filepath.Rel(d.Dir, dir)
 	if err != nil {
 		return dir
 	}
-	relative := filepath.ToSlash(rel)
+	relative := filepath.ToSlash(relativePath)
 	if !strings.HasPrefix(relative, "../") && relative != ".." {
 		relative = "./" + relative
 	}
@@ -403,7 +403,7 @@ func (a *App) checkBundleDir(ctx context.Context, bundleDir *BundleDir, offline 
 	bundleExpander := a.newExpander(ctx, !offline, offline)
 	file, err := bundleDir.Read()
 	if err != nil {
-		return file, nil, bundleExpander.src, err
+		return file, nil, bundleExpander.sources, err
 	}
 	self := bundleExpander.addDir(bundleDir, file)
 	entries := listedSkills(file)
@@ -411,16 +411,16 @@ func (a *App) checkBundleDir(ctx context.Context, bundleDir *BundleDir, offline 
 	if !offline {
 		fetch = append(fetch, remoteParents(file)...)
 	}
-	bundleExpander.src.prefetch(ctx, fetch)
+	bundleExpander.sources.prefetch(ctx, fetch)
 	_, items, err := a.loadBundle(bundleExpander, all)
 	if err != nil {
-		return file, nil, bundleExpander.src, err
+		return file, nil, bundleExpander.sources, err
 	}
 	problems := a.checkBundleItems(ctx, entries, items)
 	problems = append(problems, bundleExpander.checkInheritance(self)...)
 	unlisted, err := bundleDir.Unlisted()
 	if err != nil {
-		return file, problems, bundleExpander.src, err
+		return file, problems, bundleExpander.sources, err
 	}
 	for _, unlistedSkill := range unlisted {
 		problems = append(problems, Problem{Skill: unlistedSkill.Name, Err: fmt.Errorf("%s is in no bundle", unlistedSkill.Path), Warning: true})
@@ -428,7 +428,7 @@ func (a *App) checkBundleDir(ctx context.Context, bundleDir *BundleDir, offline 
 	if bundleDir.Git {
 		problems = append(problems, bundleDir.uncommitted(file)...)
 	}
-	return file, problems, bundleExpander.src, nil
+	return file, problems, bundleExpander.sources, nil
 }
 
 // listedSkill is a skill of a bundle file with the bundles listing it.
@@ -530,7 +530,7 @@ func (x *expander) checkInheritance(self *BundleRepo) []Problem {
 		if !bundle.Inherits() && len(bundle.Exclude) == 0 {
 			continue
 		}
-		_, _, unmatched, err := x.expand(node{b: bundle, repo: self, label: bundle.Name})
+		_, _, unmatched, err := x.expand(node{bundle: bundle, repo: self, label: bundle.Name})
 		if err != nil {
 			problems = append(problems, Problem{Bundles: []string{bundle.Name}, Err: err})
 			continue

@@ -49,11 +49,11 @@ func (s *favouritesScreen) reload() {
 	config.SortFavourites(favourites)
 	items := make([]pickItem, 0, len(favourites))
 	for _, favourite := range favourites {
-		desc := source.DisplayName(favourite.URL)
+		description := source.DisplayName(favourite.URL)
 		if favourite.Path != "." { // not the repository root
-			desc += " • " + favourite.Path
+			description += " • " + favourite.Path
 		}
-		items = append(items, pickItem{Title: favourite.Name, Desc: desc, Value: favourite})
+		items = append(items, pickItem{Title: favourite.Name, Desc: description, Value: favourite})
 	}
 	s.list.SetItems(items)
 }

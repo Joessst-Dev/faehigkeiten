@@ -94,10 +94,10 @@ func (p Preview) Summary() string {
 	return fmt.Sprintf("%d %s, %s", len(p.Files), files, FormatSize(p.Size()))
 }
 
-// Read returns the text of the file at the slash-separated path rel of the
-// skill, refusing paths that leave the skill directory.
-func (p Preview) Read(rel string) (skill.Text, error) {
-	file, err := within(p.Skill.Dir, rel, "file")
+// Read returns the text of the file at the slash-separated path relativePath of
+// the skill, refusing paths that leave the skill directory.
+func (p Preview) Read(relativePath string) (skill.Text, error) {
+	file, err := within(p.Skill.Dir, relativePath, "file")
 	if err != nil {
 		return skill.Text{}, err
 	}
@@ -105,10 +105,10 @@ func (p Preview) Read(rel string) (skill.Text, error) {
 }
 
 // FindSkill loads the skill named name (its name, path or directory name) in
-// the branch or tag ref of src. Refresh fetches the source first instead of
-// using its cached checkout.
-func (a *App) FindSkill(ctx context.Context, src, ref, name string, refresh bool) (*source.Checkout, skill.Skill, error) {
-	checkout, skills, err := a.Load(ctx, src, ref, refresh)
+// the branch or tag ref of sourceURL. Refresh fetches the source first instead
+// of using its cached checkout.
+func (a *App) FindSkill(ctx context.Context, sourceURL, ref, name string, refresh bool) (*source.Checkout, skill.Skill, error) {
+	checkout, skills, err := a.Load(ctx, sourceURL, ref, refresh)
 	if err != nil {
 		return nil, skill.Skill{}, err
 	}
@@ -148,12 +148,12 @@ func (a *App) PreviewInstall(ctx context.Context, installer *install.Installer, 
 	return preview, nil
 }
 
-// PreviewSkill previews the skill named name (its name, path or directory
-// name) in the branch or tag ref of src as installing it with selector into
-// the target of installer gives it (see PreviewInstall). Refresh fetches the
-// source and its history first, as installing from the command line does.
-func (a *App) PreviewSkill(ctx context.Context, installer *install.Installer, src, ref, name string, selector Selector, refresh bool) (Preview, error) {
-	checkout, found, err := a.FindSkill(ctx, src, ref, name, refresh)
+// PreviewSkill previews the skill named name (its name, path or directory name)
+// in the branch or tag ref of sourceURL as installing it with selector into the
+// target of installer gives it (see PreviewInstall). Refresh fetches the source
+// and its history first, as installing from the command line does.
+func (a *App) PreviewSkill(ctx context.Context, installer *install.Installer, sourceURL, ref, name string, selector Selector, refresh bool) (Preview, error) {
+	checkout, found, err := a.FindSkill(ctx, sourceURL, ref, name, refresh)
 	if err != nil {
 		return Preview{}, err
 	}

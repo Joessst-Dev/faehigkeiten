@@ -57,16 +57,16 @@ const installExample = `  faehigkeiten install anthropics/skills pdf docx
 
 // installFlags are the flags of the install command.
 type installFlags struct {
-	scope    scopeFlags
-	agents   []string
-	track    string
-	ref      string
-	all      bool
-	force    bool
-	listOnly bool
-	favsOnly bool
-	versions bool
-	frozen   bool
+	scope          scopeFlags
+	agents         []string
+	track          string
+	ref            string
+	all            bool
+	force          bool
+	listOnly       bool
+	favouritesOnly bool
+	versions       bool
+	frozen         bool
 }
 
 func (flags *installFlags) register(cmd *cobra.Command) {
@@ -77,7 +77,7 @@ func (flags *installFlags) register(cmd *cobra.Command) {
 	cmd.Flags().BoolVar(&flags.all, "all", false, "install every skill in the source")
 	cmd.Flags().BoolVarP(&flags.force, "force", "f", false, "overwrite existing skill directories")
 	cmd.Flags().BoolVarP(&flags.listOnly, "list", "l", false, "list skills in the source without installing")
-	cmd.Flags().BoolVar(&flags.favsOnly, "favourites", false, "with --list, only show favourite skills")
+	cmd.Flags().BoolVar(&flags.favouritesOnly, "favourites", false, "with --list, only show favourite skills")
 	cmd.Flags().BoolVar(&flags.versions, "versions", false, "list the versions of a skill without installing")
 	cmd.Flags().BoolVar(&flags.frozen, "frozen", false, "without a source, fail instead of restoring skills that differ from the lockfile")
 	cmd.MarkFlagsMutuallyExclusive("all", "versions")
@@ -86,7 +86,7 @@ func (flags *installFlags) register(cmd *cobra.Command) {
 
 // needsSource reports whether a flag is set that only works with a source.
 func (flags *installFlags) needsSource() bool {
-	return flags.listOnly || flags.versions || flags.all || flags.favsOnly || flags.force ||
+	return flags.listOnly || flags.versions || flags.all || flags.favouritesOnly || flags.force ||
 		flags.ref != "" || flags.track != "" || len(flags.agents) > 0
 }
 
@@ -115,7 +115,7 @@ func runInstall(cmd *cobra.Command, args []string, flags *installFlags) error {
 	if flags.frozen {
 		return errors.New("--frozen is only used without a source, to restore missing skills")
 	}
-	if flags.favsOnly && !flags.listOnly {
+	if flags.favouritesOnly && !flags.listOnly {
 		return errors.New("--favourites needs --list")
 	}
 	application, err := app.New()
@@ -127,7 +127,7 @@ func runInstall(cmd *cobra.Command, args []string, flags *installFlags) error {
 		return err
 	}
 	if flags.listOnly {
-		if flags.favsOnly {
+		if flags.favouritesOnly {
 			skills = slices.DeleteFunc(skills, func(listed skill.Skill) bool {
 				return !application.Config.IsFavourite(checkout.URL, listed.Path)
 			})
@@ -397,9 +397,9 @@ func truncate(text string, maxRunes int) string {
 
 func newListCommand() *cobra.Command {
 	var (
-		scope    scopeFlags
-		favsOnly bool
-		bundle   string
+		scope          scopeFlags
+		favouritesOnly bool
+		bundle         string
 	)
 	cmd := &cobra.Command{
 		Use:     "list",
@@ -407,23 +407,23 @@ func newListCommand() *cobra.Command {
 		Short:   "List installed skills",
 		Args:    cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error {
-			return runList(cmd, scope, favsOnly, bundle)
+			return runList(cmd, scope, favouritesOnly, bundle)
 		},
 	}
 	scope.register(cmd)
-	cmd.Flags().BoolVar(&favsOnly, "favourites", false, "only show favourite skills")
+	cmd.Flags().BoolVar(&favouritesOnly, "favourites", false, "only show favourite skills")
 	cmd.Flags().StringVar(&bundle, "bundle", "", "only show skills installed from this bundle")
 	return cmd
 }
 
-func runList(cmd *cobra.Command, scope scopeFlags, favsOnly bool, bundle string) error {
+func runList(cmd *cobra.Command, scope scopeFlags, favouritesOnly bool, bundle string) error {
 	application, installer, err := scope.open()
 	if err != nil {
 		return err
 	}
 	out := cmd.OutOrStdout()
 	entries, found := installer.Lock.Skills, installer.Unmanaged()
-	if favsOnly {
+	if favouritesOnly {
 		// Unmanaged skills have no source and cannot be favourites.
 		entries = slices.DeleteFunc(slices.Clone(entries), func(entry lock.Entry) bool {
 			return !application.Config.IsFavourite(entry.Source, entry.Path)
@@ -444,7 +444,7 @@ func runList(cmd *cobra.Command, scope scopeFlags, favsOnly bool, bundle string)
 		}
 	}
 	foreign := installer.Lock.Foreign
-	if favsOnly || bundle != "" {
+	if favouritesOnly || bundle != "" {
 		foreign = nil
 	}
 	printNotes(cmd.ErrOrStderr(), installer)
@@ -1238,10 +1238,10 @@ func retrackSkills(cmd *cobra.Command, application *app.App, installer *install.
 
 func newSearchCommand() *cobra.Command {
 	var (
-		refresh  bool
-		remote   bool
-		favsOnly bool
-		limit    int
+		refresh        bool
+		remote         bool
+		favouritesOnly bool
+		limit          int
 	)
 	cmd := &cobra.Command{
 		Use:   "search <query>",
@@ -1253,18 +1253,18 @@ func newSearchCommand() *cobra.Command {
 				return err
 			}
 			query := strings.Join(args, " ")
-			if remote && favsOnly {
+			if remote && favouritesOnly {
 				return errors.New("--favourites cannot be combined with --remote")
 			}
 			if remote {
 				return searchRemote(cmd, application, query, limit)
 			}
-			return searchIndex(cmd, application, query, refresh, favsOnly, limit)
+			return searchIndex(cmd, application, query, refresh, favouritesOnly, limit)
 		},
 	}
 	cmd.Flags().BoolVar(&refresh, "refresh", false, "re-fetch all repositories before searching")
 	cmd.Flags().BoolVar(&remote, "remote", false, "search the skills.sh directory instead of known repositories")
-	cmd.Flags().BoolVar(&favsOnly, "favourites", false, "only show favourite skills")
+	cmd.Flags().BoolVar(&favouritesOnly, "favourites", false, "only show favourite skills")
 	cmd.Flags().IntVarP(&limit, "limit", "n", 30, "maximum number of results")
 	return cmd
 }
@@ -1283,7 +1283,7 @@ func searchRemote(cmd *cobra.Command, application *app.App, query string, limit 
 }
 
 // searchIndex prints the skills of the known repositories that match query.
-func searchIndex(cmd *cobra.Command, application *app.App, query string, refresh, favsOnly bool, limit int) error {
+func searchIndex(cmd *cobra.Command, application *app.App, query string, refresh, favouritesOnly bool, limit int) error {
 	index, err := application.Index(cmd.Context(), refresh, func(done, total int, repo registry.Repo, _ []registry.Entry, err error) {
 		if err != nil {
 			fmt.Fprintf(cmd.ErrOrStderr(), "[%d/%d] %s: %v\n", done, total, repo.Name, err)
@@ -1293,7 +1293,7 @@ func searchIndex(cmd *cobra.Command, application *app.App, query string, refresh
 		return err
 	}
 	hits := index.Search(query)
-	if favsOnly {
+	if favouritesOnly {
 		hits = slices.DeleteFunc(hits, func(hit registry.Entry) bool { return !application.Config.IsFavourite(hit.Repo.URL, hit.Path) })
 	}
 	if len(hits) > limit {
@@ -1314,7 +1314,7 @@ func newRepoCommand() *cobra.Command {
 		Short: "Add a skill repository (owner/repo, git URL or local directory)",
 		Args:  cobra.ExactArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
-			src, err := source.Normalize(args[0])
+			sourceURL, err := source.Normalize(args[0])
 			if err != nil {
 				return err
 			}
@@ -1322,10 +1322,10 @@ func newRepoCommand() *cobra.Command {
 			if err != nil {
 				return err
 			}
-			if !appConfig.AddRepo(config.Repo{Name: name, URL: src, Ref: ref}) {
-				return fmt.Errorf("%s is already configured", src)
+			if !appConfig.AddRepo(config.Repo{Name: name, URL: sourceURL, Ref: ref}) {
+				return fmt.Errorf("%s is already configured", sourceURL)
 			}
-			fmt.Fprintln(cmd.OutOrStdout(), "added", src)
+			fmt.Fprintln(cmd.OutOrStdout(), "added", sourceURL)
 			return appConfig.Save()
 		},
 	}
@@ -1336,18 +1336,18 @@ func newRepoCommand() *cobra.Command {
 		Short: "Remove a user-added repository",
 		Args:  cobra.ExactArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
-			src, err := source.Normalize(args[0])
+			sourceURL, err := source.Normalize(args[0])
 			if err != nil {
-				src = args[0]
+				sourceURL = args[0]
 			}
 			appConfig, err := config.Load()
 			if err != nil {
 				return err
 			}
-			if !appConfig.RemoveRepo(src) {
-				return fmt.Errorf("%s is not a user-added repository", src)
+			if !appConfig.RemoveRepo(sourceURL) {
+				return fmt.Errorf("%s is not a user-added repository", sourceURL)
 			}
-			fmt.Fprintln(cmd.OutOrStdout(), "removed", src)
+			fmt.Fprintln(cmd.OutOrStdout(), "removed", sourceURL)
 			return appConfig.Save()
 		},
 	}
@@ -1433,16 +1433,16 @@ func newFavouriteRemoveCommand() *cobra.Command {
 		Short:   "Unmark favourite skills by name or path",
 		Args:    cobra.MinimumNArgs(2),
 		RunE: func(cmd *cobra.Command, args []string) error {
-			src, err := source.Normalize(args[0])
+			sourceURL, err := source.Normalize(args[0])
 			if err != nil {
-				src = args[0]
+				sourceURL = args[0]
 			}
 			appConfig, err := config.Load()
 			if err != nil {
 				return err
 			}
 			for _, selector := range args[1:] {
-				favourite, err := findFavourite(appConfig.FavouriteList(), src, selector)
+				favourite, err := findFavourite(appConfig.FavouriteList(), sourceURL, selector)
 				if err != nil {
 					return err
 				}
@@ -1481,22 +1481,23 @@ func newFavouriteListCommand() *cobra.Command {
 	}
 }
 
-// findFavourite returns the favourite in the source src named by selector, a
-// skill path or a name. A name shared by several skills is an error.
-func findFavourite(favourites []config.Favourite, src, selector string) (config.Favourite, error) {
+// findFavourite returns the favourite in the source sourceURL named by
+// selector, a skill path or a name. A name shared by several skills is an
+// error.
+func findFavourite(favourites []config.Favourite, sourceURL, selector string) (config.Favourite, error) {
 	path := strings.Trim(selector, "/")
-	if i := slices.IndexFunc(favourites, func(favourite config.Favourite) bool { return favourite.Is(src, path) }); i >= 0 {
+	if i := slices.IndexFunc(favourites, func(favourite config.Favourite) bool { return favourite.Is(sourceURL, path) }); i >= 0 {
 		return favourites[i], nil
 	}
 	var named []config.Favourite
 	for _, favourite := range favourites {
-		if strings.EqualFold(favourite.Name, selector) && favourite.FromSource(src) {
+		if strings.EqualFold(favourite.Name, selector) && favourite.FromSource(sourceURL) {
 			named = append(named, favourite)
 		}
 	}
 	switch len(named) {
 	case 0:
-		return config.Favourite{}, fmt.Errorf("%s is not a favourite in %s", selector, src)
+		return config.Favourite{}, fmt.Errorf("%s is not a favourite in %s", selector, sourceURL)
 	case 1:
 		return named[0], nil
 	}
@@ -1504,7 +1505,7 @@ func findFavourite(favourites []config.Favourite, src, selector string) (config.
 	for i, favourite := range named {
 		paths[i] = favourite.Path
 	}
-	return config.Favourite{}, fmt.Errorf("several favourites in %s are named %s; name one by its path: %s", src, selector, strings.Join(paths, ", "))
+	return config.Favourite{}, fmt.Errorf("several favourites in %s are named %s; name one by its path: %s", sourceURL, selector, strings.Join(paths, ", "))
 }
 
 func newAgentsCommand() *cobra.Command {

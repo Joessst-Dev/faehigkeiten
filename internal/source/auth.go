@@ -22,21 +22,21 @@ import (
 // once through git's credential helpers (the same ones the git CLI uses, e.g.
 // the macOS keychain) and uses them for this and every later operation.
 type authenticator struct {
-	ctx    context.Context
-	src    string
-	auth   transport.AuthMethod
-	looked bool
+	ctx       context.Context
+	sourceURL string
+	auth      transport.AuthMethod
+	looked    bool
 }
 
-func newAuthenticator(ctx context.Context, src string) *authenticator {
-	return &authenticator{ctx: ctx, src: src}
+func newAuthenticator(ctx context.Context, sourceURL string) *authenticator {
+	return &authenticator{ctx: ctx, sourceURL: sourceURL}
 }
 
 func (a *authenticator) run(operation func(transport.AuthMethod) error) error {
 	err := operation(a.auth)
 	if !a.looked && isAuthErr(err) {
 		a.looked = true
-		if a.auth = credentials(a.ctx, a.src); a.auth != nil {
+		if a.auth = credentials(a.ctx, a.sourceURL); a.auth != nil {
 			err = operation(a.auth)
 		}
 	}
@@ -65,25 +65,25 @@ func (e hintedErr) Unwrap() error { return e.error }
 // credentials asks `git credential fill` for the username and password of
 // an HTTPS source. It never prompts and returns nil when git is missing or
 // no helper knows the host.
-func credentials(ctx context.Context, src string) transport.AuthMethod {
-	parsed, err := url.Parse(src)
+func credentials(ctx context.Context, sourceURL string) transport.AuthMethod {
+	parsed, err := url.Parse(sourceURL)
 	if err != nil {
 		return nil
 	}
 	if secure := parsed.Scheme == "https" || (parsed.Scheme == "http" && isLoopback(parsed.Hostname())); !secure {
 		return nil
 	}
-	addr := (&url.URL{Scheme: parsed.Scheme, Host: parsed.Host, Path: parsed.Path}).String()
+	address := (&url.URL{Scheme: parsed.Scheme, Host: parsed.Host, Path: parsed.Path}).String()
 	name := parsed.User.Username()
 	// A decoded control character (e.g. %0A in the URL's user) would add
 	// lines to the request, such as a host= line asking for another host's
 	// credentials. git refuses such values too.
-	if strings.ContainsFunc(addr+name, unicode.IsControl) {
+	if strings.ContainsFunc(address+name, unicode.IsControl) {
 		return nil
 	}
-	req := "url=" + addr + "\n"
+	request := "url=" + address + "\n"
 	if name != "" {
-		req += "username=" + name + "\n"
+		request += "username=" + name + "\n"
 	}
 	ctx, cancel := context.WithTimeout(ctx, 30*time.Second)
 	defer cancel()
@@ -91,7 +91,7 @@ func credentials(ctx context.Context, src string) transport.AuthMethod {
 	// Empty askpass variables keep git from opening a password dialog, e.g.
 	// the one of an editor's integrated terminal.
 	cmd.Env = append(os.Environ(), "GIT_TERMINAL_PROMPT=0", "GCM_INTERACTIVE=never", "GIT_ASKPASS=", "SSH_ASKPASS=")
-	cmd.Stdin = strings.NewReader(req + "\n")
+	cmd.Stdin = strings.NewReader(request + "\n")
 	// Stop waiting for a helper that keeps the output open after git is killed.
 	cmd.WaitDelay = time.Second
 	out, err := cmd.Output()

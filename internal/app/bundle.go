@@ -70,7 +70,7 @@ func (a *App) loadBundle(bundleExpander *expander, bundle config.Bundle) (config
 		items[i].Entry, items[i].From, items[i].Excluded = bundleSkill, entry.From, i >= len(expanded.Bundle.Skills)
 		// The skills of a bundle repository itself come from its checkout,
 		// which the expander loaded with the same source and ref.
-		checkout, skills, err := bundleExpander.src.load(bundleExpander.ctx, bundleSkill.URL, bundleSkill.Ref)
+		checkout, skills, err := bundleExpander.sources.load(bundleExpander.ctx, bundleSkill.URL, bundleSkill.Ref)
 		if err != nil {
 			items[i].Err = err
 			continue
@@ -105,25 +105,25 @@ type BundleRepo struct {
 	File config.BundleFile
 }
 
-// ReadBundleRepo fetches the bundle repository src at the branch or tag ref
-// ("" for the default branch), updating a cached clone when refresh is set,
+// ReadBundleRepo fetches the bundle repository sourceURL at the branch or tag
+// ref ("" for the default branch), updating a cached clone when refresh is set,
 // and reads its bundle file.
-func (a *App) ReadBundleRepo(ctx context.Context, src, ref string, refresh bool) (*BundleRepo, error) {
-	checkout, _, err := a.Load(ctx, src, ref, refresh)
+func (a *App) ReadBundleRepo(ctx context.Context, sourceURL, ref string, refresh bool) (*BundleRepo, error) {
+	checkout, _, err := a.Load(ctx, sourceURL, ref, refresh)
 	if err != nil {
 		return nil, err
 	}
-	return newBundleRepo(src, ref, checkout)
+	return newBundleRepo(sourceURL, ref, checkout)
 }
 
-// newBundleRepo reads the bundle file of checkout, the checkout of src fetched
-// with the branch or tag ref.
-func newBundleRepo(src, ref string, checkout *source.Checkout) (*BundleRepo, error) {
+// newBundleRepo reads the bundle file of checkout, the checkout of sourceURL
+// fetched with the branch or tag ref.
+func newBundleRepo(sourceURL, ref string, checkout *source.Checkout) (*BundleRepo, error) {
 	file, err := ReadBundleFile(checkout, ref)
 	if err != nil {
 		return nil, err
 	}
-	return &BundleRepo{Src: src, Checkout: checkout, Ref: ref, File: file}, nil
+	return &BundleRepo{Src: sourceURL, Checkout: checkout, Ref: ref, File: file}, nil
 }
 
 // Name describes the repository, as owner/repo.
@@ -197,12 +197,13 @@ const (
 	rulesDir
 )
 
-// rulesOf returns the rules for the bundle file of the bundle repository src.
-func rulesOf(src string) sourceRules {
+// rulesOf returns the rules for the bundle file of the bundle repository
+// sourceURL.
+func rulesOf(sourceURL string) sourceRules {
 	switch {
-	case source.IsLocal(src):
+	case source.IsLocal(sourceURL):
 		return rulesDir
-	case source.IsFileURL(src):
+	case source.IsFileURL(sourceURL):
 		return rulesFileURL
 	}
 	return rulesRemote
@@ -307,14 +308,14 @@ func normalizeBundleSkills(checkout *source.Checkout, ref string, rules sourceRu
 // directory, or a repository given as a file:// URL) can also name local
 // sources; in a bundle directory, relative paths are relative to it.
 func bundleSkillSource(checkout *source.Checkout, url string, rules sourceRules) (string, error) {
-	rel := filepath.FromSlash(url)
-	explicit := rel == "." || rel == ".." || strings.HasPrefix(rel, "."+string(filepath.Separator)) || strings.HasPrefix(rel, ".."+string(filepath.Separator))
+	relativePath := filepath.FromSlash(url)
+	explicit := relativePath == "." || relativePath == ".." || strings.HasPrefix(relativePath, "."+string(filepath.Separator)) || strings.HasPrefix(relativePath, ".."+string(filepath.Separator))
 	switch {
 	case rules == rulesDir:
-		if filepath.IsAbs(rel) || source.IsFileURL(url) {
+		if filepath.IsAbs(relativePath) || source.IsFileURL(url) {
 			return source.Normalize(url)
 		}
-		dir := filepath.Join(checkout.Dir, rel)
+		dir := filepath.Join(checkout.Dir, relativePath)
 		if fileInfo, err := os.Stat(dir); err == nil && fileInfo.IsDir() {
 			return dir, nil
 		}
@@ -324,7 +325,7 @@ func bundleSkillSource(checkout *source.Checkout, url string, rules sourceRules)
 	case explicit:
 		return "", fmt.Errorf("the relative source %s only works in a bundle directory, not in a git repository", url)
 	case rules == rulesFileURL:
-		if filepath.IsAbs(rel) || source.IsFileURL(url) {
+		if filepath.IsAbs(relativePath) || source.IsFileURL(url) {
 			return source.Normalize(url)
 		}
 	}

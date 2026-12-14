@@ -79,9 +79,9 @@ var _ = Describe("Registry", func() {
 
 	It("applies overrides to builtin agents", func() {
 		// given
-		absDir := filepath.Join(GinkgoT().TempDir(), "skills")
+		absoluteDir := filepath.Join(GinkgoT().TempDir(), "skills")
 		appConfig := &config.Config{}
-		appConfig.SetAgent("claude-code", config.AgentOverride{GlobalDir: absDir})
+		appConfig.SetAgent("claude-code", config.AgentOverride{GlobalDir: absoluteDir})
 		registry := agent.NewRegistry(appConfig)
 
 		// when
@@ -89,8 +89,8 @@ var _ = Describe("Registry", func() {
 
 		// then
 		Expect(ok).To(BeTrue())
-		Expect(claude.GlobalDir).To(Equal(absDir))
-		Expect(claude.Dir(agent.ScopeGlobal, "", "/home/u")).To(Equal(absDir))
+		Expect(claude.GlobalDir).To(Equal(absoluteDir))
+		Expect(claude.Dir(agent.ScopeGlobal, "", "/home/u")).To(Equal(absoluteDir))
 	})
 
 	It("adds custom agents from overrides", func() {

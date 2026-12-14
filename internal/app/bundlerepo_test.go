@@ -175,10 +175,10 @@ var _ = Describe("Bundle directories", func() {
 				scaffolded, err := bundleDir.ScaffoldSkill("", "our-conventions", "How we write Go: services and tests")
 				Expect(err).NotTo(HaveOccurred())
 				Expect(bundleDir.File.PutSkill("", scaffolded)).To(Equal(config.BundleAdded))
-				src, err := bundleDir.WriteSource(one)
+				sourceURL, err := bundleDir.WriteSource(one)
 				Expect(err).NotTo(HaveOccurred())
-				Expect(bundleDir.File.PutSkill("", config.BundleSkill{Name: "alpha", URL: src, Path: "skills/alpha", Version: "9.9.9"})).To(Equal(config.BundleAdded))
-				Expect(bundleDir.File.PutSkill("", config.BundleSkill{Name: "gone", URL: src, Path: "skills/gone"})).To(Equal(config.BundleAdded))
+				Expect(bundleDir.File.PutSkill("", config.BundleSkill{Name: "alpha", URL: sourceURL, Path: "skills/alpha", Version: "9.9.9"})).To(Equal(config.BundleAdded))
+				Expect(bundleDir.File.PutSkill("", config.BundleSkill{Name: "gone", URL: sourceURL, Path: "skills/gone"})).To(Equal(config.BundleAdded))
 				Expect(bundleDir.File.Save()).To(Succeed())
 			})
 
@@ -218,11 +218,11 @@ var _ = Describe("Bundle directories", func() {
 
 			It("updates a skill of a directory listed by its absolute path", func() {
 				// given
-				src, err := reopened.WriteSource(one)
+				sourceURL, err := reopened.WriteSource(one)
 				Expect(err).NotTo(HaveOccurred())
 
 				// when
-				result, err := reopened.File.PutSkill("", config.BundleSkill{Name: "alpha", URL: src, Path: "skills/alpha", Version: "1.0.0"})
+				result, err := reopened.File.PutSkill("", config.BundleSkill{Name: "alpha", URL: sourceURL, Path: "skills/alpha", Version: "1.0.0"})
 
 				// then
 				Expect(err).NotTo(HaveOccurred())
@@ -240,9 +240,9 @@ var _ = Describe("Bundle directories", func() {
 
 			It("keeps one entry for each of them", func() {
 				// given
-				src, err := reopened.WriteSource(one)
+				sourceURL, err := reopened.WriteSource(one)
 				Expect(err).NotTo(HaveOccurred())
-				Expect(reopened.File.PutSkill("", config.BundleSkill{Name: "alpha", URL: src, Path: "skills/alpha", Version: "1.0.0"})).To(Equal(config.BundleUpdated))
+				Expect(reopened.File.PutSkill("", config.BundleSkill{Name: "alpha", URL: sourceURL, Path: "skills/alpha", Version: "1.0.0"})).To(Equal(config.BundleUpdated))
 				Expect(reopened.File.PutSkill("", config.BundleSkill{Name: "golang-cli", URL: "samber/cc-skills-golang", Path: "skills/golang-cli"})).To(Equal(config.BundleUpdated))
 
 				// when

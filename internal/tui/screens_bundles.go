@@ -59,20 +59,20 @@ func addToBundle(screenEnv *env, name string, skills []config.BundleSkill) (stri
 	return msg, nil
 }
 
-// bundleDesc describes a bundle in a list. The skills of linked bundles and
-// of parents are not fetched for it.
-func bundleDesc(bundle config.Bundle) string {
-	desc := plural(len(bundle.Skills), "skill", "skills")
+// bundleDescription describes a bundle in a list. The skills of linked bundles
+// and of parents are not fetched for it.
+func bundleDescription(bundle config.Bundle) string {
+	description := plural(len(bundle.Skills), "skill", "skills")
 	if bundle.Linked() {
-		desc = "from " + app.LinkedFrom(bundle)
+		description = "from " + app.LinkedFrom(bundle)
 	}
 	if bundle.Inherits() {
-		desc += " • extends " + refsText(bundle.Extends)
+		description += " • extends " + refsText(bundle.Extends)
 	}
 	if bundle.Description != "" {
-		desc += " • " + bundle.Description
+		description += " • " + bundle.Description
 	}
-	return desc
+	return description
 }
 
 // bundleBadge describes which version of bundleSkill a bundle installs.
@@ -106,7 +106,7 @@ func newBundlePicker(screenEnv *env, skills []config.BundleSkill, onDone func(st
 		if bundle.Linked() {
 			continue // its skills come from its bundle file
 		}
-		item := pickItem{Title: bundle.Name, Desc: bundleDesc(bundle), Value: bundle.Name}
+		item := pickItem{Title: bundle.Name, Desc: bundleDescription(bundle), Value: bundle.Name}
 		if containsAll(bundle, skills) {
 			item.Badge = "already in it"
 		}
@@ -167,22 +167,23 @@ func parseBundleRefPart(part string, old []config.BundleRef) (config.BundleRef, 
 	return ref, nil
 }
 
-// splitRef splits the branch or tag off src@ref, as refsText writes it. The
-// @ of git@host:path is not one: what follows it has a colon, and a URL needs
-// a path before its @ref. A directory that exists is never split.
-func splitRef(src string) (string, string) {
-	i := strings.LastIndex(src, "@")
-	if i <= 0 || i == len(src)-1 || strings.Contains(src[i+1:], ":") {
-		return src, ""
+// splitRef splits the branch or tag off sourceWithRef (source@ref), as
+// refsText writes it. The @ of git@host:path is not one: what follows it has a
+// colon, and a URL needs a path before its @ref. A directory that exists is
+// never split.
+func splitRef(sourceWithRef string) (string, string) {
+	i := strings.LastIndex(sourceWithRef, "@")
+	if i <= 0 || i == len(sourceWithRef)-1 || strings.Contains(sourceWithRef[i+1:], ":") {
+		return sourceWithRef, ""
 	}
-	if fileInfo, err := os.Stat(src); err == nil && fileInfo.IsDir() {
-		return src, ""
+	if fileInfo, err := os.Stat(sourceWithRef); err == nil && fileInfo.IsDir() {
+		return sourceWithRef, ""
 	}
-	before := src[:i]
+	before := sourceWithRef[:i]
 	if _, rest, ok := strings.Cut(before, "://"); ok && !strings.Contains(rest, "/") {
-		return src, ""
+		return sourceWithRef, ""
 	}
-	return before, src[i+1:]
+	return before, sourceWithRef[i+1:]
 }
 
 // skillNames lists the names of skills, or counts them when there are many.
@@ -285,10 +286,10 @@ type bundleFormScreen struct {
 	left    bool // closed while loading: nothing is saved
 }
 
-// bundleCheckedMsg reports whether the parents of the bundle b could be read.
+// bundleCheckedMsg reports whether the parents of the bundle could be read.
 type bundleCheckedMsg struct {
-	b   config.Bundle
-	err error
+	bundle config.Bundle
+	err    error
 }
 
 // newBundleForm asks for the name, description and parents of a bundle,
@@ -331,10 +332,10 @@ func (s *bundleFormScreen) Update(msg tea.Msg) tea.Cmd {
 			return nil
 		}
 		if msg.err != nil {
-			s.form.err = fmt.Errorf("bundle %s: %w", msg.b.Name, msg.err)
+			s.form.err = fmt.Errorf("bundle %s: %w", msg.bundle.Name, msg.err)
 			return nil
 		}
-		return s.commit(msg.b)
+		return s.commit(msg.bundle)
 	}
 	key, ok := msg.(tea.KeyMsg)
 	if !ok || s.loading {
@@ -395,7 +396,7 @@ func (s *bundleFormScreen) checkParents(bundle config.Bundle) tea.Cmd {
 	screenEnv := s.env
 	return tea.Batch(s.spin.Tick, async(s, func() tea.Msg {
 		_, err := screenEnv.app.ExpandBundle(screenEnv.ctx, unsaved, true)
-		return bundleCheckedMsg{b: bundle, err: err}
+		return bundleCheckedMsg{bundle: bundle, err: err}
 	}))
 }
 
@@ -445,7 +446,7 @@ func (s *bundlesScreen) reload() {
 	config.SortBundles(bundles)
 	items := make([]pickItem, 0, len(bundles))
 	for _, bundle := range bundles {
-		items = append(items, pickItem{Title: bundle.Name, Desc: bundleDesc(bundle), Value: bundle})
+		items = append(items, pickItem{Title: bundle.Name, Desc: bundleDescription(bundle), Value: bundle})
 	}
 	s.list.SetItems(items)
 }
@@ -688,16 +689,16 @@ func (s *bundleFileScreen) submit() tea.Cmd {
 	return pop
 }
 
-// importRepo links the bundle repository src (or one of its bundles, as
-// repo#bundle), or reports that src is neither a file nor a source.
-func (s *bundleFileScreen) importRepo(src string) tea.Cmd {
-	if err := app.CheckImportPath(src); err != nil {
+// importRepo links the bundle repository sourceURL (or one of its bundles, as
+// repo#bundle), or reports that sourceURL is neither a file nor a source.
+func (s *bundleFileScreen) importRepo(sourceURL string) tea.Cmd {
+	if err := app.CheckImportPath(sourceURL); err != nil {
 		s.form.err = err
 		return nil
 	}
-	repo, pick := app.SplitBundleSource(src)
+	repo, pick := app.SplitBundleSource(sourceURL)
 	if _, err := source.Normalize(repo); err != nil {
-		s.form.err = fmt.Errorf("%s is neither a file nor a bundle repository", src)
+		s.form.err = fmt.Errorf("%s is neither a file nor a bundle repository", sourceURL)
 		return nil
 	}
 	s.loading, s.form.err = true, nil
@@ -763,7 +764,7 @@ type bundleRepoPicker struct {
 func newBundleRepoPicker(screenEnv *env, repo *app.BundleRepo, name string, onDone func(string)) *bundleRepoPicker {
 	items := make([]pickItem, len(repo.File.Bundles))
 	for i, bundle := range repo.File.Bundles {
-		items[i] = pickItem{Title: bundle.Name, Desc: bundleDesc(bundle), Value: bundle}
+		items[i] = pickItem{Title: bundle.Name, Desc: bundleDescription(bundle), Value: bundle}
 		if _, exists := screenEnv.app.Config.Bundle(bundle.Name); exists && name == "" {
 			items[i].Badge = "name taken"
 		}
@@ -959,15 +960,15 @@ func (s *bundleScreen) setItems() {
 // bundleItemRow is the list row of item, the item at index of a bundle.
 func bundleItemRow(index int, item app.BundleItem) pickItem {
 	row := pickItem{Title: item.Entry.Name, Badge: bundleBadge(item.Entry), Value: index}
-	desc := source.DisplayName(item.Entry.URL)
+	description := source.DisplayName(item.Entry.URL)
 	if item.Entry.Path != "." {
-		desc += " • " + item.Entry.Path
+		description += " • " + item.Entry.Path
 	}
 	if item.From != "" {
-		desc += " • from " + item.From
+		description += " • from " + item.From
 	}
 	if item.Excluded {
-		row.Disabled, row.Badge, row.Desc = true, "excluded", desc
+		row.Disabled, row.Badge, row.Desc = true, "excluded", description
 		return row
 	}
 	if item.Err != nil {
@@ -977,7 +978,7 @@ func bundleItemRow(index int, item app.BundleItem) pickItem {
 	if item.Entry.Version == "" {
 		row.Badge = "latest: " + versionBadge(item.Skill.Version)
 	}
-	row.Desc = withLicense(desc, item.Skill.License.Label())
+	row.Desc = withLicense(description, item.Skill.License.Label())
 	return row
 }
 

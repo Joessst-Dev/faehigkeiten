@@ -36,26 +36,26 @@ func LicenseText(root string, license skill.License) (string, error) {
 	return "", ErrNoLicense
 }
 
-// within returns the slash-separated path rel of a file (what names its kind
-// in errors) below root, refusing paths that leave it, also through symlinked
-// directories of an untrusted tree.
-func within(root, rel, what string) (string, error) {
-	if !filepath.IsLocal(filepath.FromSlash(rel)) {
-		return "", fmt.Errorf("invalid %s %q", what, rel)
+// within returns the slash-separated path relativePath of a file (what names
+// its kind in errors) below root, refusing paths that leave it, also through
+// symlinked directories of an untrusted tree.
+func within(root, relativePath, what string) (string, error) {
+	if !filepath.IsLocal(filepath.FromSlash(relativePath)) {
+		return "", fmt.Errorf("invalid %s %q", what, relativePath)
 	}
 	base, err := filepath.EvalSymlinks(root)
 	if err != nil {
 		return "", err
 	}
 	// The file itself is checked to be no symlink when it is read.
-	dir, err := filepath.EvalSymlinks(filepath.Join(base, filepath.Dir(filepath.FromSlash(rel))))
+	dir, err := filepath.EvalSymlinks(filepath.Join(base, filepath.Dir(filepath.FromSlash(relativePath))))
 	if err != nil {
 		return "", err
 	}
-	if relDir, err := filepath.Rel(base, dir); err != nil || !filepath.IsLocal(relDir) && relDir != "." {
-		return "", fmt.Errorf("%s %q is outside of %s", what, rel, root)
+	if relativeDir, err := filepath.Rel(base, dir); err != nil || !filepath.IsLocal(relativeDir) && relativeDir != "." {
+		return "", fmt.Errorf("%s %q is outside of %s", what, relativePath, root)
 	}
-	return filepath.Join(dir, filepath.Base(filepath.FromSlash(rel))), nil
+	return filepath.Join(dir, filepath.Base(filepath.FromSlash(relativePath))), nil
 }
 
 // FoundLicenseText returns the license text of an unmanaged skill.
@@ -67,9 +67,9 @@ func FoundLicenseText(found install.Found) (string, error) {
 }
 
 // SkillLicenseText returns the license text of the skill named name (its
-// name, path or directory name) in the branch or tag ref of src.
-func (a *App) SkillLicenseText(ctx context.Context, src, ref, name string) (string, error) {
-	checkout, found, err := a.FindSkill(ctx, src, ref, name, false)
+// name, path or directory name) in the branch or tag ref of sourceURL.
+func (a *App) SkillLicenseText(ctx context.Context, sourceURL, ref, name string) (string, error) {
+	checkout, found, err := a.FindSkill(ctx, sourceURL, ref, name, false)
 	if err != nil {
 		return "", err
 	}
@@ -100,8 +100,8 @@ func (a *App) EntryLicenseText(ctx context.Context, installer *install.Installer
 		text, err := LicenseText(dir, license)
 		return text, "", err
 	case inSkill(entry.Path, license.File):
-		rel, _ := strings.CutPrefix(license.File, path.Clean(entry.Path)+"/")
-		text, err := LicenseText(dir, skill.License{File: rel})
+		relativePath, _ := strings.CutPrefix(license.File, path.Clean(entry.Path)+"/")
+		text, err := LicenseText(dir, skill.License{File: relativePath})
 		if errors.Is(err, fs.ErrNotExist) && entry.Source != "" {
 			// Deleted from the installed copy, or adopted from a source with
 			// different content.

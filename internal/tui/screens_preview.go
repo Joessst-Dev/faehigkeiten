@@ -20,9 +20,9 @@ import (
 // ---- preview of a skill and its files ----
 
 type previewLoadedMsg struct {
-	p    app.Preview
-	warn string
-	err  error
+	preview app.Preview
+	warn    string
+	err     error
 }
 
 // fileText is a file read for the preview, or why it could not be read.
@@ -43,7 +43,7 @@ type previewScreen struct {
 	install func(app.Preview) *wizardScreen // nil: the preview cannot install
 	loading bool
 	spin    spinner.Model
-	p       app.Preview
+	preview app.Preview
 	warn    string
 	files   *pickList
 	view    viewport.Model
@@ -77,12 +77,12 @@ func installLatest(screenEnv *env) func(app.Preview) *wizardScreen {
 	}
 }
 
-// previewOfSkill previews a skill of the checkout co as installing it with
-// sel into the current target gives it, e.g. at a version it is pinned at.
-func previewOfSkill(screenEnv *env, checkout *source.Checkout, found skill.Skill, sel app.Selector, install func(app.Preview) *wizardScreen) *previewScreen {
+// previewOfSkill previews a skill of checkout as installing it with
+// selector into the current target gives it, e.g. at a version it is pinned at.
+func previewOfSkill(screenEnv *env, checkout *source.Checkout, found skill.Skill, selector app.Selector, install func(app.Preview) *wizardScreen) *previewScreen {
 	return newPreviewScreen(screenEnv, found.Name, func() (app.Preview, string, error) {
 		installer, warn := targetInstaller(screenEnv)
-		preview, err := screenEnv.app.PreviewInstall(screenEnv.ctx, installer, checkout, found, sel, false)
+		preview, err := screenEnv.app.PreviewInstall(screenEnv.ctx, installer, checkout, found, selector, false)
 		return preview, warn, err
 	}, install)
 }
@@ -114,18 +114,18 @@ func previewOfInstalled(screenEnv *env, installer *install.Installer, installed 
 
 // previewOfHit previews a search result, fetching its repository.
 func previewOfHit(screenEnv *env, hit any) *previewScreen {
-	var src, ref, sel, name string
+	var sourceURL, ref, selector, name string
 	switch hit := hit.(type) {
 	case registry.Entry:
-		src, ref, sel, name = hit.Repo.URL, hit.Repo.Ref, hit.Path, hit.Name
+		sourceURL, ref, selector, name = hit.Repo.URL, hit.Repo.Ref, hit.Path, hit.Name
 	case registry.RemoteSkill:
-		src, sel, name = "https://github.com/"+hit.Source, hit.Name, hit.Name
+		sourceURL, selector, name = "https://github.com/"+hit.Source, hit.Name, hit.Name
 	default:
 		return nil
 	}
 	return newPreviewScreen(screenEnv, name, func() (app.Preview, string, error) {
 		installer, warn := targetInstaller(screenEnv)
-		preview, err := screenEnv.app.PreviewSkill(screenEnv.ctx, installer, src, ref, sel, app.Selector{}, false)
+		preview, err := screenEnv.app.PreviewSkill(screenEnv.ctx, installer, sourceURL, ref, selector, app.Selector{}, false)
 		return preview, warn, err
 	}, installLatest(screenEnv))
 }
@@ -136,14 +136,14 @@ func (s *previewScreen) Help() string {
 	if s.loading || s.err != nil {
 		return ""
 	}
-	inst := ""
+	installHint := ""
 	if s.install != nil {
-		inst = " • i install"
+		installHint = " • i install"
 	}
 	if s.reading {
-		return "↑/↓ scroll • pgup/pgdown page • [/] previous/next file • tab files" + inst
+		return "↑/↓ scroll • pgup/pgdown page • [/] previous/next file • tab files" + installHint
 	}
-	return "↑/↓ choose file • enter/tab read" + inst + " • / filter"
+	return "↑/↓ choose file • enter/tab read" + installHint + " • / filter"
 }
 
 func (s *previewScreen) Init() tea.Cmd {
@@ -170,9 +170,9 @@ func (s *previewScreen) Update(msg tea.Msg) tea.Cmd {
 
 // loaded shows the loaded preview and lists its files.
 func (s *previewScreen) loaded(msg previewLoadedMsg) {
-	s.loading, s.p, s.warn, s.err = false, msg.p, msg.warn, msg.err
-	items := make([]pickItem, 0, len(msg.p.Files))
-	for _, file := range msg.p.Files {
+	s.loading, s.preview, s.warn, s.err = false, msg.preview, msg.warn, msg.err
+	items := make([]pickItem, 0, len(msg.preview.Files))
+	for _, file := range msg.preview.Files {
 		item := pickItem{Title: file.Display(), Desc: app.FormatSize(file.Size), Value: file}
 		if file.Unprintable() {
 			item.Badge = "unprintable name"
@@ -236,10 +236,10 @@ func (s *previewScreen) readingKey(key tea.KeyMsg) tea.Cmd {
 }
 
 func (s *previewScreen) installCmd() tea.Cmd {
-	if s.install == nil || s.p.Source == nil {
+	if s.install == nil || s.preview.Source == nil {
 		return nil
 	}
-	return replace(s.install(s.p))
+	return replace(s.install(s.preview))
 }
 
 // sync shows the file under the cursor in the text pane.
@@ -255,7 +255,7 @@ func (s *previewScreen) sync() {
 	}
 	s.shown, s.width = file.Path, 0
 	if _, ok := s.texts[file.Path]; !ok {
-		text, err := s.p.Read(file.Path)
+		text, err := s.preview.Read(file.Path)
 		s.texts[file.Path] = fileText{text, err}
 	}
 	s.view.GotoTop()
@@ -279,7 +279,7 @@ func (s *previewScreen) content(width int) string {
 }
 
 func (s *previewScreen) header() string {
-	previewed := s.p.Skill
+	previewed := s.preview.Skill
 	title := accentStyle.Render(previewed.Name) + " " + badgeStyle.Render(versionBadge(previewed.Version))
 	if license := previewed.License.Label(); license != "" {
 		title += subtleStyle.Render(" • " + license)
@@ -289,14 +289,14 @@ func (s *previewScreen) header() string {
 	if previewed.Description != "" {
 		lines = append(lines, lipgloss.NewStyle().MaxWidth(width).Render(previewed.Description))
 	}
-	lines = append(lines, subtleStyle.MaxWidth(width).Render(s.p.Summary()+" • "+s.p.Origin))
-	if note := s.p.Note(); note != "" {
+	lines = append(lines, subtleStyle.MaxWidth(width).Render(s.preview.Summary()+" • "+s.preview.Origin))
+	if note := s.preview.Note(); note != "" {
 		lines = append(lines, warnStyle.Width(width).Render("Note: "+note))
 	}
 	if s.warn != "" {
 		lines = append(lines, warnStyle.Width(width).Render("Warning: "+s.warn))
 	}
-	if count := unprintable(s.p.Files); count > 0 {
+	if count := unprintable(s.preview.Files); count > 0 {
 		lines = append(lines, warnStyle.Width(width).Render(fmt.Sprintf(
 			"Warning: %s with control characters in the name, shown quoted; they are installed too.", plural(count, "file", "files"))))
 	}
@@ -313,19 +313,19 @@ func (s *previewScreen) View() string {
 	head := s.header() + "\n\n"
 	width, height := s.env.bodyWidth(), max(3, s.env.bodyHeight()-lipgloss.Height(head)+1)
 	split := width >= splitWidth
-	listW, textW := width, width
+	listWidth, textWidth := width, width
 	if split {
-		listW = min(40, max(24, width/3))
-		textW = width - listW - 3
+		listWidth = min(40, max(24, width/3))
+		textWidth = width - listWidth - 3
 	}
 	// Clip long paths instead of wrapping them, then pad to the pane.
-	list := lipgloss.NewStyle().MaxWidth(listW).MaxHeight(height).Render(s.files.View(listW, height))
-	list = lipgloss.NewStyle().Width(listW).Height(height).Render(list)
-	text := s.textPane(textW, height)
+	list := lipgloss.NewStyle().MaxWidth(listWidth).MaxHeight(height).Render(s.files.View(listWidth, height))
+	list = lipgloss.NewStyle().Width(listWidth).Height(height).Render(list)
+	text := s.textPane(textWidth, height)
 	switch {
 	case split:
-		sep := subtleStyle.Render(strings.TrimRight(strings.Repeat(" │ \n", height), "\n"))
-		return head + lipgloss.JoinHorizontal(lipgloss.Top, list, sep, text)
+		separator := subtleStyle.Render(strings.TrimRight(strings.Repeat(" │ \n", height), "\n"))
+		return head + lipgloss.JoinHorizontal(lipgloss.Top, list, separator, text)
 	case s.reading:
 		return head + text
 	}

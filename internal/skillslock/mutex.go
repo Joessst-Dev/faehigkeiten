@@ -22,11 +22,11 @@ var AcquireTimeout = 10 * time.Second
 // withFileLock runs locked while holding the exclusive companion file
 // <lockfilePath>.lock, the mutex the skills CLI uses for its lockfiles.
 func withFileLock(lockfilePath string, locked func() error) error {
-	abs, err := filepath.Abs(lockfilePath)
+	absolute, err := filepath.Abs(lockfilePath)
 	if err != nil {
 		return err
 	}
-	mutex := abs + ".lock"
+	mutex := absolute + ".lock"
 	deadline := time.Now().Add(AcquireTimeout)
 	for {
 		mutexFile, err := os.OpenFile(mutex, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0o644)
@@ -66,16 +66,16 @@ func breakStale(mutex string, stale fs.FileInfo) {
 	os.Remove(claimed)
 }
 
-// rename replaces dst, retrying briefly on Windows, where scanners and
+// rename replaces newPath, retrying briefly on Windows, where scanners and
 // readers can hold the file for a moment.
-func rename(src, dst string) error {
+func rename(oldPath, newPath string) error {
 	attempts := 1
 	if runtime.GOOS == "windows" {
 		attempts = 5
 	}
 	var err error
 	for i := 1; i <= attempts; i++ {
-		if err = os.Rename(src, dst); err == nil {
+		if err = os.Rename(oldPath, newPath); err == nil {
 			return nil
 		}
 		time.Sleep(time.Duration(i*15) * time.Millisecond)

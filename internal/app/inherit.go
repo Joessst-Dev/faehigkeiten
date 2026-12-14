@@ -54,7 +54,7 @@ func (a *App) ExpandBundle(ctx context.Context, bundle config.Bundle, refresh bo
 // bundles sharing parents or sources do not fetch them again. It is safe for
 // concurrent use.
 type sourceCache struct {
-	a       *App
+	app     *App
 	refresh bool
 	loads   memo[loaded]
 	// fetched counts the sources fetched, for tests.
@@ -62,28 +62,28 @@ type sourceCache struct {
 }
 
 func (a *App) newSourceCache(refresh bool) *sourceCache {
-	return &sourceCache{a: a, refresh: refresh}
+	return &sourceCache{app: a, refresh: refresh}
 }
 
-// load fetches src at the branch or tag ref and discovers its skills, like
-// App.Load, once per source and ref.
-func (c *sourceCache) load(ctx context.Context, src, ref string) (*source.Checkout, []skill.Skill, error) {
-	cached, err := c.loads.get(ctx, sourceKeyOf(src)+"\x00"+ref, func() (loaded, error) {
+// load fetches sourceURL at the branch or tag ref and discovers its skills,
+// like App.Load, once per source and ref.
+func (c *sourceCache) load(ctx context.Context, sourceURL, ref string) (*source.Checkout, []skill.Skill, error) {
+	cached, err := c.loads.get(ctx, sourceKeyOf(sourceURL)+"\x00"+ref, func() (loaded, error) {
 		c.fetched.Add(1)
-		checkout, skills, err := c.a.Load(ctx, src, ref, c.refresh)
+		checkout, skills, err := c.app.Load(ctx, sourceURL, ref, c.refresh)
 		return loaded{checkout, skills}, err
 	})
-	return cached.co, cached.skills, err
+	return cached.checkout, cached.skills, err
 }
 
-// sourceKeyOf is the normalized source src as sourceCache keys it: remote URLs
-// ignoring case, as repoKey does, and paths on this machine as they are, since
-// file systems may tell case apart. NUL cannot appear in a URL or ref, so keys
-// joined with it cannot collide.
-func sourceKeyOf(src string) string {
-	normalized, err := source.Normalize(src)
+// sourceKeyOf is the normalized source sourceURL as sourceCache keys it: remote
+// URLs ignoring case, as repoKey does, and paths on this machine as they are,
+// since file systems may tell case apart. NUL cannot appear in a URL or ref, so
+// keys joined with it cannot collide.
+func sourceKeyOf(sourceURL string) string {
+	normalized, err := source.Normalize(sourceURL)
 	if err != nil {
-		return src
+		return sourceURL
 	}
 	if source.IsLocal(normalized) || source.IsFileURL(normalized) {
 		return normalized
@@ -115,9 +115,9 @@ func (c *sourceCache) prefetch(ctx context.Context, refs []sourceRef) {
 }
 
 type expander struct {
-	a   *App
-	ctx context.Context
-	src *sourceCache
+	app     *App
+	ctx     context.Context
+	sources *sourceCache
 	// offline skips parents in other bundle repositories.
 	offline bool
 	repos   map[string]*BundleRepo
@@ -129,56 +129,56 @@ type expander struct {
 // source once, updating cached clones when refresh is set. It can expand
 // several bundles one after the other.
 func (a *App) newExpander(ctx context.Context, refresh, offline bool) *expander {
-	return &expander{a: a, ctx: ctx, src: a.newSourceCache(refresh), offline: offline, repos: map[string]*BundleRepo{}}
+	return &expander{app: a, ctx: ctx, sources: a.newSourceCache(refresh), offline: offline, repos: map[string]*BundleRepo{}}
 }
 
 // node is a bundle and the bundle repository its parents without a source are
 // bundles of, nil for saved bundles.
 type node struct {
-	b     config.Bundle
-	repo  *BundleRepo
-	label string
+	bundle config.Bundle
+	repo   *BundleRepo
+	label  string
 }
 
 func repoKey(url, ref string) string { return strings.ToLower(url) + "\x00" + ref }
 
-func (x *expander) repo(src, ref string) (*BundleRepo, error) {
-	if bundleRepo, ok := x.repos[repoKey(src, ref)]; ok {
+func (x *expander) repo(sourceURL, ref string) (*BundleRepo, error) {
+	if bundleRepo, ok := x.repos[repoKey(sourceURL, ref)]; ok {
 		return bundleRepo, nil
 	}
-	checkout, _, err := x.src.load(x.ctx, src, ref)
+	checkout, _, err := x.sources.load(x.ctx, sourceURL, ref)
 	if err != nil {
 		return nil, err
 	}
-	bundleRepo, err := newBundleRepo(src, ref, checkout)
+	bundleRepo, err := newBundleRepo(sourceURL, ref, checkout)
 	if err != nil {
 		return nil, err
 	}
 	// Sources are given normalized, but cached under the URL of the
 	// checkout too.
-	x.repos[repoKey(src, ref)] = bundleRepo
+	x.repos[repoKey(sourceURL, ref)] = bundleRepo
 	x.repos[repoKey(bundleRepo.Checkout.URL, ref)] = bundleRepo
 	return bundleRepo, nil
 }
 
 func (x *expander) root(bundle config.Bundle) (*Expanded, error) {
-	rootNode := node{b: bundle, label: bundle.Name}
+	rootNode := node{bundle: bundle, label: bundle.Name}
 	if bundle.Linked() {
 		bundleRepo, err := x.repo(bundle.Source, bundle.Ref)
 		if err != nil {
 			return nil, err
 		}
-		if rootNode.b, err = bundleRepo.Resolve(bundle); err != nil {
+		if rootNode.bundle, err = bundleRepo.Resolve(bundle); err != nil {
 			return nil, err
 		}
-		rootNode.repo, rootNode.label = bundleRepo, rootNode.b.Name
+		rootNode.repo, rootNode.label = bundleRepo, rootNode.bundle.Name
 	}
 	return x.run(rootNode)
 }
 
 // run expands current, the bundle being expanded.
 func (x *expander) run(current node) (*Expanded, error) {
-	expanded := &Expanded{Bundle: current.b}
+	expanded := &Expanded{Bundle: current.bundle}
 	skills, excluded, unmatched, err := x.expand(current)
 	if err != nil {
 		return expanded, err
@@ -197,9 +197,9 @@ func (x *expander) run(current node) (*Expanded, error) {
 // identity identifies n, to find bundles that extend each other.
 func (n node) identity() string {
 	if n.repo == nil {
-		return "saved\x00" + strings.ToLower(n.b.Name)
+		return "saved\x00" + strings.ToLower(n.bundle.Name)
 	}
-	return repoKey(n.repo.Checkout.URL, n.repo.Ref) + "\x00" + strings.ToLower(n.b.Name)
+	return repoKey(n.repo.Checkout.URL, n.repo.Ref) + "\x00" + strings.ToLower(n.bundle.Name)
 }
 
 // expand returns the skills of current with those it inherits, the inherited
@@ -219,12 +219,12 @@ func (x *expander) expand(current node) (skills, excluded []ExpandedSkill, unmat
 	if err != nil {
 		return nil, nil, nil, err
 	}
-	inherited, excluded, unmatched = excludeInherited(inherited, current.b.Exclude)
-	for _, own := range current.b.Skills {
+	inherited, excluded, unmatched = excludeInherited(inherited, current.bundle.Exclude)
+	for _, own := range current.bundle.Skills {
 		inherited = slices.DeleteFunc(inherited, func(candidate ExpandedSkill) bool { return candidate.Skill.Is(own.URL, own.Path) })
 	}
 	skills = inherited
-	for _, own := range current.b.Skills {
+	for _, own := range current.bundle.Skills {
 		skills = append(skills, ExpandedSkill{Skill: own})
 	}
 	return skills, excluded, unmatched, nil
@@ -235,7 +235,7 @@ func (x *expander) expand(current node) (skills, excluded []ExpandedSkill, unmat
 // one in its place.
 func (x *expander) inherit(current node) ([]ExpandedSkill, error) {
 	var inherited []ExpandedSkill
-	for _, ref := range current.b.Extends {
+	for _, ref := range current.bundle.Extends {
 		if x.offline && !ref.Local() {
 			continue
 		}
@@ -301,17 +301,17 @@ func (x *expander) parent(child node, ref config.BundleRef) (node, error) {
 		if !ok {
 			return node{}, fmt.Errorf("%w: %s defines no bundle %s", config.ErrBundleNotFound, child.repo.Name(), ref.Bundle)
 		}
-		return node{b: fileBundle, repo: child.repo, label: fileBundle.Name}, nil
+		return node{bundle: fileBundle, repo: child.repo, label: fileBundle.Name}, nil
 	}
-	saved, ok := x.a.Config.Bundle(ref.Bundle)
+	saved, ok := x.app.Config.Bundle(ref.Bundle)
 	if !ok {
 		return node{}, fmt.Errorf("%w: %s", config.ErrBundleNotFound, ref.Bundle)
 	}
 	if !saved.Linked() {
-		return node{b: saved, label: saved.Name}, nil
+		return node{bundle: saved, label: saved.Name}, nil
 	}
 	if x.offline {
-		return node{b: config.Bundle{Name: saved.Name}, label: saved.Name}, nil
+		return node{bundle: config.Bundle{Name: saved.Name}, label: saved.Name}, nil
 	}
 	bundleRepo, err := x.repo(saved.Source, saved.Ref)
 	if err != nil {
@@ -321,7 +321,7 @@ func (x *expander) parent(child node, ref config.BundleRef) (node, error) {
 	if err != nil {
 		return node{}, err
 	}
-	return node{b: resolved, repo: bundleRepo, label: saved.Name}, nil
+	return node{bundle: resolved, repo: bundleRepo, label: saved.Name}, nil
 }
 
 // remoteParent returns the bundle ref names in another bundle repository,
@@ -342,7 +342,7 @@ func (x *expander) remoteParent(ref config.BundleRef) (node, error) {
 	if bundleRepo.File.Multi {
 		label += "#" + fileBundle.Name
 	}
-	return node{b: fileBundle, repo: bundleRepo, label: label}, nil
+	return node{bundle: fileBundle, repo: bundleRepo, label: label}, nil
 }
 
 // ExpandDirBundle expands the bundle named name of the bundle file of
@@ -358,7 +358,7 @@ func (a *App) ExpandDirBundle(ctx context.Context, bundleDir *BundleDir, name st
 	}
 	bundleExpander := a.newExpander(ctx, refresh, false)
 	self := bundleExpander.addDir(bundleDir, file)
-	return bundleExpander.run(node{b: fileBundle, repo: self, label: fileBundle.Name})
+	return bundleExpander.run(node{bundle: fileBundle, repo: self, label: fileBundle.Name})
 }
 
 // addDir adds the bundle repository bundleDir, with its bundle file file as

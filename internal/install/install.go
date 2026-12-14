@@ -68,12 +68,12 @@ func (t Target) dir(knownAgent agent.Agent) (string, error) {
 // noSymlinks fails if any existing path component of dir below root is a
 // symlink. Directories configured outside root are left to the user.
 func noSymlinks(root, dir string) error {
-	rel, err := filepath.Rel(root, dir)
-	if err != nil || !filepath.IsLocal(rel) {
+	relativePath, err := filepath.Rel(root, dir)
+	if err != nil || !filepath.IsLocal(relativePath) {
 		return nil
 	}
 	path := root
-	for part := range strings.SplitSeq(rel, string(filepath.Separator)) {
+	for part := range strings.SplitSeq(relativePath, string(filepath.Separator)) {
 		path = filepath.Join(path, part)
 		fileInfo, err := os.Lstat(path)
 		if errors.Is(err, fs.ErrNotExist) {
@@ -182,67 +182,67 @@ func (in *Installer) foreignErr(name string) error {
 
 // Install copies the skill to every agent directory and records it in the
 // lockfile. The lockfile is not saved.
-func (in *Installer) Install(req Request) (lock.Entry, error) {
-	req, err := withInstallDefaults(req)
+func (in *Installer) Install(request Request) (lock.Entry, error) {
+	request, err := withInstallDefaults(request)
 	if err != nil {
 		return lock.Entry{}, err
 	}
-	name, err := in.installName(req)
+	name, err := in.installName(request)
 	if err != nil {
 		return lock.Entry{}, err
 	}
 	if in.Shared != nil {
 		// The skills CLI hashes and links the copy in .agents/skills.
-		req.Agents = in.Shared.withCanonical(req.Agents)
+		request.Agents = in.Shared.withCanonical(request.Agents)
 	}
-	dirs, err := in.Target.Dirs(req.Agents)
+	dirs, err := in.Target.Dirs(request.Agents)
 	if err != nil {
 		return lock.Entry{}, err
 	}
-	prev, managed := in.Lock.Get(name)
-	prevDirs, err := in.replacedDirs(req, prev, managed)
+	previous, managed := in.Lock.Get(name)
+	previousDirs, err := in.replacedDirs(request, previous, managed)
 	if err != nil {
 		return lock.Entry{}, err
 	}
-	if err := copyIntoDirs(req, name, dirs, prevDirs); err != nil {
+	if err := copyIntoDirs(request, name, dirs, previousDirs); err != nil {
 		return lock.Entry{}, err
 	}
-	entry, err := in.installedEntry(req, name, prev, managed)
+	entry, err := in.installedEntry(request, name, previous, managed)
 	if err != nil {
 		return lock.Entry{}, err
 	}
-	in.Shared.recordTree(name, req.Checkout, req.Skill.Path)
+	in.Shared.recordTree(name, request.Checkout, request.Skill.Path)
 	in.Lock.Upsert(entry)
 	return entry, nil
 }
 
-// withInstallDefaults checks that req selects agents and fills in its
+// withInstallDefaults checks that request selects agents and fills in its
 // tracking mode: version tracking when pinned, else the skill's default.
-func withInstallDefaults(req Request) (Request, error) {
-	if len(req.Agents) == 0 {
-		return req, errors.New("no agents selected")
+func withInstallDefaults(request Request) (Request, error) {
+	if len(request.Agents) == 0 {
+		return request, errors.New("no agents selected")
 	}
-	if req.Pinned {
-		req.Tracking = lock.TrackVersion
+	if request.Pinned {
+		request.Tracking = lock.TrackVersion
 	}
-	if req.Tracking == "" {
-		req.Tracking = DefaultTracking(req.Skill)
+	if request.Tracking == "" {
+		request.Tracking = DefaultTracking(request.Skill)
 	}
-	if req.Tracking == lock.TrackVersion && !req.Skill.HasVersion() {
-		return req, fmt.Errorf("skill %s has no version; use hash tracking instead", req.Skill.Name)
+	if request.Tracking == lock.TrackVersion && !request.Skill.HasVersion() {
+		return request, fmt.Errorf("skill %s has no version; use hash tracking instead", request.Skill.Name)
 	}
-	return req, nil
+	return request, nil
 }
 
-// installName returns the directory name req installs the skill under: the
+// installName returns the directory name request installs the skill under: the
 // requested name, else one derived from the skill's name.
-func (in *Installer) installName(req Request) (string, error) {
-	name := DirName(req.Skill.Name)
-	if req.Name != "" {
-		if err := lock.ValidateName(req.Name); err != nil {
+func (in *Installer) installName(request Request) (string, error) {
+	name := DirName(request.Skill.Name)
+	if request.Name != "" {
+		if err := lock.ValidateName(request.Name); err != nil {
 			return "", err
 		}
-		name = req.Name
+		name = request.Name
 	}
 	if err := in.foreignErr(name); err != nil {
 		return "", err
@@ -250,40 +250,40 @@ func (in *Installer) installName(req Request) (string, error) {
 	return name, nil
 }
 
-// replacedDirs returns the agent directories of prev, the entry req
-// replaces if managed, after checking that req may replace it.
-func (in *Installer) replacedDirs(req Request, prev lock.Entry, managed bool) ([]string, error) {
+// replacedDirs returns the agent directories of previous, the entry request
+// replaces if managed, after checking that request may replace it.
+func (in *Installer) replacedDirs(request Request, previous lock.Entry, managed bool) ([]string, error) {
 	if !managed {
 		return nil, nil
 	}
 	// Local-only entries (adopted without a source) may be replaced by any source.
-	if prev.Source != "" && prev.Source != req.Checkout.URL && !req.Force {
-		return nil, fmt.Errorf("%w: %s is installed from %s", ErrConflict, prev.Name, prev.Source)
+	if previous.Source != "" && previous.Source != request.Checkout.URL && !request.Force {
+		return nil, fmt.Errorf("%w: %s is installed from %s", ErrConflict, previous.Name, previous.Source)
 	}
-	return in.entryDirs(prev)
+	return in.entryDirs(previous)
 }
 
-// copyIntoDirs copies the skill of req as name into every directory of dirs
+// copyIntoDirs copies the skill of request as name into every directory of dirs
 // and removes the copies in prevDirs that are no longer selected.
-func copyIntoDirs(req Request, name string, dirs, prevDirs []string) error {
+func copyIntoDirs(request Request, name string, dirs, previousDirs []string) error {
 	targets := make([]string, len(dirs))
 	for i, dir := range dirs {
 		targets[i] = filepath.Join(dir, name)
 	}
-	if !req.Force {
-		if err := checkUnmanagedTargets(dirs, targets, prevDirs); err != nil {
+	if !request.Force {
+		if err := checkUnmanagedTargets(dirs, targets, previousDirs); err != nil {
 			return err
 		}
 	}
-	if err := replaceDirs(req.Skill.Dir, targets); err != nil {
+	if err := replaceDirs(request.Skill.Dir, targets); err != nil {
 		return err
 	}
 	// Remove copies for agents that are no longer selected.
-	for _, prevDir := range prevDirs {
-		if slices.Contains(dirs, prevDir) {
+	for _, previousDir := range previousDirs {
+		if slices.Contains(dirs, previousDir) {
 			continue
 		}
-		if err := os.RemoveAll(filepath.Join(prevDir, name)); err != nil {
+		if err := os.RemoveAll(filepath.Join(previousDir, name)); err != nil {
 			return err
 		}
 	}
@@ -292,48 +292,48 @@ func copyIntoDirs(req Request, name string, dirs, prevDirs []string) error {
 
 // checkUnmanagedTargets fails for the first of targets, the copies to write
 // into dirs, that exists in a directory not in prevDirs.
-func checkUnmanagedTargets(dirs, targets, prevDirs []string) error {
+func checkUnmanagedTargets(dirs, targets, previousDirs []string) error {
 	for i, dir := range dirs {
-		if exists(targets[i]) && !slices.Contains(prevDirs, dir) {
+		if exists(targets[i]) && !slices.Contains(previousDirs, dir) {
 			return fmt.Errorf("%w: %s", ErrConflict, targets[i])
 		}
 	}
 	return nil
 }
 
-// installedEntry returns the lockfile entry of the skill req installed as
-// name, replacing prev if managed.
-func (in *Installer) installedEntry(req Request, name string, prev lock.Entry, managed bool) (lock.Entry, error) {
+// installedEntry returns the lockfile entry of the skill request installed as
+// name, replacing previous if managed.
+func (in *Installer) installedEntry(request Request, name string, previous lock.Entry, managed bool) (lock.Entry, error) {
 	entry := lock.Entry{
 		Name:        name,
-		Source:      req.Checkout.URL,
-		Path:        req.Skill.Path,
-		Ref:         req.Checkout.Ref,
-		Commit:      req.Checkout.Commit,
-		Tracking:    req.Tracking,
-		Pinned:      req.Pinned,
+		Source:      request.Checkout.URL,
+		Path:        request.Skill.Path,
+		Ref:         request.Checkout.Ref,
+		Commit:      request.Checkout.Commit,
+		Tracking:    request.Tracking,
+		Pinned:      request.Pinned,
 		InstalledAt: in.now(),
 	}
-	if managed && prev.Source == req.Checkout.URL {
+	if managed && previous.Source == request.Checkout.URL {
 		// The same skill installed again, e.g. updated: it stays in its bundles.
-		entry.Bundles = slices.Clone(prev.Bundles)
+		entry.Bundles = slices.Clone(previous.Bundles)
 	}
-	if req.Bundle != "" && !hasBundle(entry.Bundles, req.Bundle) {
-		entry.Bundles = append(entry.Bundles, req.Bundle)
+	if request.Bundle != "" && !hasBundle(entry.Bundles, request.Bundle) {
+		entry.Bundles = append(entry.Bundles, request.Bundle)
 	}
-	SetLicense(&entry, req.Skill.License)
-	for _, selected := range req.Agents {
+	SetLicense(&entry, request.Skill.License)
+	for _, selected := range request.Agents {
 		entry.Agents = append(entry.Agents, selected.ID)
 	}
-	if req.Tracking == lock.TrackVersion {
-		entry.Version = req.Skill.Version
+	if request.Tracking == lock.TrackVersion {
+		entry.Version = request.Skill.Version
 	}
-	if req.Tracking == lock.TrackNone {
+	if request.Tracking == lock.TrackNone {
 		return entry, nil
 	}
 	// The hash describes the installed content. Hash tracking compares it
 	// with upstream; all tracked skills use it to detect local edits.
-	hash, err := skill.Hash(req.Skill.Dir)
+	hash, err := skill.Hash(request.Skill.Dir)
 	if err != nil {
 		return lock.Entry{}, err
 	}
@@ -565,52 +565,52 @@ func exists(path string) bool {
 	return err == nil
 }
 
-// replaceDirs copies src to every destination. All copies are first written
-// to temporary siblings and only swapped in once every copy succeeded, so a
-// failed copy leaves all destinations untouched.
-func replaceDirs(src string, dsts []string) error {
-	tempDirs := make([]string, 0, len(dsts))
+// replaceDirs copies sourceDir to every directory of targetDirs. All copies are
+// first written to temporary siblings and only swapped in once every copy
+// succeeded, so a failed copy leaves all of them untouched.
+func replaceDirs(sourceDir string, targetDirs []string) error {
+	tempDirs := make([]string, 0, len(targetDirs))
 	defer func() {
 		for _, tempDir := range tempDirs {
 			os.RemoveAll(tempDir)
 		}
 	}()
-	for _, dst := range dsts {
-		if err := os.MkdirAll(filepath.Dir(dst), 0o755); err != nil {
+	for _, targetDir := range targetDirs {
+		if err := os.MkdirAll(filepath.Dir(targetDir), 0o755); err != nil {
 			return err
 		}
-		tempDir, err := os.MkdirTemp(filepath.Dir(dst), "."+filepath.Base(dst)+".tmp-")
+		tempDir, err := os.MkdirTemp(filepath.Dir(targetDir), "."+filepath.Base(targetDir)+".tmp-")
 		if err != nil {
 			return err
 		}
 		tempDirs = append(tempDirs, tempDir)
-		if err := copyTree(src, tempDir); err != nil {
+		if err := copyTree(sourceDir, tempDir); err != nil {
 			return err
 		}
 	}
-	for i, dst := range dsts {
-		if err := os.RemoveAll(dst); err != nil {
+	for i, targetDir := range targetDirs {
+		if err := os.RemoveAll(targetDir); err != nil {
 			return err
 		}
-		if err := os.Rename(tempDirs[i], dst); err != nil {
+		if err := os.Rename(tempDirs[i], targetDir); err != nil {
 			return err
 		}
 	}
 	return nil
 }
 
-func copyTree(src, dst string) error {
-	return filepath.WalkDir(src, func(path string, dirEntry fs.DirEntry, err error) error {
+func copyTree(sourceDir, targetDir string) error {
+	return filepath.WalkDir(sourceDir, func(path string, dirEntry fs.DirEntry, err error) error {
 		if err != nil {
 			return err
 		}
-		rel, err := filepath.Rel(src, path)
+		relativePath, err := filepath.Rel(sourceDir, path)
 		if err != nil {
 			return err
 		}
-		target := filepath.Join(dst, rel)
+		target := filepath.Join(targetDir, relativePath)
 		if dirEntry.IsDir() {
-			if path != src && dirEntry.Name() == ".git" {
+			if path != sourceDir && dirEntry.Name() == ".git" {
 				return filepath.SkipDir
 			}
 			return os.MkdirAll(target, 0o755)
@@ -626,13 +626,13 @@ func copyTree(src, dst string) error {
 	})
 }
 
-func copyFile(src, dst string, perm fs.FileMode) error {
-	input, err := os.Open(src)
+func copyFile(sourcePath, targetPath string, mode fs.FileMode) error {
+	input, err := os.Open(sourcePath)
 	if err != nil {
 		return err
 	}
 	defer input.Close()
-	output, err := os.OpenFile(dst, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, perm|0o200)
+	output, err := os.OpenFile(targetPath, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, mode|0o200)
 	if err != nil {
 		return err
 	}
@@ -784,8 +784,8 @@ func (in *Installer) unmanagedSkill(managed map[string]bool, name, dir string) (
 // fails is reported in errs and does not stop the others. If saving fails, the
 // adopted entries are removed again so that a later save does not record them
 // unnoticed, and err is set.
-func (in *Installer) AdoptAll(reqs []AdoptRequest) (entries []lock.Entry, errs []error, err error) {
-	for _, request := range reqs {
+func (in *Installer) AdoptAll(requests []AdoptRequest) (entries []lock.Entry, errs []error, err error) {
+	for _, request := range requests {
 		entry, err := in.Adopt(request)
 		if err != nil {
 			errs = append(errs, fmt.Errorf("%s: %w", request.Found.Name, err))
@@ -854,16 +854,16 @@ func DefaultAdoptTracking(candidate skill.Skill) lock.Tracking {
 // kept as they are; the recorded version or hash describes the local copy, so
 // an update check reports a difference to upstream right away. The lockfile
 // is not saved.
-func (in *Installer) Adopt(req AdoptRequest) (lock.Entry, error) {
-	found := req.Found
+func (in *Installer) Adopt(request AdoptRequest) (lock.Entry, error) {
+	found := request.Found
 	if err := in.checkAdoptable(found); err != nil {
 		return lock.Entry{}, err
 	}
 	entry := lock.Entry{Name: found.Name, Agents: found.Agents, Tracking: lock.TrackNone, InstalledAt: in.now()}
 	// Local-only skills have no path; their directory is their root.
 	SetLicense(&entry, found.License())
-	if req.Checkout == nil || req.Upstream == nil {
-		if req.Tracking != "" && req.Tracking != lock.TrackNone {
+	if request.Checkout == nil || request.Upstream == nil {
+		if request.Tracking != "" && request.Tracking != lock.TrackNone {
 			return lock.Entry{}, fmt.Errorf("local-only skill %s cannot be tracked for updates", found.Name)
 		}
 		in.Lock.Upsert(entry)
@@ -874,20 +874,20 @@ func (in *Installer) Adopt(req AdoptRequest) (lock.Entry, error) {
 	if err != nil {
 		return lock.Entry{}, err
 	}
-	upstream, err := skill.Hash(req.Upstream.Dir)
+	upstream, err := skill.Hash(request.Upstream.Dir)
 	if err != nil {
 		return lock.Entry{}, err
 	}
-	entry.Source = req.Checkout.URL
-	entry.Path = req.Upstream.Path
-	SetLicense(&entry, req.Upstream.License)
-	entry.Ref = req.Checkout.Ref
+	entry.Source = request.Checkout.URL
+	entry.Path = request.Upstream.Path
+	SetLicense(&entry, request.Upstream.License)
+	entry.Ref = request.Checkout.Ref
 	if local == upstream {
 		// Only claim a commit when the local copy matches it exactly.
-		entry.Commit = req.Checkout.Commit
-		in.Shared.recordTree(found.Name, req.Checkout, req.Upstream.Path)
+		entry.Commit = request.Checkout.Commit
+		in.Shared.recordTree(found.Name, request.Checkout, request.Upstream.Path)
 	}
-	if err := setAdoptTracking(&entry, req, local); err != nil {
+	if err := setAdoptTracking(&entry, request, local); err != nil {
 		return lock.Entry{}, err
 	}
 	if err := in.copyCanonical(&entry, found.Dirs[0]); err != nil {
@@ -912,19 +912,19 @@ func (in *Installer) checkAdoptable(found Found) error {
 	return in.foreignErr(found.Name)
 }
 
-// setAdoptTracking records the tracking mode of req in entry, with the
+// setAdoptTracking records the tracking mode of request in entry, with the
 // version of the local copy and its hash local.
-func setAdoptTracking(entry *lock.Entry, req AdoptRequest, local string) error {
-	entry.Tracking = req.Tracking
+func setAdoptTracking(entry *lock.Entry, request AdoptRequest, local string) error {
+	entry.Tracking = request.Tracking
 	if entry.Tracking == "" {
-		entry.Tracking = DefaultAdoptTracking(*req.Upstream)
+		entry.Tracking = DefaultAdoptTracking(*request.Upstream)
 	}
 	switch entry.Tracking {
 	case lock.TrackVersion:
-		if !req.Upstream.HasVersion() {
-			return fmt.Errorf("upstream skill %s has no version; use hash tracking instead", req.Upstream.Name)
+		if !request.Upstream.HasVersion() {
+			return fmt.Errorf("upstream skill %s has no version; use hash tracking instead", request.Upstream.Name)
 		}
-		entry.Version = req.Found.Version
+		entry.Version = request.Found.Version
 		if entry.Version == "" {
 			// Unknown local version: any upstream version counts as an update.
 			entry.Version = UnknownVersion

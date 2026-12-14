@@ -61,17 +61,17 @@ func licenseOfInstalled(screenEnv *env, installer *install.Installer, installed 
 
 // licenseOfHit shows the license of a search result, fetching its repository.
 func licenseOfHit(screenEnv *env, hit any) *licenseScreen {
-	var src, ref, sel, name string
+	var sourceURL, ref, selector, name string
 	switch hit := hit.(type) {
 	case registry.Entry:
-		src, ref, sel, name = hit.Repo.URL, hit.Repo.Ref, hit.Path, hit.Name
+		sourceURL, ref, selector, name = hit.Repo.URL, hit.Repo.Ref, hit.Path, hit.Name
 	case registry.RemoteSkill:
-		src, sel, name = "https://github.com/"+hit.Source, hit.Name, hit.Name
+		sourceURL, selector, name = "https://github.com/"+hit.Source, hit.Name, hit.Name
 	default:
 		return nil
 	}
 	return newLicenseScreen(screenEnv, name, noNote(func() (string, error) {
-		return screenEnv.app.SkillLicenseText(screenEnv.ctx, src, ref, sel)
+		return screenEnv.app.SkillLicenseText(screenEnv.ctx, sourceURL, ref, selector)
 	}))
 }
 

@@ -29,9 +29,9 @@ type resumer interface {
 }
 
 type (
-	pushMsg    struct{ s screen }
+	pushMsg    struct{ screen screen }
 	popMsg     struct{}
-	replaceMsg struct{ s screen }
+	replaceMsg struct{ screen screen }
 	// routed delivers an async result to the screen that started it.
 	routed struct {
 		to  screen
@@ -105,11 +105,11 @@ func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			return m, tea.Quit
 		}
 	case pushMsg:
-		m.stack = append(m.stack, msg.s)
-		return m, msg.s.Init()
+		m.stack = append(m.stack, msg.screen)
+		return m, msg.screen.Init()
 	case replaceMsg:
-		m.stack[len(m.stack)-1] = msg.s
-		return m, msg.s.Init()
+		m.stack[len(m.stack)-1] = msg.screen
+		return m, msg.screen.Init()
 	case popMsg:
 		if len(m.stack) == 1 {
 			return m, tea.Quit
@@ -143,16 +143,16 @@ var (
 	warnColor = lipgloss.AdaptiveColor{Light: "#B26A00", Dark: "#FFC66D"}
 	errColor  = lipgloss.AdaptiveColor{Light: "#C62828", Dark: "#FF8A80"}
 
-	barBg       = lipgloss.AdaptiveColor{Light: "#ECE8F8", Dark: "#2B2640"}
-	barStyle    = lipgloss.NewStyle().Background(barBg).Foreground(subtle)
-	footerStyle = lipgloss.NewStyle().Background(barBg).Foreground(subtle).Padding(0, 1)
-	titleStyle  = lipgloss.NewStyle().Bold(true).Foreground(lipgloss.Color("#FFFFFF")).Background(accent).Padding(0, 1)
-	crumbStyle  = lipgloss.NewStyle().Background(barBg).Foreground(subtle)
-	subtleStyle = lipgloss.NewStyle().Foreground(subtle)
-	accentStyle = lipgloss.NewStyle().Foreground(accent).Bold(true)
-	okStyle     = lipgloss.NewStyle().Foreground(okColor)
-	warnStyle   = lipgloss.NewStyle().Foreground(warnColor)
-	errStyle    = lipgloss.NewStyle().Foreground(errColor)
+	barBackground = lipgloss.AdaptiveColor{Light: "#ECE8F8", Dark: "#2B2640"}
+	barStyle      = lipgloss.NewStyle().Background(barBackground).Foreground(subtle)
+	footerStyle   = lipgloss.NewStyle().Background(barBackground).Foreground(subtle).Padding(0, 1)
+	titleStyle    = lipgloss.NewStyle().Bold(true).Foreground(lipgloss.Color("#FFFFFF")).Background(accent).Padding(0, 1)
+	crumbStyle    = lipgloss.NewStyle().Background(barBackground).Foreground(subtle)
+	subtleStyle   = lipgloss.NewStyle().Foreground(subtle)
+	accentStyle   = lipgloss.NewStyle().Foreground(accent).Bold(true)
+	okStyle       = lipgloss.NewStyle().Foreground(okColor)
+	warnStyle     = lipgloss.NewStyle().Foreground(warnColor)
+	errStyle      = lipgloss.NewStyle().Foreground(errColor)
 )
 
 // Layout: title bar, target line, blank, body, blank, help bar.
