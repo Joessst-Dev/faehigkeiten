@@ -53,7 +53,7 @@ skills:
 | `version` | installed version; kept when a skill is switched to `hash` tracking |
 | `hash` | SHA-256 of the installed content, used to detect updates and [local modifications](../guide/update-tracking#local-modifications) |
 | `pinned` | `true` for skills installed at an explicit version, which `fgk update` skips (see [Versions and pinning](../guide/versions)) |
-| `bundles` | [bundles](../guide/bundles) the skill was installed from |
+| `bundles` | [bundles](../guide/bundles) the skill was installed from (the bundle installed, not the bundles it extends) |
 | `license` | SPDX identifier (or expression) of its [license](../guide/licenses); left out for an unrecognised license file |
 | `license_file` | license file, relative to the root of the source |
 | `no_license` | `true` for skills without a license |

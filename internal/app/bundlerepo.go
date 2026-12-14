@@ -153,6 +153,10 @@ func (d *BundleDir) rules() sourceRules {
 	return rulesDir
 }
 
+// SameSource reports whether the sources a and b, as the bundle file of d
+// writes them or as given on the command line, name the same repository.
+func (d *BundleDir) SameSource(a, b string) bool { return d.sameSource(a, b) }
+
 // sameSource reports whether the sources a and b, as the bundle file of d
 // writes them, name the same repository: owner/repo and its GitHub URL, a
 // relative and an absolute path, with or without .git.
@@ -413,6 +417,7 @@ func (a *App) CheckBundleDir(ctx context.Context, d *BundleDir, offline bool) (c
 			report(err, false)
 		}
 	}
+	problems = append(problems, a.checkInheritance(ctx, d, file, offline)...)
 	unlisted, err := d.Unlisted()
 	if err != nil {
 		return file, problems, err
@@ -424,6 +429,33 @@ func (a *App) CheckBundleDir(ctx context.Context, d *BundleDir, offline bool) (c
 		problems = append(problems, d.uncommitted(file)...)
 	}
 	return file, problems, nil
+}
+
+// checkInheritance expands the bundles of file, the bundle file of d, that
+// extend others or exclude skills, and reports parents that cannot be read and
+// exclusions that drop nothing. Offline, parents in other bundle repositories
+// are left out, so exclusions are not checked.
+func (a *App) checkInheritance(ctx context.Context, d *BundleDir, file config.BundleFile, offline bool) []Problem {
+	self := &BundleRepo{Src: d.Dir, Checkout: d.checkout(), File: file}
+	var problems []Problem
+	for _, b := range file.Bundles {
+		if !b.Inherits() && len(b.Exclude) == 0 {
+			continue
+		}
+		x := &expander{a: a, ctx: ctx, refresh: !offline, offline: offline, repos: map[string]*BundleRepo{repoKey(d.Dir, ""): self}}
+		_, _, unmatched, err := x.expand(node{b: b, repo: self, label: b.Name})
+		if err != nil {
+			problems = append(problems, Problem{Bundles: []string{b.Name}, Err: err})
+			continue
+		}
+		if offline {
+			continue
+		}
+		for _, e := range unmatched {
+			problems = append(problems, Problem{Bundles: []string{b.Name}, Err: fmt.Errorf("excludes %s, which it does not inherit", e), Warning: true})
+		}
+	}
+	return problems
 }
 
 // uncommitted warns about the bundle file and skills of the git repository d

@@ -8,6 +8,7 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"strings"
 
 	"github.com/spf13/cobra"
 
@@ -34,12 +35,15 @@ owner/repo and git URLs, besides the skills of the repository itself; in a
 plain directory, also from directories, written relative to it.
 
 When the bundle file lists several bundles, name the one to change with
---bundle.`,
+--bundle. A bundle can extend other bundles of the file, or of other bundle
+repositories ("bundle repo extend"), and leave out skills it inherits
+("bundle repo exclude").`,
 		Example: `  faehigkeiten bundle repo init team-bundle
   faehigkeiten bundle repo skill our-conventions -d "How we write Go"
   faehigkeiten bundle repo add samber/cc-skills-golang golang-cli golang-testing@1.2.0
   faehigkeiten bundle repo create web -d "Frontend"
   faehigkeiten bundle repo add -b web --local our-conventions
+  faehigkeiten bundle repo extend -b web go
   faehigkeiten bundle repo publish go-starter
   faehigkeiten bundle repo check`,
 	}
@@ -52,6 +56,10 @@ When the bundle file lists several bundles, name the one to change with
 		newBundleRepoDescribeCommand(&dir),
 		newBundleRepoAddCommand(&dir),
 		newBundleRepoRemoveCommand(&dir),
+		newBundleRepoExtendCommand(&dir),
+		newBundleRepoUnextendCommand(&dir),
+		newBundleRepoExcludeCommand(&dir),
+		newBundleRepoIncludeCommand(&dir),
 		newBundleRepoSkillCommand(&dir),
 		newBundleRepoPublishCommand(&dir),
 		newBundleRepoShowCommand(&dir),
@@ -487,10 +495,22 @@ file before installing it.`,
 			}
 			out := cmd.OutOrStdout()
 			if len(config.BundleFilesIn(d.Dir)) == 0 {
+				refs, ex, err := publishedInheritance(d, cfg, b, []string{name})
+				if err != nil {
+					return err
+				}
 				if d, err = app.CreateBundleDir(d.Dir, config.Bundle{Name: name, Description: b.Description, Skills: b.Skills}); err != nil {
 					return err
 				}
-			} else if d, err = publishInto(out, d.Dir, b, name, force); err != nil {
+				if len(refs) > 0 || len(ex) > 0 {
+					if err := cmp.Or(d.File.SetExtends(name, refs), d.File.SetExclude(name, ex)); err != nil {
+						return err
+					}
+					if err := d.File.Save(); err != nil {
+						return err
+					}
+				}
+			} else if d, err = publishInto(out, d.Dir, cfg, b, name, force); err != nil {
 				return err
 			}
 			fmt.Fprintf(out, "published bundle %s to %s (%d skills)\n", name, fileName(d), len(b.Skills))
@@ -520,12 +540,20 @@ file before installing it.`,
 
 // publishInto writes b as the bundle named name into the bundle file of the
 // bundle repository in dir, and returns it.
-func publishInto(out io.Writer, dir string, b config.Bundle, name string, force bool) (*app.BundleDir, error) {
+func publishInto(out io.Writer, dir string, cfg *config.Config, b config.Bundle, name string, force bool) (*app.BundleDir, error) {
 	d, err := app.OpenBundleDir(dir)
 	if err != nil {
 		return nil, err
 	}
 	skills, err := d.BundleSkills(b.Skills)
+	if err != nil {
+		return nil, err
+	}
+	file, err := d.File.Parse()
+	if err != nil {
+		return nil, err
+	}
+	refs, ex, err := publishedInheritance(d, cfg, b, append(file.Names(), name))
 	if err != nil {
 		return nil, err
 	}
@@ -554,6 +582,12 @@ func publishInto(out io.Writer, dir string, b config.Bundle, name string, force 
 			}
 		}
 	}
+	if existing.Name == "" {
+		existing.Name = name
+	}
+	if err := cmp.Or(d.File.SetExtends(existing.Name, refs), d.File.SetExclude(existing.Name, ex)); err != nil {
+		return nil, err
+	}
 	return d, d.File.Save()
 }
 
@@ -563,8 +597,8 @@ func newBundleRepoShowCommand(dir *string) *cobra.Command {
 		Aliases: []string{"ls"},
 		Short:   "List the bundles and skills of the bundle file",
 		Long: `List the bundles of the bundle file and their skills, as the file writes
-them, without fetching anything. "faehigkeiten bundle repo check" checks
-that they can be installed.`,
+them, without fetching anything: the skills of bundles they extend are not
+listed. "faehigkeiten bundle repo check" checks that they can be installed.`,
 		Args: cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error {
 			d, err := app.OpenBundleDir(*dir)
@@ -585,6 +619,16 @@ that they can be installed.`,
 					fmt.Fprintf(out, ": %s", truncate(b.Description, 70))
 				}
 				fmt.Fprintln(out)
+				if b.Inherits() {
+					fmt.Fprintf(out, "extends: %s\n", refsColumn(b.Extends))
+				}
+				if len(b.Exclude) > 0 {
+					ex := make([]string, len(b.Exclude))
+					for i, e := range b.Exclude {
+						ex[i] = e.String()
+					}
+					fmt.Fprintf(out, "exclude: %s\n", strings.Join(ex, ", "))
+				}
 				if len(b.Skills) == 0 {
 					fmt.Fprintln(out, "no skills")
 					continue
@@ -608,12 +652,14 @@ func newBundleRepoCheckCommand(dir *string) *cobra.Command {
 		Use:   "check",
 		Short: "Check that the bundles of the bundle file can be installed",
 		Long: `Read the bundle file as others will and check that every skill is found in
-its source and every pinned version in its history. It warns about skills
-of the repository that no bundle lists and, in a git repository, about
-changes that are not committed, which others do not get.
+its source and every pinned version in its history, and that the bundles
+that bundles extend can be read. It warns about skills of the repository
+that no bundle lists, about exclusions that leave out no inherited skill
+and, in a git repository, about changes that are not committed, which
+others do not get.
 
-With --offline, sources are not fetched: only the bundle file and the
-skills of the repository itself are checked. Exits with status 1 if there
+With --offline, sources are not fetched: only the bundle file, the skills
+of the repository itself and the bundles it extends of its own are checked. Exits with status 1 if there
 are errors, so it can run in CI.`,
 		Args: cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error {

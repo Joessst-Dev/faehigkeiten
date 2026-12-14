@@ -37,6 +37,14 @@ bundles:                     # your skill bundles (`fgk bundle`, or Skill bundle
         url: https://github.com/samber/cc-skills-golang
         path: skills/golang-testing
         version: 1.2.0       # optional: install pinned at this version
+  - name: go-svc             # inherits the skills of other bundles (`fgk bundle extend`)
+    extends:
+      - go-starter           # a saved bundle
+      - my-org/bundles#go    # a bundle of a bundle repository
+      - {source: my-org/bundles, ref: v2, bundle: lint}   # …at a branch or tag
+    exclude:                 # inherited skills it leaves out (`fgk bundle exclude`)
+      - golang-testing       # by name, or {name, url, path}
+    skills: []               # its own skills replace inherited ones with the same url and path
   - name: team               # linked to a bundle repository (`fgk bundle import`)
     source: https://github.com/my-org/go-bundle
     ref: main                # optional: branch or tag
@@ -66,6 +74,17 @@ directories of a [supported agent](./agents) by its ID, or add your own.
 ## Bundles
 
 See [Bundles](../guide/bundles) and [Bundle repositories](../guide/bundle-repositories).
+
+A bundle has a `name`, an optional `description` and either `skills` (each with `name`, `url`, optional
+`ref`, `path` and optional `version`) or, when it is linked to a bundle repository, a `source`, optional
+`ref` and `bundle`. A bundle that is not linked can also have:
+
+- `extends`: the bundles whose skills it [inherits](../guide/bundles#inheriting-from-other-bundles), in
+  order: a saved bundle's name, `<repository>` or `<repository>#<bundle>`, or `{source, ref, bundle}`.
+- `exclude`: inherited skills it leaves out, by name, or as `{name, url, path}` (each field optional; a
+  field that is left out matches any value). In a [bundle file](../guide/bundle-repositories#bundles-that-extend-others)
+  a `path` without a `url` means a skill of that repository, so `fgk bundle repo publish` refuses a bundle
+  that excludes a path without a `url`.
 
 ## Cache and environment variables
 

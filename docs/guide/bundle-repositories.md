@@ -75,6 +75,52 @@ fgk bundle repo describe frontend ""     # clear the description
 fgk bundle repo delete frontend
 ```
 
+### Bundles that extend others
+
+A bundle of a bundle file can **extend** other bundles, as [saved bundles can](./bundles#inheriting-from-other-bundles):
+it inherits their skills, its own skills replace inherited ones with the same source and path, and
+`exclude` leaves out inherited skills. Parents are bundles of the same file, by name, or bundles of other
+bundle repositories:
+
+```yaml
+bundles:
+  - name: base
+    skills:
+      - name: our-conventions
+        path: skills/our-conventions
+  - name: go
+    extends:
+      - base                                  # a bundle of this file
+      - my-org/shared#go                      # a bundle of another bundle repository
+      - {source: my-org/shared, ref: v2, bundle: lint}   # …at a branch or tag
+    exclude:
+      - golang-testing                        # by name…
+      - {name: pdf, url: anthropics/skills, path: skills/pdf}   # …or by source and path
+    skills:
+      - name: golang-cli
+        url: samber/cc-skills-golang
+        path: skills/golang-cli
+```
+
+Other repositories follow the [rules for sources](#sources-in-a-bundle-file), and are read at their
+default branch unless a `ref` is given (not at the branch of the bundle file); name bundles of the same
+file by their name. A file whose bundles extend each other in a circle, or name a bundle the file does not
+define, is not valid.
+
+An exclusion by name alone leaves out every inherited skill of that name. One with a `path` follows the
+rule for skills: without a `url` it means a skill of this repository, so give the `url` to exclude a skill
+of another repository by its path.
+
+```sh
+fgk bundle repo extend -b go base my-org/shared#go   # add parents
+fgk bundle repo exclude -b go golang-testing         # leave out an inherited skill
+fgk bundle repo include -b go golang-testing         # …and take it back
+fgk bundle repo unextend -b go my-org/shared#go
+```
+
+`rename` also renames a bundle where others of the file extend it, and `delete` refuses to delete one
+that others extend.
+
 ### Publishing a saved bundle
 
 `fgk bundle repo publish <bundle>` writes one of your saved [bundles](./bundles) into the bundle file,
@@ -89,12 +135,17 @@ fgk bundle repo publish go-starter --link   # …and link the saved bundle to th
 With `--link`, the saved bundle is linked to the repository through its `origin` remote afterwards, so
 it follows the bundle file from then on; push the bundle file before installing it.
 
+A saved bundle that extends others is published with its parents: a saved parent must be a bundle of the
+file by then (publish it first), or a linked bundle, which is written as its bundle repository.
+
 ### Checking a bundle repository
 
 `fgk bundle repo check` reads the bundle file as others will, fetches every source and reports skills
-that are not found and pinned versions that are not in their history. It also warns about skills of the
-repository that no bundle lists and, in a git repository, about changes that are not committed, which
-others do not get. `--offline` checks only the bundle file and the repository's own skills. It exits with
+that are not found, pinned versions that are not in their history, and bundles that bundles extend that
+cannot be read. It also warns about skills of the repository that no bundle lists, about exclusions that
+leave out no inherited skill and, in a git repository, about changes that are not committed, which others
+do not get. `--offline` checks only the bundle file, the repository's own skills and the bundles of its
+own that its bundles extend. It exits with
 status 1 if there are errors, so it can run in CI: [install faehigkeiten](./installation) there and run
 `faehigkeiten bundle repo check` in the repository.
 
@@ -134,7 +185,8 @@ fgk bundle import my-org/bundles#web                       # one of the bundles 
 - `fgk bundle import <repository>` (or <kbd>i</kbd> on the TUI's bundles screen) **links** the bundle:
   the configuration stores only the repository (and `--ref`), and its skills are read from the bundle file
   again whenever the bundle is shown or installed, so they follow the repository. Change them in the
-  bundle file, not with `fgk bundle add` or `rm`; the name and description can still be changed locally.
+  bundle file, not with `fgk bundle add`, `rm`, `extend` or `exclude`; the name and description can still
+  be changed locally.
   Of a repository with several bundles, `import` links all of them under their own names, or only
   `<repository>#<bundle>` (which `--name` can rename); the TUI lets you pick them. The configuration
   records which one a linked bundle uses (`bundle: web`).

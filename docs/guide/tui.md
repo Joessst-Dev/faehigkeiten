@@ -88,13 +88,20 @@ Your named collections of skills (see [Bundles](./bundles)).
 |-----|--------|
 | <kbd>enter</kbd> | open a bundle |
 | <kbd>n</kbd> | create a bundle |
-| <kbd>e</kbd> | rename a bundle or change its description |
+| <kbd>e</kbd> | rename a bundle, change its description or the bundles it [extends](./bundles#inheriting-from-other-bundles) |
 | <kbd>d</kbd> | delete a bundle |
 | <kbd>x</kbd> | export a bundle to a file |
 | <kbd>i</kbd> | import a bundle from a file, or link a [bundle repository](./bundle-repositories) |
 
 An open bundle lists its skills: <kbd>enter</kbd> installs them all, <kbd>d</kbd> removes a skill from the
 bundle (not for linked bundle repositories), <kbd>p</kbd> previews a skill, <kbd>l</kbd> shows a license and <kbd>r</kbd> reloads it.
+
+The bundle form (<kbd>n</kbd>, <kbd>e</kbd>) has an *extends* field: the bundles to inherit the skills of,
+comma separated, saved ones by name and others as `<repository>#<bundle>` (`<repository>@<ref>#<bundle>`
+at a branch or tag). New parents are read before the bundle is saved, so one that cannot be read is
+reported on the form, as `fgk bundle extend` does. An open bundle that extends
+others also lists their skills, marked *from* the bundle they come from; <kbd>d</kbd> on an inherited
+skill excludes it, and the excluded skills stay listed, dimmed, where <kbd>d</kbd> includes them again.
 
 Skills are added to a bundle with <kbd>b</kbd> on the skills of a repository (all selected ones), a
 version in the version list (installed pinned), a favourite or an installed skill, and with

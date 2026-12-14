@@ -59,12 +59,15 @@ func addToBundle(e *env, name string, skills []config.BundleSkill) (string, erro
 	return msg, nil
 }
 
-// bundleDesc describes a bundle in a list. The skills of linked bundles are
-// not fetched for it.
+// bundleDesc describes a bundle in a list. The skills of linked bundles and
+// of parents are not fetched for it.
 func bundleDesc(b config.Bundle) string {
 	desc := plural(len(b.Skills), "skill", "skills")
 	if b.Linked() {
 		desc = "from " + app.LinkedFrom(b)
+	}
+	if b.Inherits() {
+		desc += " • extends " + refsText(b.Extends)
 	}
 	if b.Description != "" {
 		desc += " • " + b.Description
@@ -116,6 +119,61 @@ func newBundlePicker(e *env, skills []config.BundleSkill, onDone func(string)) *
 	return &bundlePicker{env: e, skills: skills, list: l, onDone: onDone}
 }
 
+// refsText lists the parents of a bundle as the bundle form takes them.
+func refsText(refs []config.BundleRef) string {
+	names := make([]string, len(refs))
+	for i, r := range refs {
+		names[i] = r.String()
+	}
+	return strings.Join(names, ", ")
+}
+
+// parseRefs reads the parents of a bundle as the bundle form takes them, comma
+// separated. A parent written as it was shown is kept as it was, with its ref.
+func parseRefs(text string, old []config.BundleRef) ([]config.BundleRef, error) {
+	var refs []config.BundleRef
+	for _, f := range strings.Split(text, ",") {
+		f = strings.TrimSpace(f)
+		if f == "" {
+			continue
+		}
+		if i := slices.IndexFunc(old, func(r config.BundleRef) bool { return r.String() == f }); i >= 0 {
+			refs = append(refs, old[i])
+			continue
+		}
+		r, err := config.ParseBundleRef(f)
+		if err != nil {
+			return nil, err
+		}
+		if !r.Local() {
+			r.Source, r.Ref = splitRef(r.Source)
+			if r.Source, err = source.Normalize(r.Source); err != nil {
+				return nil, fmt.Errorf("%s: %w", f, err)
+			}
+		}
+		refs = append(refs, r)
+	}
+	return refs, nil
+}
+
+// splitRef splits the branch or tag off src@ref, as refsText writes it. The
+// @ of git@host:path is not one: what follows it has a colon, and a URL needs
+// a path before its @ref. A directory that exists is never split.
+func splitRef(src string) (string, string) {
+	i := strings.LastIndex(src, "@")
+	if i <= 0 || i == len(src)-1 || strings.Contains(src[i+1:], ":") {
+		return src, ""
+	}
+	if fi, err := os.Stat(src); err == nil && fi.IsDir() {
+		return src, ""
+	}
+	before := src[:i]
+	if _, rest, ok := strings.Cut(before, "://"); ok && !strings.Contains(rest, "/") {
+		return src, ""
+	}
+	return before, src[i+1:]
+}
+
 // skillNames lists the names of skills, or counts them when there are many.
 func skillNames(skills []config.BundleSkill) string {
 	if len(skills) > 3 {
@@ -139,11 +197,11 @@ func containsAll(b config.Bundle, skills []config.BundleSkill) bool {
 }
 
 func (s *bundlePicker) newBundleForm() *bundleFormScreen {
-	return newBundleForm(s.env, "", "", func(cfg *config.Config, name, desc string) error {
-		if _, ok := cfg.Bundle(name); ok {
-			return fmt.Errorf("%w: %s; pick it from the list instead", config.ErrBundleExists, name)
+	return newBundleForm(s.env, config.Bundle{}, func(cfg *config.Config, b config.Bundle) error {
+		if _, ok := cfg.Bundle(b.Name); ok {
+			return fmt.Errorf("%w: %s; pick it from the list instead", config.ErrBundleExists, b.Name)
 		}
-		return cfg.CreateBundle(config.Bundle{Name: name, Description: desc})
+		return cfg.CreateBundle(b)
 	}, func(name string) {
 		msg, err := addToBundle(s.env, name, s.skills)
 		if err != nil {
@@ -208,57 +266,138 @@ func (s *bundlePicker) View() string {
 type bundleFormScreen struct {
 	env     *env
 	form    form
-	editing bool
-	save    func(cfg *config.Config, name, desc string) error
+	old     config.Bundle // the bundle edited, empty for a new one
+	save    func(cfg *config.Config, b config.Bundle) error
 	onSaved func(name string)
+	spin    spinner.Model
+	loading bool // reading the parents before saving
+	left    bool // closed while loading: nothing is saved
 }
 
-// newBundleForm asks for the name and description of a bundle, prefilled
-// with name and desc when one is edited, and saves them with save.
-func newBundleForm(e *env, name, desc string, save func(*config.Config, string, string) error, onSaved func(string)) *bundleFormScreen {
-	n := formInput("name: ", name, "e.g. go-starter")
+// bundleCheckedMsg reports whether the parents of the bundle b could be read.
+type bundleCheckedMsg struct {
+	b   config.Bundle
+	err error
+}
+
+// newBundleForm asks for the name, description and parents of a bundle,
+// prefilled with those of old when one is edited (a linked bundle has no
+// parents of its own), and saves them with save.
+func newBundleForm(e *env, old config.Bundle, save func(*config.Config, config.Bundle) error, onSaved func(string)) *bundleFormScreen {
+	n := formInput("name: ", old.Name, "e.g. go-starter")
 	n.Width = 40
-	d := formInput("description (optional): ", desc, "")
-	return &bundleFormScreen{env: e, form: form{inputs: []textinput.Model{n, d}}, editing: name != "", save: save, onSaved: onSaved}
+	d := formInput("description (optional): ", old.Description, "")
+	inputs := []textinput.Model{n, d}
+	if !old.Linked() {
+		x := formInput("extends (optional): ", refsText(old.Extends), "e.g. base, my-org/bundles#go")
+		x.Width = 60
+		inputs = append(inputs, x)
+	}
+	return &bundleFormScreen{env: e, form: form{inputs: inputs}, old: old, save: save, onSaved: onSaved, spin: newSpinner()}
 }
 
 func (s *bundleFormScreen) Init() tea.Cmd { return s.form.Focus() }
 func (s *bundleFormScreen) Title() string {
-	if s.editing {
+	if s.old.Name != "" {
 		return "Edit bundle"
 	}
 	return "New bundle"
 }
-func (s *bundleFormScreen) Help() string { return "tab next field • enter save" }
+func (s *bundleFormScreen) Help() string {
+	if s.loading {
+		return ""
+	}
+	return "tab next field • enter save"
+}
 
 func (s *bundleFormScreen) Update(msg tea.Msg) tea.Cmd {
+	switch msg := msg.(type) {
+	case spinner.TickMsg:
+		return tick(&s.spin, s.loading, msg)
+	case bundleCheckedMsg:
+		s.loading = false
+		if s.left {
+			return nil
+		}
+		if msg.err != nil {
+			s.form.err = fmt.Errorf("bundle %s: %w", msg.b.Name, msg.err)
+			return nil
+		}
+		return s.commit(msg.b)
+	}
 	k, ok := msg.(tea.KeyMsg)
-	if !ok {
+	if !ok || s.loading {
+		if ok && k.String() == "esc" {
+			s.left = true
+			return pop
+		}
 		return nil
 	}
 	switch k.String() {
 	case "esc":
 		return pop
 	case "enter":
-		name, desc := s.form.value(0), s.form.value(1)
-		if err := config.ValidateBundleName(name); err != nil {
+		b := config.Bundle{Name: s.form.value(0), Description: s.form.value(1)}
+		if err := config.ValidateBundleName(b.Name); err != nil {
 			s.form.err = err
 			return nil
 		}
-		if err := commit(s.env, func(cfg *config.Config) error { return s.save(cfg, name, desc) }); err != nil {
+		if len(s.form.inputs) > 2 {
+			refs, err := parseRefs(s.form.value(2), s.old.Extends)
+			if err != nil {
+				s.form.err = err
+				return nil
+			}
+			b.Extends = refs
+		}
+		if len(b.Extends) == 0 || slices.EqualFunc(b.Extends, s.old.Extends, config.BundleRef.Same) {
+			return s.commit(b)
+		}
+		// New parents are read first, as the CLI does, so that a typo or
+		// an unreachable repository is not saved. The configuration
+		// checks them before that, on a copy that is not saved.
+		cfg, err := config.Load()
+		if err == nil {
+			err = s.save(cfg, b)
+		}
+		if err != nil {
 			s.form.err = err
 			return nil
 		}
-		if s.onSaved != nil {
-			s.onSaved(name)
-		}
-		return pop
+		chk := s.old
+		chk.Name, chk.Description, chk.Extends = b.Name, b.Description, b.Extends
+		chk.Skills, chk.Exclude = slices.Clone(chk.Skills), slices.Clone(chk.Exclude)
+		s.loading, s.form.err = true, nil
+		e := s.env
+		return tea.Batch(s.spin.Tick, async(s, func() tea.Msg {
+			_, err := e.app.ExpandBundle(e.ctx, chk, true)
+			return bundleCheckedMsg{b: b, err: err}
+		}))
 	}
 	return s.form.Update(k)
 }
 
+// commit saves b and closes the form.
+func (s *bundleFormScreen) commit(b config.Bundle) tea.Cmd {
+	if err := commit(s.env, func(cfg *config.Config) error { return s.save(cfg, b) }); err != nil {
+		s.form.err = err
+		return nil
+	}
+	if s.onSaved != nil {
+		s.onSaved(b.Name)
+	}
+	return pop
+}
+
 func (s *bundleFormScreen) View() string {
-	return s.form.View("A bundle is a named collection of skills from any repositories, installed\ntogether, for example into every new project of one kind.")
+	if s.loading {
+		return spinLine(s.spin, "reading the bundles "+s.form.value(0)+" extends")
+	}
+	intro := "A bundle is a named collection of skills from any repositories, installed\ntogether, for example into every new project of one kind."
+	if len(s.form.inputs) > 2 {
+		intro += " It can extend other bundles\n(saved ones by name, or <repository>#<bundle>, comma separated): it gets their skills too."
+	}
+	return s.form.View(intro)
 }
 
 // ---- bundles ----
@@ -333,8 +472,8 @@ func (s *bundlesScreen) Update(msg tea.Msg) tea.Cmd {
 	case "esc":
 		return pop
 	case "n":
-		return push(newBundleForm(s.env, "", "", func(cfg *config.Config, name, desc string) error {
-			return cfg.CreateBundle(config.Bundle{Name: name, Description: desc})
+		return push(newBundleForm(s.env, config.Bundle{}, func(cfg *config.Config, b config.Bundle) error {
+			return cfg.CreateBundle(b)
 		}, func(name string) { s.notify("created "+name, nil) }))
 	case "i":
 		return push(newBundleFileScreen(s.env, "", func(msg string) { s.notify(msg, nil) }))
@@ -348,11 +487,16 @@ func (s *bundlesScreen) Update(msg tea.Msg) tea.Cmd {
 	case "enter":
 		return push(newBundleScreen(s.env, b.Name))
 	case "e":
-		return push(newBundleForm(s.env, b.Name, b.Description, func(cfg *config.Config, name, desc string) error {
-			if err := cfg.RenameBundle(b.Name, name); err != nil {
+		return push(newBundleForm(s.env, b, func(cfg *config.Config, nb config.Bundle) error {
+			if err := cfg.RenameBundle(b.Name, nb.Name); err != nil {
 				return err
 			}
-			return cfg.SetBundleDescription(name, desc)
+			if !b.Linked() {
+				if err := cfg.SetBundleExtends(nb.Name, nb.Extends); err != nil {
+					return err
+				}
+			}
+			return cfg.SetBundleDescription(nb.Name, nb.Description)
 		}, func(name string) { s.notify("saved "+name, nil) }))
 	case "d":
 		s.confirm = b.Name
@@ -366,7 +510,11 @@ func (s *bundlesScreen) View() string {
 	v := s.list.View(s.env.bodyWidth(), s.env.bodyHeight()-1)
 	switch {
 	case s.confirm != "":
-		v += "\n" + warnStyle.Render("Delete bundle "+s.confirm+"? Installed skills stay installed. (y/n)")
+		q := "Delete bundle " + s.confirm + "? Installed skills stay installed."
+		if ext := s.env.app.Config.Extenders(s.confirm); len(ext) > 0 {
+			q += " " + strings.Join(ext, ", ") + " extend it."
+		}
+		v += "\n" + warnStyle.Render(q+" (y/n)")
 	case s.msg == "":
 	case s.msgErr:
 		v += "\n" + errStyle.Render(s.msg)
@@ -730,8 +878,11 @@ func (s *bundleScreen) Help() string {
 	if s.loading {
 		return ""
 	}
-	if s.bundle.Linked() {
+	switch {
+	case s.bundle.Linked():
 		return "enter install • p preview • l license • / filter • r refresh"
+	case s.bundle.Inherits():
+		return "enter install • p preview • d remove, exclude or include • l license • / filter • r refresh"
 	}
 	return "enter install • p preview • d remove from bundle • l license • / filter • r refresh"
 }
@@ -763,6 +914,14 @@ func (s *bundleScreen) setItems() {
 		if it.Entry.Path != "." {
 			desc += " • " + it.Entry.Path
 		}
+		if it.From != "" {
+			desc += " • from " + it.From
+		}
+		if it.Excluded {
+			row.Disabled, row.Badge, row.Desc = true, "excluded", desc
+			items = append(items, row)
+			continue
+		}
 		if it.Err != nil {
 			row.Disabled, row.Badge, row.Desc = true, "error", it.Err.Error()
 		} else {
@@ -780,11 +939,47 @@ func (s *bundleScreen) setItems() {
 func (s *bundleScreen) loaded() []app.BundleItem {
 	var out []app.BundleItem
 	for _, it := range s.items {
-		if it.Err == nil {
+		if it.Err == nil && !it.Excluded {
 			out = append(out, it)
 		}
 	}
 	return out
+}
+
+// installable counts the items that are not excluded.
+func (s *bundleScreen) installable() int {
+	n := 0
+	for _, it := range s.items {
+		if !it.Excluded {
+			n++
+		}
+	}
+	return n
+}
+
+// toggleExclude excludes the inherited item it from the bundle, or includes it
+// again if it is excluded.
+func (s *bundleScreen) toggleExclude(it app.BundleItem) tea.Cmd {
+	var all []config.BundleSkill
+	for _, x := range s.items {
+		if x.From != "" {
+			all = append(all, x.Entry)
+		}
+	}
+	ex := slices.Clone(s.bundle.Exclude)
+	msg := "included " + it.Entry.Name + " again"
+	if it.Excluded {
+		ex = slices.DeleteFunc(ex, func(e config.BundleExclude) bool { return e.Matches(it.Entry) })
+	} else {
+		ex = append(ex, config.ExcludeFor(it.Entry, all))
+		msg = "excluded " + it.Entry.Name + " (from " + it.From + ")"
+	}
+	if err := commit(s.env, func(cfg *config.Config) error { return cfg.SetBundleExclude(s.name, ex) }); err != nil {
+		s.notify("", err)
+		return nil
+	}
+	s.notify(msg, nil)
+	return s.load(false)
 }
 
 func (s *bundleScreen) notify(msg string, err error) {
@@ -824,7 +1019,7 @@ func (s *bundleScreen) Update(msg tea.Msg) tea.Cmd {
 				s.notify("", errors.New("no skill of this bundle could be loaded"))
 				return nil
 			}
-			if n := len(s.items) - len(loaded); n > 0 {
+			if n := s.installable() - len(loaded); n > 0 {
 				// Shown as a warning when the wizard closes.
 				s.msg, s.msgErr = fmt.Sprintf("left out %s that could not be loaded", plural(n, "skill", "skills")), true
 			}
@@ -841,6 +1036,9 @@ func (s *bundleScreen) Update(msg tea.Msg) tea.Cmd {
 				s.notify("", config.LinkedError(s.bundle))
 				return nil
 			}
+			if it.From != "" || it.Excluded {
+				return s.toggleExclude(it)
+			}
 			err := commit(s.env, func(cfg *config.Config) error {
 				cfg.RemoveFromBundle(s.name, it.Entry.URL, it.Entry.Path)
 				return nil
@@ -849,16 +1047,20 @@ func (s *bundleScreen) Update(msg tea.Msg) tea.Cmd {
 				s.notify("", err)
 				return nil
 			}
+			s.notify("removed "+it.Entry.Name+" from "+s.name, nil)
+			if s.bundle.Inherits() {
+				// An inherited skill it replaced comes back.
+				return s.load(false)
+			}
 			s.items = slices.Delete(s.items, cur.Value.(int), cur.Value.(int)+1)
 			s.bundle, _ = s.env.app.Config.Bundle(s.name)
 			s.setItems()
-			s.notify("removed "+it.Entry.Name+" from "+s.name, nil)
 		case "l":
-			if it.Err == nil {
+			if it.Err == nil && !it.Excluded {
 				return push(licenseOfSkill(s.env, it.Checkout, it.Skill))
 			}
 		case "p":
-			if it.Err == nil {
+			if it.Err == nil && !it.Excluded {
 				// At the version the bundle installs, or a pin it keeps.
 				return push(previewOfSkill(s.env, it.Checkout, it.Skill, it.Selector(), nil))
 			}
@@ -874,9 +1076,12 @@ func (s *bundleScreen) View() string {
 	if s.loading {
 		return spinLine(s.spin, "fetching the skills of "+s.name)
 	}
-	head := plural(len(s.items), "skill", "skills")
+	head := plural(s.installable(), "skill", "skills")
 	if s.bundle.Linked() {
 		head += " from " + app.LinkedFrom(s.bundle)
+	}
+	if s.bundle.Inherits() {
+		head += " • extends " + refsText(s.bundle.Extends)
 	}
 	if s.bundle.Description != "" {
 		head = s.bundle.Description + " • " + head

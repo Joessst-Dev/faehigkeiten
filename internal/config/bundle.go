@@ -65,8 +65,13 @@ type Bundle struct {
 	Ref    string `yaml:"ref,omitempty"`
 	// RepoBundle names the bundle of the bundle file that a linked bundle
 	// uses, when the file lists several (see BundleFile.Multi).
-	RepoBundle string        `yaml:"bundle,omitempty"`
-	Skills     []BundleSkill `yaml:"skills,omitempty"`
+	RepoBundle string `yaml:"bundle,omitempty"`
+	// Extends are the bundles whose skills b inherits, merged in order; its
+	// own skills replace inherited ones with the same source and path.
+	Extends []BundleRef `yaml:"extends,omitempty"`
+	// Exclude drops inherited skills.
+	Exclude []BundleExclude `yaml:"exclude,omitempty"`
+	Skills  []BundleSkill   `yaml:"skills,omitempty"`
 }
 
 // BundleFileNames are the names of the file that defines the bundles of a
@@ -84,6 +89,8 @@ func LinkedError(b Bundle) error {
 // clone returns a copy of b that shares no slices with it.
 func (b Bundle) clone() Bundle {
 	b.Skills = slices.Clone(b.Skills)
+	b.Extends = slices.Clone(b.Extends)
+	b.Exclude = slices.Clone(b.Exclude)
 	return b
 }
 
@@ -105,11 +112,14 @@ var (
 	ErrBundleLinked   = errors.New("linked bundle")
 )
 
-// checkLinked rejects a linked bundle that also lists skills.
+// checkLinked rejects a linked bundle that also lists skills, parents or
+// exclusions.
 func checkLinked(b Bundle) error {
 	switch {
 	case b.Linked() && len(b.Skills) > 0:
 		return fmt.Errorf("bundle %s has a source and skills: the skills of a linked bundle come from its bundle file", b.Name)
+	case b.Linked() && (len(b.Extends) > 0 || len(b.Exclude) > 0):
+		return fmt.Errorf("bundle %s has a source and extends other bundles: what a linked bundle extends comes from its bundle file", b.Name)
 	case b.RepoBundle == "":
 	case !b.Linked():
 		return fmt.Errorf("bundle %s names a bundle of a bundle file but has no source", b.Name)
@@ -186,7 +196,8 @@ func (c *Config) Bundle(name string) (Bundle, bool) {
 // CreateBundle adds b. It fails with ErrBundleExists when a bundle with the
 // same name exists.
 func (c *Config) CreateBundle(b Bundle) error {
-	if err := cmp.Or(ValidateBundleName(b.Name), checkLinked(b)); err != nil {
+	b = b.clone()
+	if err := cmp.Or(ValidateBundleName(b.Name), checkLinked(b), checkExtends(&b)); err != nil {
 		return err
 	}
 	c.mu.Lock()
@@ -194,17 +205,24 @@ func (c *Config) CreateBundle(b Bundle) error {
 	if c.bundleIndex(b.Name) >= 0 {
 		return fmt.Errorf("%w: %s", ErrBundleExists, b.Name)
 	}
+	if err := c.checkCycle(b); err != nil {
+		return err
+	}
 	c.bundles = append(c.bundles, b.clone())
 	return nil
 }
 
 // PutBundle adds b, replacing a bundle with the same name.
 func (c *Config) PutBundle(b Bundle) error {
-	if err := cmp.Or(ValidateBundleName(b.Name), checkLinked(b)); err != nil {
+	b = b.clone()
+	if err := cmp.Or(ValidateBundleName(b.Name), checkLinked(b), checkExtends(&b)); err != nil {
 		return err
 	}
 	c.mu.Lock()
 	defer c.mu.Unlock()
+	if err := c.checkCycle(b); err != nil {
+		return err
+	}
 	if i := c.bundleIndex(b.Name); i >= 0 {
 		c.bundles[i] = b.clone()
 		return nil
@@ -228,8 +246,8 @@ func (c *Config) DeleteBundle(name string) bool {
 	return true
 }
 
-// RenameBundle renames the bundle old to name. Changing only the case of the
-// name is allowed.
+// RenameBundle renames the bundle old to name, also where other bundles
+// extend it. Changing only the case of the name is allowed.
 func (c *Config) RenameBundle(old, name string) error {
 	if err := ValidateBundleName(name); err != nil {
 		return err
@@ -243,6 +261,7 @@ func (c *Config) RenameBundle(old, name string) error {
 	if j := c.bundleIndex(name); j >= 0 && j != i {
 		return fmt.Errorf("%w: %s", ErrBundleExists, name)
 	}
+	renameRefs(c.bundles, c.bundles[i].Name, name)
 	c.bundles[i].Name = name
 	return nil
 }
@@ -313,15 +332,17 @@ func MarshalBundle(b Bundle) ([]byte, error) {
 	}
 	// Unlike in the config file, an empty list of skills is written.
 	type exported struct {
-		Name        string        `yaml:"name"`
-		Description string        `yaml:"description,omitempty"`
-		Skills      []BundleSkill `yaml:"skills"`
+		Name        string          `yaml:"name"`
+		Description string          `yaml:"description,omitempty"`
+		Extends     []BundleRef     `yaml:"extends,omitempty"`
+		Exclude     []BundleExclude `yaml:"exclude,omitempty"`
+		Skills      []BundleSkill   `yaml:"skills"`
 	}
 	skills := slices.Clone(b.Skills)
 	if skills == nil {
 		skills = []BundleSkill{}
 	}
-	return marshal(exported{Name: b.Name, Description: b.Description, Skills: skills})
+	return marshal(exported{Name: b.Name, Description: b.Description, Extends: b.Extends, Exclude: b.Exclude, Skills: skills})
 }
 
 // ParseBundle decodes and checks a bundle exported with MarshalBundle.
@@ -333,8 +354,28 @@ func ParseBundle(data []byte) (Bundle, error) {
 	if b.Name == "" {
 		return Bundle{}, errors.New("parse bundle: no name")
 	}
-	if err := cmp.Or(ValidateBundleName(b.Name), checkLinked(b)); err != nil {
+	if err := cmp.Or(ValidateBundleName(b.Name), checkLinked(b), checkExtends(&b)); err != nil {
 		return Bundle{}, err
+	}
+	for i, r := range b.Extends {
+		if r.Local() {
+			continue
+		}
+		src, err := source.Normalize(r.Source)
+		if err != nil {
+			return Bundle{}, fmt.Errorf("parse bundle: parent %s: %w", r, err)
+		}
+		b.Extends[i].Source = src
+	}
+	for i, e := range b.Exclude {
+		if e.URL == "" {
+			continue
+		}
+		src, err := source.Normalize(e.URL)
+		if err != nil {
+			return Bundle{}, fmt.Errorf("parse bundle: exclusion %s: %w", e, err)
+		}
+		b.Exclude[i].URL = src
 	}
 	if b.Linked() {
 		src, err := source.Normalize(b.Source)
@@ -405,10 +446,11 @@ func ParseBundleFile(data []byte, repoName string) (BundleFile, error) {
 			// is saved or installed under can still be chosen.
 			b.Name = BundleNameFrom(repoName)
 		}
-		return BundleFile{Bundles: []Bundle{b}}, nil
+		out := BundleFile{Bundles: []Bundle{b}}
+		return out, checkFileExtends(out)
 	}
 	top := f.Bundle
-	if top.Name != "" || top.Description != "" || top.Skills != nil || top.Linked() || top.Ref != "" || top.RepoBundle != "" {
+	if top.Name != "" || top.Description != "" || top.Skills != nil || top.Linked() || top.Ref != "" || top.RepoBundle != "" || top.Extends != nil || top.Exclude != nil {
 		return BundleFile{}, errors.New("a bundle file lists either the skills of one bundle or several bundles, not both: move the other fields into its bundles")
 	}
 	if len(f.Bundles) == 0 {
@@ -428,7 +470,7 @@ func ParseBundleFile(data []byte, repoName string) (BundleFile, error) {
 		}
 		out.Bundles = append(out.Bundles, checked)
 	}
-	return out, nil
+	return out, checkFileExtends(out)
 }
 
 // checkFileBundle checks a bundle of a bundle file, and its name if named.
@@ -440,6 +482,10 @@ func checkFileBundle(b Bundle, named bool) (Bundle, error) {
 		if err := ValidateBundleName(b.Name); err != nil {
 			return Bundle{}, err
 		}
+	}
+	b = b.clone()
+	if err := checkExtends(&b); err != nil {
+		return Bundle{}, err
 	}
 	skills, err := checkBundleSkills(b.Skills, true)
 	if err != nil {
