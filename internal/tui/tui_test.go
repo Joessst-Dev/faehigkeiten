@@ -1171,6 +1171,49 @@ var _ = Describe("TUI", func() {
 			Expect(saved("go").Name).To(BeEmpty())
 		})
 
+		It("extends bundles and excludes inherited skills", func() {
+			beta := config.BundleSkill{Name: "beta", URL: origin, Path: "skills/beta"}
+			Expect(a.Config.AddToBundle("base", alpha)).To(Equal(config.BundleAdded))
+			Expect(a.Config.AddToBundle("base", beta)).To(Equal(config.BundleAdded))
+			Expect(a.Config.Save()).To(Succeed())
+			d.keys("down", "down")
+			openBundles()
+			d.keys("n", "go", "tab", "tab", "base, nope", "enter")
+			Expect(d.view()).To(ContainSubstring("created go"))
+			Expect(saved("go").Extends).To(Equal([]config.BundleRef{{Bundle: "base"}, {Bundle: "nope"}}))
+			d.keys("down", "e", "tab", "tab", "ctrl+u", "base", "enter")
+			Expect(d.view()).To(ContainSubstring("saved go"))
+			Expect(saved("go").Extends).To(Equal([]config.BundleRef{{Bundle: "base"}}))
+			Expect(d.flatView()).To(ContainSubstring("0 skills • extends base"))
+			d.keys("e", "tab", "tab", "ctrl+u", "go", "enter")
+			Expect(d.view()).To(ContainSubstring("cannot extend itself"))
+			d.keys("esc")
+
+			d.keys("enter") // open go
+			Expect(d.flatView()).To(ContainSubstring("2 skills • extends base"))
+			Expect(d.flatView()).To(ContainSubstring("from base"))
+			d.keys("d")
+			Expect(d.view()).To(ContainSubstring("excluded alpha (from base)"))
+			Expect(saved("go").Exclude).To(Equal([]config.BundleExclude{{Name: "alpha"}}))
+			Expect(d.view()).To(ContainSubstring("excluded"))
+			Expect(d.flatView()).To(ContainSubstring("1 skill • extends base"))
+
+			d.keys("enter")
+			Expect(d.view()).To(ContainSubstring("Where should skills be installed?"))
+			d.keys("enter", "enter", "enter", "enter", "enter")
+			Expect(d.view()).To(ContainSubstring("✓ beta"))
+			Expect(d.view()).NotTo(ContainSubstring("✓ alpha"))
+			d.keys("enter")
+			_, ok := lockfile().Get("alpha")
+			Expect(ok).To(BeFalse(), "excluded skills are not installed")
+			e, _ := lockfile().Get("beta")
+			Expect(e.Bundles).To(Equal([]string{"go"}))
+
+			d.keys("end", "d") // the excluded row is last
+			Expect(d.view()).To(ContainSubstring("included alpha again"))
+			Expect(saved("go").Exclude).To(BeEmpty())
+		})
+
 		It("creates, edits, exports and imports bundles", func() {
 			d.keys("down", "down")
 			openBundles()

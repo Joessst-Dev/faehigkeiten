@@ -23,6 +23,37 @@ A skill is installed at the newest version of its branch or tag, unless it was a
 (`skill@1.2.0`, or <kbd>b</kbd> on an older version in the TUI): then it is installed
 [**pinned**](./versions) at that version. Adding the skill again with `@latest` removes the version.
 
+## Inheriting from other bundles
+
+A bundle can **extend** other bundles and inherit their skills, so a shared base is kept in one place:
+
+```sh
+fgk bundle add base samber/cc-skills-golang golang-cli golang-testing
+fgk bundle create go-svc --extends base                       # go-svc has every skill of base…
+fgk bundle add go-svc samber/cc-skills-golang golang-grpc     # …and skills of its own
+fgk bundle add go-svc samber/cc-skills-golang golang-cli@1.2.0  # its own entry wins: pinned here
+fgk bundle exclude go-svc golang-testing                      # leave out an inherited skill
+fgk bundle show go-svc                                        # FROM says where each skill comes from
+```
+
+- A parent is a saved bundle (by name, also a [linked](./bundle-repositories#using-a-bundle-repository)
+  one) or a bundle of a [bundle repository](./bundle-repositories), written as `<repository>` or
+  `<repository>#<bundle>`; `--ref` picks a branch or tag. `fgk bundle extend <bundle> <parent>...` adds
+  parents later, `fgk bundle unextend` removes them, and in the TUI the bundle form has an *extends* field.
+- Parents are read whenever the bundle is shown or installed, so changes to them are picked up. A bundle
+  can have several parents, which can extend others in turn: their skills come first, in the order of the
+  parents, and a skill (the same source and path) listed again by a later parent replaces the earlier one.
+  The bundle's **own skills replace inherited ones**, so they can pin another version or branch.
+- `fgk bundle exclude <bundle> <skill>...` leaves out inherited skills (by name, or by source and path
+  when several have the name), `fgk bundle include` takes them back. `fgk bundle rm` only removes the
+  bundle's own skills.
+- Bundles cannot extend each other in a circle; `extend` refuses a parent that extends the bundle, and
+  showing or installing a bundle whose parents do so reports it.
+- Skills installed from a bundle record **only that bundle** in the lockfile, not its parents:
+  installing `go-svc` records `bundles: [go-svc]`, so `fgk list --bundle base` does not show them.
+- Renaming a bundle also renames it where other bundles extend it. Deleting one that others extend
+  leaves them unusable until it is removed from them with `fgk bundle unextend`; `delete` names them.
+
 ## Adding installed skills
 
 `fgk bundle add <bundle> --installed` (or <kbd>B</kbd> on the installed skills) adds the skills installed
@@ -43,7 +74,8 @@ the CLI then exits with status 1.
 
 `fgk bundle export` writes a bundle as YAML (the same fields as in the configuration) to share it;
 `fgk bundle import` reads it back, under another name with `--name`, or replacing a bundle of the same
-name with `--force`. Skills from local directories only work on machines where that directory exists.
+name with `--force`. Skills from local directories only work on machines where that directory exists,
+and parents named by their name are saved bundles of the machine that imports it.
 
 ```sh
 fgk bundle export go-starter -o go-starter.yaml   # share a bundle…

@@ -41,6 +41,8 @@ fgk bundle add go-starter --installed                      # …or the skills in
 fgk bundle show go-starter                                 # skills of a bundle (also: bundle ls)
 fgk bundle install go-starter -p ~/code/new-service        # install every skill of the bundle
 fgk bundle rm go-starter golang-testing                    # remove a skill from the bundle
+fgk bundle create go-svc --extends go-starter              # a bundle that inherits the skills of another
+fgk bundle exclude go-svc golang-testing                   # …without one of them
 fgk bundle export go-starter -o go-starter.yaml            # share a bundle…
 fgk bundle import go-starter.yaml --name team-go           # …and import it elsewhere
 fgk bundle import my-org/go-bundle                         # link a bundle repository
@@ -291,15 +293,19 @@ Wherever a bundle is expected, `show`, `install` and `import` also take a
 
 | Command | Meaning |
 |---------|---------|
-| `bundle create <bundle> [-d <description>]` | create an empty bundle |
+| `bundle create <bundle> [-d <description>] [--extends <parent>...] [--ref <ref>]` | create an empty bundle; with `--extends` (comma separated or repeated), one that [inherits](../guide/bundles#inheriting-from-other-bundles) the skills of other bundles, `--ref` being the branch or tag of the repositories among them |
 | `bundle add <bundle> <source> <skill[@version]>... [--ref <ref>]` | add skills of a source, creating the bundle if needed; `@version` installs that version pinned, `@latest` removes the version |
 | `bundle add <bundle> --installed [skill...]` | add skills installed in the target (all without names; takes the [scope flags](#scope-flags)); pinned skills keep their version |
-| `bundle remove <bundle> <skill>... [--from <source>]` | remove skills by name or path (alias: `rm`); `--from` picks one when several share a name. Installed copies are left alone |
-| `bundle delete <bundle>` | delete a bundle; skills installed from it stay installed |
-| `bundle rename <bundle> <new-name>` | rename a bundle; lockfiles keep the name the skills were installed under |
+| `bundle remove <bundle> <skill>... [--from <source>]` | remove skills by name or path (alias: `rm`); `--from` picks one when several share a name. Installed copies are left alone. Inherited skills are left out with `exclude` |
+| `bundle extend <bundle> <parent>... [--ref <ref>]` | inherit the skills of other bundles: saved bundles by name, or `<repository>[#<bundle>]` (`--ref` for a branch or tag); parents that cannot be read, or that extend the bundle in turn, are refused |
+| `bundle unextend <bundle> <parent>...` | stop inheriting from parents |
+| `bundle exclude <bundle> <skill>... [--from <source>]` | leave out inherited skills, by name or path |
+| `bundle include <bundle> <skill>...` | take back excluded skills |
+| `bundle delete <bundle>` | delete a bundle; skills installed from it stay installed. Bundles that extend it are named in a note |
+| `bundle rename <bundle> <new-name>` | rename a bundle, also where other bundles extend it; lockfiles keep the name the skills were installed under |
 | `bundle describe <bundle> <description>` | set the description (`""` clears it) |
-| `bundle list` | list bundles (alias: `ls`) |
-| `bundle show <bundle> [--ref <ref>]` | list the skills of a bundle; for a repository with several bundles, without `#<bundle>`, list the bundles |
+| `bundle list` | list bundles (alias: `ls`), with an `EXTENDS` column when a bundle extends others; `SKILLS` counts a bundle's own skills |
+| `bundle show <bundle> [--ref <ref>]` | list the skills of a bundle, inherited ones too (with a `FROM` column) and the ones it excludes; for a repository with several bundles, without `#<bundle>`, list the bundles |
 | `bundle install <bundle> [flags]` | install every skill of a bundle; takes `-a`, `-t`, `-f`, `--ref` and the [scope flags](#scope-flags), like `install` |
 | `bundle export <bundle> [-o <file>]` | write a bundle as YAML to standard output or a file; a linked bundle is written with its repository |
 | `bundle import <file\|repository\|-> [--name <name>] [--ref <ref>] [-f]` | add an exported bundle, or link a bundle repository; `--force` replaces a bundle of the same name |
@@ -317,13 +323,17 @@ bundle file of the current directory, or of `-C, --dir <dir>`. Commands that cha
 | `bundle repo add <source> <skill[@version]>... [--ref <ref>]` | add skills of a source; `@version` installs that version pinned, `@latest` removes the version |
 | `bundle repo add --local [skill[@version]...]` | add skills of the repository itself; without names, all that the bundle does not list |
 | `bundle repo remove <skill>... [--from <source>]` | remove skills by name or path (alias: `rm`) |
+| `bundle repo extend <parent>... [--ref <ref>]` | inherit the skills of other bundles: bundles of the same file by name, or `<repository>[#<bundle>]` |
+| `bundle repo unextend <parent>...` | stop inheriting from parents |
+| `bundle repo exclude <skill>... [--from <source>]` | leave out inherited skills, by name or path |
+| `bundle repo include <skill>...` | take back excluded skills |
 | `bundle repo create <bundle> [-d <description>]` | add a bundle; a single-bundle file becomes a list of bundles |
-| `bundle repo delete <bundle>` | remove a bundle (not the only one) |
-| `bundle repo rename <bundle> <new-name>` | rename a bundle |
+| `bundle repo delete <bundle>` | remove a bundle (not the only one, nor one that another bundle of the file extends) |
+| `bundle repo rename <bundle> <new-name>` | rename a bundle, also where bundles of the file extend it |
 | `bundle repo describe <bundle> <description>` | set the description (`""` clears it) |
-| `bundle repo publish <bundle> [--as <name>] [-f] [--link]` | write a saved bundle into the bundle file (creating it if needed); `--force` replaces a bundle of the same name, `--link` links the saved bundle to the repository's `origin` |
-| `bundle repo show` | list the bundles and skills of the bundle file, without fetching (alias: `ls`) |
-| `bundle repo check [--offline]` | check the bundle file as others will read it; exits with status 1 on errors |
+| `bundle repo publish <bundle> [--as <name>] [-f] [--link]` | write a saved bundle into the bundle file (creating it if needed); `--force` replaces a bundle of the same name, `--link` links the saved bundle to the repository's `origin`. Saved parents must be bundles of the file, or linked bundles |
+| `bundle repo show` | list the bundles and skills of the bundle file, with what they extend and exclude, without fetching (alias: `ls`) |
+| `bundle repo check [--offline]` | check the bundle file as others will read it, also the bundles it extends; exits with status 1 on errors |
 
 ## agents
 

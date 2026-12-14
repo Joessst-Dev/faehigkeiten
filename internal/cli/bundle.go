@@ -34,11 +34,17 @@ links it: its skills are read from the bundle file whenever the bundle is
 shown or installed. "bundle install" and "bundle show" also take a bundle
 repository directly, and "bundle repo" sets one up and changes it.
 
+A bundle can extend other bundles ("bundle extend"): saved bundles, or
+bundles of bundle repositories. It inherits their skills, can leave some
+out ("bundle exclude"), and its own skills replace inherited ones.
+
 Skills of a bundle are installed at the newest version of their branch or
 tag, unless they were added with @version: then they are installed pinned.
 Skills installed from a bundle record its name in the lockfile.`,
 		Example: `  faehigkeiten bundle add go-starter samber/cc-skills-golang golang-cli golang-testing@1.2.0
   faehigkeiten bundle add go-starter --installed
+  faehigkeiten bundle create go-svc --extends go-starter
+  faehigkeiten bundle exclude go-svc golang-testing
   faehigkeiten bundle show go-starter
   faehigkeiten bundle install go-starter
   faehigkeiten bundle export go-starter -o go-starter.yaml
@@ -54,6 +60,10 @@ Skills installed from a bundle record its name in the lockfile.`,
 		newBundleDeleteCommand(),
 		newBundleRenameCommand(),
 		newBundleDescribeCommand(),
+		newBundleExtendCommand(),
+		newBundleUnextendCommand(),
+		newBundleExcludeCommand(),
+		newBundleIncludeCommand(),
 		newBundleListCommand(),
 		newBundleShowCommand(),
 		newBundleInstallCommand(),
@@ -116,23 +126,51 @@ func bundleVersion(s config.BundleSkill) string {
 }
 
 func newBundleCreateCommand() *cobra.Command {
-	var desc string
+	var (
+		desc, ref string
+		extends   []string
+	)
 	cmd := &cobra.Command{
 		Use:   "create <bundle>",
-		Short: "Create an empty bundle",
-		Args:  cobra.ExactArgs(1),
+		Short: "Create an empty bundle, or one that extends others",
+		Long: `Create a bundle without skills. With --extends, it inherits the skills of
+other bundles: saved bundles by name, or bundle repositories as
+<repository>[#bundle] (see "faehigkeiten bundle extend").`,
+		Example: `  faehigkeiten bundle create go-starter -d "Skills for new Go projects"
+  faehigkeiten bundle create go-svc --extends go-starter,my-org/bundles#go`,
+		Args: cobra.ExactArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
-			err := changeConfig(func(cfg *config.Config) error {
-				return cfg.CreateBundle(config.Bundle{Name: args[0], Description: desc})
-			})
+			refs, err := parseParents(extends, ref)
 			if err != nil {
 				return err
 			}
-			fmt.Fprintln(cmd.OutOrStdout(), "created bundle", args[0])
+			a, err := app.New()
+			if err != nil {
+				return err
+			}
+			b := config.Bundle{Name: args[0], Description: desc, Extends: refs}
+			if err := a.Config.CreateBundle(b); err != nil {
+				return err
+			}
+			if b.Inherits() {
+				if err := checkExpands(cmd, a, b); err != nil {
+					return err
+				}
+			}
+			if err := a.Config.Save(); err != nil {
+				return err
+			}
+			msg := "created bundle " + args[0]
+			if b.Inherits() {
+				msg += ", extending " + refsColumn(refs)
+			}
+			fmt.Fprintln(cmd.OutOrStdout(), msg)
 			return nil
 		},
 	}
 	cmd.Flags().StringVarP(&desc, "description", "d", "", "description of the bundle")
+	cmd.Flags().StringSliceVar(&extends, "extends", nil, "bundles to inherit the skills of (comma separated or repeated)")
+	cmd.Flags().StringVar(&ref, "ref", "", "branch or tag of the bundle repositories in --extends")
 	return cmd
 }
 
@@ -284,6 +322,9 @@ with "faehigkeiten remove".`,
 						return config.LinkedError(b)
 					}
 					s, err := selectBundleSkill(b, from, sel)
+					if err != nil && b.Inherits() {
+						return fmt.Errorf("%w; to leave out an inherited skill, use `faehigkeiten bundle exclude %s %s`", err, b.Name, sel)
+					}
 					if err != nil {
 						return err
 					}
@@ -340,10 +381,14 @@ func newBundleDeleteCommand() *cobra.Command {
 	return &cobra.Command{
 		Use:   "delete <bundle>",
 		Short: "Delete a bundle",
-		Long:  `Delete a bundle. Skills installed from it stay installed.`,
-		Args:  cobra.ExactArgs(1),
+		Long: `Delete a bundle. Skills installed from it stay installed. Bundles that
+extend it cannot be shown or installed until it is removed from them with
+"faehigkeiten bundle unextend".`,
+		Args: cobra.ExactArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
+			var extenders []string
 			err := changeConfig(func(cfg *config.Config) error {
+				extenders = cfg.Extenders(args[0])
 				if !cfg.DeleteBundle(args[0]) {
 					_, err := findBundle(cfg, args[0])
 					return err
@@ -354,6 +399,9 @@ func newBundleDeleteCommand() *cobra.Command {
 				return err
 			}
 			fmt.Fprintln(cmd.OutOrStdout(), "deleted bundle", args[0])
+			for _, n := range extenders {
+				fmt.Fprintf(cmd.ErrOrStderr(), "note: %s extends %s: remove it with `faehigkeiten bundle unextend %s %s`\n", n, args[0], n, args[0])
+			}
 			return nil
 		},
 	}
@@ -363,7 +411,7 @@ func newBundleRenameCommand() *cobra.Command {
 	return &cobra.Command{
 		Use:   "rename <bundle> <new-name>",
 		Short: "Rename a bundle",
-		Long:  `Rename a bundle. Lockfiles keep the name the skills were installed under.`,
+		Long:  `Rename a bundle, also where other bundles extend it. Lockfiles keep the name the skills were installed under.`,
 		Args:  cobra.ExactArgs(2),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			err := changeConfig(func(cfg *config.Config) error { return cfg.RenameBundle(args[0], args[1]) })
@@ -405,14 +453,24 @@ func newBundleListCommand() *cobra.Command {
 				return nil
 			}
 			config.SortBundles(bundles)
-			tw := newTable(out, "NAME\tSKILLS\tSOURCE\tDESCRIPTION")
+			inherits := slices.ContainsFunc(bundles, config.Bundle.Inherits)
+			head := "NAME\tSKILLS\tSOURCE\tDESCRIPTION"
+			if inherits {
+				head = "NAME\tSKILLS\tSOURCE\tEXTENDS\tDESCRIPTION"
+			}
+			tw := newTable(out, head)
 			for _, b := range bundles {
-				// The skills of linked bundles are not fetched for the list.
+				// The skills of linked bundles and parents are not fetched for
+				// the list: it counts the bundle's own skills.
 				skills, from := strconv.Itoa(len(b.Skills)), "-"
 				if b.Linked() {
 					skills, from = "-", app.LinkedFrom(b)
 				}
-				fmt.Fprintf(tw, "%s\t%s\t%s\t%s\n", b.Name, skills, from, truncate(b.Description, 60))
+				fmt.Fprintf(tw, "%s\t%s\t%s\t", b.Name, skills, from)
+				if inherits {
+					fmt.Fprintf(tw, "%s\t", refsColumn(b.Extends))
+				}
+				fmt.Fprintf(tw, "%s\n", truncate(b.Description, 60))
 			}
 			return tw.Flush()
 		},
@@ -427,7 +485,10 @@ func newBundleShowCommand() *cobra.Command {
 		Long: `List the skills of a bundle. The skills of a linked bundle, and of a bundle
 repository given directly, are read from its bundle file. For a bundle
 repository that defines several bundles, name one as repo#bundle, or leave
-it out to list them.`,
+it out to list them.
+
+A bundle that extends others lists their skills too, with the bundle each
+comes from, and the inherited skills it excludes.`,
 		Args: cobra.ExactArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			a, err := app.New()
@@ -447,20 +508,17 @@ it out to list them.`,
 				if b.Name == "" && b.RepoBundle == "" && r.File.Multi {
 					return showBundleRepo(out, r)
 				}
-				if b, err = r.Resolve(b); err != nil {
+				resolved, err := r.Resolve(b)
+				if err != nil {
 					return err
 				}
-				fmt.Fprintf(out, "bundle %s from %s\n", b.Name, app.LinkedFrom(b))
+				fmt.Fprintf(out, "bundle %s from %s\n", resolved.Name, app.LinkedFrom(resolved))
 			}
-			if len(b.Skills) == 0 {
-				fmt.Fprintf(out, "bundle %s has no skills\n", b.Name)
-				return nil
+			ex, err := a.ExpandBundle(cmd.Context(), b, true)
+			if err != nil {
+				return err
 			}
-			tw := newTable(out, "NAME\tVERSION\tREPO\tREF\tPATH")
-			for _, s := range b.Skills {
-				fmt.Fprintf(tw, "%s\t%s\t%s\t%s\t%s\n", s.Name, bundleVersion(s), source.DisplayName(s.URL), dash(s.Ref), s.Path)
-			}
-			return tw.Flush()
+			return printExpanded(out, cmd.ErrOrStderr(), ex)
 		},
 	}
 	cmd.Flags().StringVar(&ref, "ref", "", "branch or tag of a bundle repository")
@@ -513,7 +571,7 @@ bundles of a repository that defines several as repo#bundle.`,
 			if err != nil {
 				return err
 			}
-			if !b.Linked() && len(b.Skills) == 0 {
+			if !b.Linked() && !b.Inherits() && len(b.Skills) == 0 {
 				return fmt.Errorf("bundle %s has no skills; add some with `faehigkeiten bundle add`", b.Name)
 			}
 			t, err := scope.target(a)
@@ -533,8 +591,13 @@ bundles of a repository that defines several as repo#bundle.`,
 			if err != nil {
 				return err
 			}
-			if len(items) == 0 {
+			items = slices.DeleteFunc(items, func(it app.BundleItem) bool { return it.Excluded })
+			switch {
+			case len(items) > 0:
+			case b.Linked():
 				return fmt.Errorf("bundle %s has no skills; add some to its bundle file in %s", b.Name, app.LinkedFrom(b))
+			default:
+				return fmt.Errorf("bundle %s has no skills: the bundles it extends have none it does not exclude", b.Name)
 			}
 			refresher := app.HistoryRefresher{}
 			var errs []error

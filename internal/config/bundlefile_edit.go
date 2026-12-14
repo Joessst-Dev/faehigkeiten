@@ -258,6 +258,9 @@ func (f *EditableBundleFile) DeleteBundle(name string) error {
 	if len(f.bundleNodes()) == 1 {
 		return fmt.Errorf("%s is the only bundle of the bundle file: delete the file instead", found)
 	}
+	if ext := f.extenders(found); len(ext) > 0 {
+		return fmt.Errorf("%s is extended by %s: change them first", found, strings.Join(ext, ", "))
+	}
 	_, list := mapGet(f.top(), "bundles")
 	list.Content = slices.DeleteFunc(list.Content, func(x *yaml.Node) bool { return x == n })
 	return nil
@@ -275,11 +278,95 @@ func (f *EditableBundleFile) RenameBundle(old, name string) error {
 	if other, err := f.Bundle(name); err == nil && !strings.EqualFold(other.Name, found) {
 		return fmt.Errorf("%w: %s", ErrBundleExists, name)
 	}
+	file, err := f.Parse()
+	if err != nil {
+		return err
+	}
 	if k, v := mapGet(n, "name"); k != nil {
 		v.Value, v.Tag, v.Style = name, "!!str", 0
+	} else {
+		n.Content = append([]*yaml.Node{strNode("name"), strNode(name)}, n.Content...)
+	}
+	// Bundles that extend it follow.
+	for i, b := range file.Bundles {
+		refs := slices.Clone(b.Extends)
+		renameRefs([]Bundle{{Extends: refs}}, found, name)
+		if !slices.Equal(refs, b.Extends) {
+			if err := setList(f.bundleNodes()[i], "extends", refs); err != nil {
+				return err
+			}
+		}
+	}
+	return nil
+}
+
+// extenders returns the bundles of the file that extend the one named name.
+func (f *EditableBundleFile) extenders(name string) []string {
+	file, err := f.Parse()
+	if err != nil {
 		return nil
 	}
-	n.Content = append([]*yaml.Node{strNode("name"), strNode(name)}, n.Content...)
+	var out []string
+	for _, b := range file.Bundles {
+		if slices.ContainsFunc(b.Extends, func(r BundleRef) bool { return r.Local() && strings.EqualFold(r.Bundle, name) }) {
+			out = append(out, b.Name)
+		}
+	}
+	return out
+}
+
+// SetExtends replaces the parents of the bundle named name (or the only one);
+// none removes the key. Parents without a source are bundles of the file.
+func (f *EditableBundleFile) SetExtends(name string, refs []BundleRef) error {
+	n, _, err := f.bundleNode(name)
+	if err != nil {
+		return err
+	}
+	return setList(n, "extends", refs)
+}
+
+// SetExclude replaces the exclusions of the bundle named name (or the only
+// one); none removes the key.
+func (f *EditableBundleFile) SetExclude(name string, ex []BundleExclude) error {
+	n, _, err := f.bundleNode(name)
+	if err != nil {
+		return err
+	}
+	return setList(n, "exclude", ex)
+}
+
+// setList sets key of the bundle node n to the sequence of items, placed
+// before its skills, or removes it when there are none. Items keep the
+// comments of the node they replace, in order.
+func setList[T any](n *yaml.Node, key string, items []T) error {
+	if len(items) == 0 {
+		mapDelete(n, key)
+		return nil
+	}
+	seq := &yaml.Node{Kind: yaml.SequenceNode, Tag: "!!seq"}
+	_, old := mapGet(n, key)
+	for i, it := range items {
+		var v yaml.Node
+		if err := v.Encode(it); err != nil {
+			return err
+		}
+		if old != nil && old.Kind == yaml.SequenceNode && i < len(old.Content) {
+			v.HeadComment, v.LineComment, v.FootComment = old.Content[i].HeadComment, old.Content[i].LineComment, old.Content[i].FootComment
+		}
+		seq.Content = append(seq.Content, &v)
+	}
+	if old != nil {
+		comments := *old
+		*old = *seq
+		old.HeadComment, old.LineComment, old.FootComment = comments.HeadComment, comments.LineComment, comments.FootComment
+		return nil
+	}
+	// Before the skills, if there are any.
+	at := len(n.Content)
+	if i := mapIndex(n, "skills"); i >= 0 {
+		at = i
+	}
+	n.Content = slices.Insert(n.Content, at, strNode(key), seq)
 	return nil
 }
 

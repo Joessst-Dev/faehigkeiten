@@ -1,0 +1,291 @@
+package app
+
+import (
+	"context"
+	"fmt"
+	"slices"
+	"strings"
+
+	"github.com/Joessst-Dev/faehigkeiten/internal/config"
+	"github.com/Joessst-Dev/faehigkeiten/internal/source"
+)
+
+// maxExtendsDepth bounds how deep bundles may extend each other, against
+// chains of bundle repositories that never end.
+const maxExtendsDepth = 16
+
+// ExpandedSkill is a skill of an expanded bundle.
+type ExpandedSkill struct {
+	Skill config.BundleSkill
+	// From names the bundle it is inherited from, "" for a skill of the
+	// bundle itself.
+	From string
+}
+
+// Expanded is a bundle with the skills it inherits.
+type Expanded struct {
+	// Bundle is the bundle, resolved if it is linked, with the skills it
+	// installs: inherited ones, then its own.
+	Bundle config.Bundle
+	// From names, for each skill of Bundle, the bundle it is inherited from
+	// ("" for its own skills).
+	From []string
+	// Excluded are the inherited skills its exclusions drop.
+	Excluded []ExpandedSkill
+	// Unmatched are its exclusions that drop nothing.
+	Unmatched []config.BundleExclude
+
+	repos map[string]*BundleRepo
+}
+
+// ExpandBundle returns b with the skills of the bundles it extends, resolving
+// linked bundles and fetching bundle repositories (each source and ref once;
+// cached clones are updated when refresh is set). Inherited skills are merged
+// in the order of the parents, a later one replacing an earlier one with the
+// same source and path; the exclusions of b drop inherited skills, and its own
+// skills replace inherited ones.
+func (a *App) ExpandBundle(ctx context.Context, b config.Bundle, refresh bool) (*Expanded, error) {
+	x := &expander{a: a, ctx: ctx, refresh: refresh, repos: map[string]*BundleRepo{}}
+	return x.root(b)
+}
+
+type expander struct {
+	a       *App
+	ctx     context.Context
+	refresh bool
+	// offline skips parents in other bundle repositories.
+	offline bool
+	repos   map[string]*BundleRepo
+	stack   []string // identities of the bundles being expanded
+	labels  []string // their names, for messages
+}
+
+// node is a bundle and the bundle repository its parents without a source are
+// bundles of, nil for saved bundles.
+type node struct {
+	b     config.Bundle
+	repo  *BundleRepo
+	label string
+}
+
+func repoKey(url, ref string) string { return strings.ToLower(url) + "\x00" + ref }
+
+func (x *expander) repo(src, ref string) (*BundleRepo, error) {
+	if r, ok := x.repos[repoKey(src, ref)]; ok {
+		return r, nil
+	}
+	r, err := x.a.ReadBundleRepo(x.ctx, src, ref, x.refresh)
+	if err != nil {
+		return nil, err
+	}
+	// Sources are given normalized, but cached under the URL of the
+	// checkout too.
+	x.repos[repoKey(src, ref)] = r
+	x.repos[repoKey(r.Checkout.URL, ref)] = r
+	return r, nil
+}
+
+func (x *expander) root(b config.Bundle) (*Expanded, error) {
+	n := node{b: b, label: b.Name}
+	if b.Linked() {
+		r, err := x.repo(b.Source, b.Ref)
+		if err != nil {
+			return nil, err
+		}
+		if n.b, err = r.Resolve(b); err != nil {
+			return nil, err
+		}
+		n.repo, n.label = r, n.b.Name
+	}
+	return x.run(n)
+}
+
+// run expands n, the bundle being expanded.
+func (x *expander) run(n node) (*Expanded, error) {
+	ex := &Expanded{Bundle: n.b, repos: x.repos}
+	skills, excluded, unmatched, err := x.expand(n)
+	if err != nil {
+		return ex, err
+	}
+	ex.From = make([]string, len(skills))
+	if len(skills) > 0 {
+		ex.Bundle.Skills = make([]config.BundleSkill, len(skills))
+	} // else nil or empty, as it was
+	for i, s := range skills {
+		ex.Bundle.Skills[i], ex.From[i] = s.Skill, s.From
+	}
+	ex.Excluded, ex.Unmatched = excluded, unmatched
+	return ex, nil
+}
+
+// identity identifies n, to find bundles that extend each other.
+func (n node) identity() string {
+	if n.repo == nil {
+		return "saved\x00" + strings.ToLower(n.b.Name)
+	}
+	return repoKey(n.repo.Checkout.URL, n.repo.Ref) + "\x00" + strings.ToLower(n.b.Name)
+}
+
+// expand returns the skills of n with those it inherits, the inherited skills
+// its exclusions drop and the exclusions that drop nothing.
+func (x *expander) expand(n node) (skills, excluded []ExpandedSkill, unmatched []config.BundleExclude, err error) {
+	id := n.identity()
+	if i := slices.Index(x.stack, id); i >= 0 {
+		return nil, nil, nil, config.CycleError(append(slices.Clone(x.labels[i:]), n.label))
+	}
+	if len(x.stack) >= maxExtendsDepth {
+		return nil, nil, nil, fmt.Errorf("bundles extend each other more than %d levels deep: %s", maxExtendsDepth, strings.Join(append(x.labels, n.label), " → "))
+	}
+	x.stack, x.labels = append(x.stack, id), append(x.labels, n.label)
+	defer func() { x.stack, x.labels = x.stack[:len(x.stack)-1], x.labels[:len(x.labels)-1] }()
+
+	var inherited []ExpandedSkill
+	for _, ref := range n.b.Extends {
+		if x.offline && !ref.Local() {
+			continue
+		}
+		p, err := x.parent(n, ref)
+		if err != nil {
+			return nil, nil, nil, fmt.Errorf("%s extends %s: %w", n.label, ref, err)
+		}
+		ps, _, _, err := x.expand(p)
+		if err != nil {
+			return nil, nil, nil, err
+		}
+		for _, s := range ps {
+			if s.From == "" {
+				s.From = p.label
+			}
+			if i := slices.IndexFunc(inherited, func(e ExpandedSkill) bool { return e.Skill.Is(s.Skill.URL, s.Skill.Path) }); i >= 0 {
+				inherited[i] = s
+			} else {
+				inherited = append(inherited, s)
+			}
+		}
+	}
+	for _, e := range n.b.Exclude {
+		matched := false
+		inherited = slices.DeleteFunc(inherited, func(s ExpandedSkill) bool {
+			if e.Matches(s.Skill) {
+				matched = true
+				excluded = append(excluded, s)
+				return true
+			}
+			return false
+		})
+		if !matched && !slices.ContainsFunc(excluded, func(s ExpandedSkill) bool { return e.Matches(s.Skill) }) {
+			unmatched = append(unmatched, e)
+		}
+	}
+	for _, s := range n.b.Skills {
+		inherited = slices.DeleteFunc(inherited, func(e ExpandedSkill) bool { return e.Skill.Is(s.URL, s.Path) })
+	}
+	skills = inherited
+	for _, s := range n.b.Skills {
+		skills = append(skills, ExpandedSkill{Skill: s})
+	}
+	return skills, excluded, unmatched, nil
+}
+
+// parent returns the bundle ref names as a parent of n.
+func (x *expander) parent(n node, ref config.BundleRef) (node, error) {
+	if !ref.Local() {
+		r, err := x.repo(ref.Source, ref.Ref)
+		if err != nil {
+			return node{}, err
+		}
+		fb, err := r.Bundle(ref.Bundle)
+		if err != nil {
+			return node{}, err
+		}
+		label := source.DisplayName(r.Checkout.URL)
+		if ref.Ref != "" {
+			label += "@" + ref.Ref
+		}
+		if r.File.Multi {
+			label += "#" + fb.Name
+		}
+		return node{b: fb, repo: r, label: label}, nil
+	}
+	if n.repo != nil {
+		fb, ok := n.repo.File.Find(ref.Bundle)
+		if !ok {
+			return node{}, fmt.Errorf("%w: %s defines no bundle %s", config.ErrBundleNotFound, n.repo.Name(), ref.Bundle)
+		}
+		return node{b: fb, repo: n.repo, label: fb.Name}, nil
+	}
+	b, ok := x.a.Config.Bundle(ref.Bundle)
+	if !ok {
+		return node{}, fmt.Errorf("%w: %s", config.ErrBundleNotFound, ref.Bundle)
+	}
+	if !b.Linked() {
+		return node{b: b, label: b.Name}, nil
+	}
+	if x.offline {
+		return node{b: config.Bundle{Name: b.Name}, label: b.Name}, nil
+	}
+	r, err := x.repo(b.Source, b.Ref)
+	if err != nil {
+		return node{}, err
+	}
+	resolved, err := r.Resolve(b)
+	if err != nil {
+		return node{}, err
+	}
+	return node{b: resolved, repo: r, label: b.Name}, nil
+}
+
+// ExpandDirBundle expands the bundle named name of the bundle file of d as
+// others will read it (see ExpandBundle).
+func (a *App) ExpandDirBundle(ctx context.Context, d *BundleDir, name string, refresh bool) (*Expanded, error) {
+	file, err := d.Read()
+	if err != nil {
+		return nil, err
+	}
+	fb, ok := file.Find(name)
+	if !ok {
+		return nil, fmt.Errorf("%w: %s", config.ErrBundleNotFound, name)
+	}
+	self := &BundleRepo{Src: d.Dir, Checkout: d.checkout(), File: file}
+	x := &expander{a: a, ctx: ctx, refresh: refresh, repos: map[string]*BundleRepo{repoKey(d.Dir, ""): self}}
+	return x.run(node{b: fb, repo: self, label: fb.Name})
+}
+
+// WriteRef returns the parent r (its source normalized) as the bundle file of
+// d writes it, checking that readers of the file accept it. A bundle of d
+// itself is named by its name alone.
+func (d *BundleDir) WriteRef(r config.BundleRef) (config.BundleRef, error) {
+	if r.Local() {
+		return r, nil
+	}
+	if d.Own(r.Source, r.Ref) {
+		if r.Bundle == "" {
+			return r, fmt.Errorf("%s is this bundle repository: name one of its bundles by its name", source.DisplayName(r.Source))
+		}
+		return config.BundleRef{Bundle: r.Bundle}, nil
+	}
+	w, err := d.WriteSource(r.Source)
+	if err != nil {
+		return r, err
+	}
+	r.Source = w
+	return r, nil
+}
+
+// WriteExclude returns the exclusion e (its source normalized) as the bundle
+// file of d writes it: skills of d itself without a source.
+func (d *BundleDir) WriteExclude(e config.BundleExclude) (config.BundleExclude, error) {
+	if e.URL == "" {
+		return e, nil
+	}
+	if d.Own(e.URL, "") {
+		e.URL = ""
+		return e, nil
+	}
+	w, err := d.WriteSource(e.URL)
+	if err != nil {
+		return e, err
+	}
+	e.URL = w
+	return e, nil
+}

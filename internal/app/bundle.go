@@ -24,6 +24,12 @@ type BundleItem struct {
 	// Err reports that the source could not be fetched or no longer has the
 	// skill.
 	Err error
+	// From names the bundle the skill is inherited from, "" for a skill of
+	// the bundle itself.
+	From string
+	// Excluded marks an inherited skill that the bundle excludes: it is not
+	// installed.
+	Excluded bool
 }
 
 // Selector returns the version selector to install the item with: its
@@ -36,31 +42,38 @@ func (it BundleItem) Selector() Selector { return Selector{Version: it.Entry.Ver
 // skill moved. The items are in the order of b's skills; failures are
 // reported per item.
 //
-// A linked bundle is resolved first (see ResolveBundle) and returned with the
-// skills of its bundle file; the error reports a bundle repository or bundle
-// file that could not be read. Other bundles are returned as they are.
+// The bundle is expanded first (see ExpandBundle): it is returned resolved,
+// with the skills it installs, and the items include its inherited skills and,
+// after the others, those it excludes. The error reports a bundle repository,
+// bundle file or parent that could not be read.
 func (a *App) LoadBundle(ctx context.Context, b config.Bundle, refresh bool) (config.Bundle, []BundleItem, error) {
 	type loaded struct {
 		co     *source.Checkout
 		skills []skill.Skill
 		err    error
 	}
-	key := func(url, ref string) string { return strings.ToLower(url) + "\x00" + ref }
-	sources := map[string]loaded{}
-	if b.Linked() {
-		var co *source.Checkout
-		var skills []skill.Skill
-		var err error
-		if b, co, skills, err = a.resolveBundle(ctx, b, refresh); err != nil {
-			return b, nil, err
+	ex, err := a.ExpandBundle(ctx, b, refresh)
+	if err != nil {
+		if ex != nil {
+			b = ex.Bundle
 		}
-		// The skills of the bundle repository itself come from this checkout.
-		sources[key(co.URL, b.Ref)] = loaded{co: co, skills: skills}
+		return b, nil, err
 	}
-	items := make([]BundleItem, len(b.Skills))
-	for i, bs := range b.Skills {
-		items[i].Entry = bs
-		k := key(bs.URL, bs.Ref)
+	sources := map[string]loaded{}
+	for _, r := range ex.repos {
+		// The skills of a bundle repository itself come from its checkout.
+		sources[repoKey(r.Checkout.URL, r.Ref)] = loaded{co: r.Checkout, skills: r.skills}
+	}
+	entries := make([]ExpandedSkill, 0, len(ex.Bundle.Skills)+len(ex.Excluded))
+	for i, s := range ex.Bundle.Skills {
+		entries = append(entries, ExpandedSkill{Skill: s, From: ex.From[i]})
+	}
+	entries = append(entries, ex.Excluded...)
+	items := make([]BundleItem, len(entries))
+	for i, e := range entries {
+		bs := e.Skill
+		items[i].Entry, items[i].From, items[i].Excluded = bs, e.From, i >= len(ex.Bundle.Skills)
+		k := repoKey(bs.URL, bs.Ref)
 		l, ok := sources[k]
 		if !ok {
 			l.co, l.skills, l.err = a.Load(ctx, bs.URL, bs.Ref, refresh)
@@ -73,30 +86,20 @@ func (a *App) LoadBundle(ctx context.Context, b config.Bundle, refresh bool) (co
 		items[i].Checkout = l.co
 		items[i].Skill, items[i].Err = findBundleSkill(l.skills, bs)
 	}
-	return b, items, nil
+	return ex.Bundle, items, nil
 }
 
-// ResolveBundle returns the linked bundle b with the skills of the bundle file
-// of its source, fetched again when refresh is set. A local description of b
-// takes precedence over the one in the file, and a bundle without a name gets
-// the file's. Other bundles are returned as they are.
+// ResolveBundle returns b expanded (see ExpandBundle): a linked bundle with the
+// skills of the bundle file of its source, fetched again when refresh is set,
+// and a bundle that extends others with their skills. A local description of
+// a linked bundle takes precedence over the one in the file, and a bundle
+// without a name gets the file's.
 func (a *App) ResolveBundle(ctx context.Context, b config.Bundle, refresh bool) (config.Bundle, error) {
-	if !b.Linked() {
-		return b, nil
-	}
-	b, _, _, err := a.resolveBundle(ctx, b, refresh)
-	return b, err
-}
-
-func (a *App) resolveBundle(ctx context.Context, b config.Bundle, refresh bool) (config.Bundle, *source.Checkout, []skill.Skill, error) {
-	r, err := a.ReadBundleRepo(ctx, b.Source, b.Ref, refresh)
+	ex, err := a.ExpandBundle(ctx, b, refresh)
 	if err != nil {
-		return b, nil, nil, err
+		return b, err
 	}
-	if b, err = r.Resolve(b); err != nil {
-		return b, nil, nil, err
-	}
-	return b, r.Checkout, r.skills, nil
+	return ex.Bundle, nil
 }
 
 // BundleRepo is a bundle repository with the bundles of its bundle file.
@@ -159,15 +162,15 @@ func (r *BundleRepo) Link(b config.Bundle, name string) (config.Bundle, error) {
 	return l, nil
 }
 
-// Resolve returns the bundle b linked to the repository with the skills of
-// its bundle in the bundle file. A local description of b takes precedence
+// Resolve returns the bundle b linked to the repository with the skills,
+// parents and exclusions of its bundle in the bundle file, not expanded. A local description of b takes precedence
 // over the one in the file, and a bundle without a name gets the file's.
 func (r *BundleRepo) Resolve(b config.Bundle) (config.Bundle, error) {
 	fb, err := r.Bundle(b.RepoBundle)
 	if err != nil {
 		return b, err
 	}
-	b.Skills = fb.Skills
+	b.Skills, b.Extends, b.Exclude = fb.Skills, fb.Extends, fb.Exclude
 	b.Description = cmp.Or(b.Description, fb.Description)
 	b.Name = cmp.Or(b.Name, fb.Name)
 	return b, nil
@@ -226,6 +229,24 @@ func readBundleFile(co *source.Checkout, ref string, rules sourceRules) (config.
 		return config.BundleFile{}, fmt.Errorf("%s of %s: %w", found[0], repo, err)
 	}
 	for _, b := range f.Bundles {
+		for i := range b.Extends {
+			r := &b.Extends[i]
+			if r.Local() {
+				continue
+			}
+			if r.Source, err = bundleSkillSource(co, r.Source, rules); err != nil {
+				return config.BundleFile{}, fmt.Errorf("%s of %s: bundle %s extends %s: %w", found[0], repo, b.Name, r, err)
+			}
+		}
+		for i := range b.Exclude {
+			e := &b.Exclude[i]
+			if e.URL == "" {
+				continue
+			}
+			if e.URL, err = bundleSkillSource(co, e.URL, rules); err != nil {
+				return config.BundleFile{}, fmt.Errorf("%s of %s: bundle %s excludes %s: %w", found[0], repo, b.Name, e.Name, err)
+			}
+		}
 		for i := range b.Skills {
 			s := &b.Skills[i]
 			if s.URL == "" {
