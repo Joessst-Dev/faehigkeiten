@@ -23,6 +23,8 @@ go run github.com/onsi/ginkgo/v2/ginkgo -r     # all test suites (CI adds --race
 go run github.com/onsi/ginkgo/v2/ginkgo ./internal/install           # one package
 go run github.com/onsi/ginkgo/v2/ginkgo --focus "adopt" ./internal/cli  # specs whose description matches
 golangci-lint run                              # config in .golangci.yml (CI uses v2.14.0)
+make check                                     # build, vet, test (-p --race) and lint: the definition of done
+make fmt                                       # gofmt + goimports via golangci-lint fmt
 go run golang.org/x/vuln/cmd/govulncheck@v1.8.0 ./...
 goreleaser release --snapshot --clean --skip=publish   # what the goreleaser-check CI job runs
 cd docs && npm ci && npm run dev               # preview the documentation site
@@ -74,6 +76,14 @@ implements `resumer` refreshes when it becomes visible again. Slow work runs thr
 wraps the result in a `routed` message so it reaches the screen that started it even if the user has
 navigated away. All screens share an `env` (app, context, target, terminal size). Screens are
 grouped by feature in `screens_*.go`; `picklist.go` is the shared filterable list.
+
+## Code conventions
+
+All Go code follows the `go-conventions` skill (`.claude/skills/go-conventions/SKILL.md`): descriptive
+names (short ones only for `ctx`, `err`, `ok`, loop indices, `t`, receivers, and the framework idioms
+`cmd *cobra.Command`, `msg tea.Msg`, `cmd tea.Cmd`), at most 2 levels of nesting, functions under 80
+lines, and every spec split into `// given`, `// when` and `// then` blocks. `.golangci.yml` enforces
+the shape rules (funlen, gocognit, nestif, revive `max-control-nesting`).
 
 ## Tests
 

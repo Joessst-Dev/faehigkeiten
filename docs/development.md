@@ -8,11 +8,18 @@ go run ./cmd/faehigkeiten                      # start the TUI (add CLI args to 
 go build ./... && go vet ./...
 go run github.com/onsi/ginkgo/v2/ginkgo -r     # run the Ginkgo test suites
 golangci-lint run                              # lint (config in .golangci.yml)
+make check                                     # build, vet, tests with --race and lint
+make fmt                                       # format with gofmt and goimports
 goreleaser release --snapshot --clean          # build all release artifacts locally
 ```
 
 CI runs vet and the tests on Linux, macOS and Windows, plus golangci-lint, govulncheck and a GoReleaser
 snapshot build.
+
+The code follows the conventions of the
+[go-conventions skill](https://github.com/Joessst-Dev/faehigkeiten/blob/main/.claude/skills/go-conventions/SKILL.md):
+descriptive names, at most two levels of nesting, functions under 80 lines and specs written as
+given/when/then. golangci-lint checks the shape rules.
 
 ## Documentation
 
