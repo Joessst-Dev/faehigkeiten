@@ -247,9 +247,11 @@ func readBundleFile(co *source.Checkout, ref string, rules sourceRules) (config.
 				}
 				continue
 			}
-			if e.URL, err = bundleSkillSource(co, e.URL, rules); err != nil {
-				return config.BundleFile{}, fmt.Errorf("%s of %s: bundle %s excludes %s: %w", found[0], repo, b.Name, e.Name, err)
+			src, err := bundleSkillSource(co, e.URL, rules)
+			if err != nil {
+				return config.BundleFile{}, fmt.Errorf("%s of %s: bundle %s excludes %s: %w", found[0], repo, b.Name, e, err)
 			}
+			e.URL = src
 		}
 		for i := range b.Skills {
 			s := &b.Skills[i]
