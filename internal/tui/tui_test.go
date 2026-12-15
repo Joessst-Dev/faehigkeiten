@@ -872,9 +872,9 @@ var _ = Describe("TUI", func() {
 			ctx := context.Background()
 			installer, err := application.Installer(session.model.env.target)
 			Expect(err).NotTo(HaveOccurred())
-			checkout, found, err := application.FindSkill(ctx, origin, "", "alpha", false)
+			found, err := application.FindSkill(ctx, origin, "", "alpha", false)
 			Expect(err).NotTo(HaveOccurred())
-			request, err := application.Prepare(ctx, installer, checkout, found, app.Selector{Version: "1.0.0"}, true)
+			request, err := application.Prepare(ctx, installer, found.Checkout, found.Skill, app.Selector{Version: "1.0.0"}, true)
 			Expect(err).NotTo(HaveOccurred())
 			claude, _ := application.Agents.Get("claude-code")
 			request.Agents, request.Tracking = []agent.Agent{claude}, lock.TrackVersion
@@ -926,9 +926,9 @@ var _ = Describe("TUI", func() {
 			Expect(ok).To(BeTrue())
 			Expect(entry.Version).To(Equal("2.0.0"))
 			Expect(entry.Pinned).To(BeFalse())
-			latestCheckout, _, err := application.FindSkill(context.Background(), origin, "", "alpha", false)
+			latest, err := application.FindSkill(context.Background(), origin, "", "alpha", false)
 			Expect(err).NotTo(HaveOccurred())
-			Expect(entry.Commit).To(Equal(latestCheckout.Commit))
+			Expect(entry.Commit).To(Equal(latest.Checkout.Commit))
 		})
 	})
 
@@ -1783,10 +1783,10 @@ var _ = Describe("TUI", func() {
 		BeforeEach(func() {
 			installer, err := application.Installer(session.model.env.target)
 			Expect(err).NotTo(HaveOccurred())
-			checkout, skills, err := application.Load(context.Background(), origin, "", false)
+			loaded, err := application.Load(context.Background(), origin, "", false)
 			Expect(err).NotTo(HaveOccurred())
 			claude, _ := application.Agents.Get("claude-code")
-			_, err = installer.Install(install.Request{Skill: skills[0], Checkout: checkout, Agents: []agent.Agent{claude}})
+			_, err = installer.Install(install.Request{Skill: loaded.Skills[0], Checkout: loaded.Checkout, Agents: []agent.Agent{claude}})
 			Expect(err).NotTo(HaveOccurred())
 			Expect(installer.Lock.Save()).To(Succeed())
 

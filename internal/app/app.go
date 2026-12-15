@@ -133,17 +133,29 @@ func (a *App) Index(ctx context.Context, refresh bool, progress registry.Progres
 	return a.Indexer().Wait(ctx, refresh, progress)
 }
 
+// LoadedSource is a fetched source and the skills discovered in it.
+type LoadedSource struct {
+	Checkout *source.Checkout
+	Skills   []skill.Skill
+}
+
 // Load fetches a source and discovers its skills.
-func (a *App) Load(ctx context.Context, sourceURL, ref string, refresh bool) (*source.Checkout, []skill.Skill, error) {
+func (a *App) Load(ctx context.Context, sourceURL, ref string, refresh bool) (LoadedSource, error) {
 	checkout, err := a.Sources.Fetch(ctx, sourceURL, ref, refresh)
 	if err != nil {
-		return nil, nil, err
+		return LoadedSource{}, err
 	}
 	skills, err := skill.Discover(checkout.Dir)
 	if err != nil {
-		return nil, nil, err
+		return LoadedSource{}, err
 	}
-	return checkout, skills, nil
+	return LoadedSource{Checkout: checkout, Skills: skills}, nil
+}
+
+// FoundSkill is a skill and the checkout of its source it was found in.
+type FoundSkill struct {
+	Checkout *source.Checkout
+	Skill    skill.Skill
 }
 
 // Versions lists the versions of the skill at path in the branch or tag ref
@@ -162,10 +174,10 @@ func (a *App) Versions(ctx context.Context, sourceURL, ref, path string, refresh
 // loadVersion fetches the skill at path of sourceURL as it was at version.
 // Refresh updates the cached history first; installing several versions from
 // one source only needs to do that once.
-func (a *App) loadVersion(ctx context.Context, sourceURL, ref, path, version string, refresh bool) (*source.Checkout, skill.Skill, error) {
+func (a *App) loadVersion(ctx context.Context, sourceURL, ref, path, version string, refresh bool) (FoundSkill, error) {
 	versions, err := a.Versions(ctx, sourceURL, ref, path, refresh)
 	if err != nil {
-		return nil, skill.Skill{}, err
+		return FoundSkill{}, err
 	}
 	index := slices.IndexFunc(versions, func(candidate source.Version) bool { return candidate.Version == version })
 	if index < 0 {
@@ -173,27 +185,27 @@ func (a *App) loadVersion(ctx context.Context, sourceURL, ref, path, version str
 		for i, available := range versions {
 			known[i] = available.Version
 		}
-		return nil, skill.Skill{}, fmt.Errorf("version %s of %s not found (available: %s)", version, path, strings.Join(known, ", "))
+		return FoundSkill{}, fmt.Errorf("version %s of %s not found (available: %s)", version, path, strings.Join(known, ", "))
 	}
 	return a.LoadCommit(ctx, sourceURL, ref, path, versions[index].Commit)
 }
 
 // LoadCommit fetches the skill at path of sourceURL as it was at commit.
-func (a *App) LoadCommit(ctx context.Context, sourceURL, ref, path, commit string) (*source.Checkout, skill.Skill, error) {
+func (a *App) LoadCommit(ctx context.Context, sourceURL, ref, path, commit string) (FoundSkill, error) {
 	checkout, err := a.Sources.FetchCommit(ctx, sourceURL, ref, commit, path)
 	if err != nil {
-		return nil, skill.Skill{}, err
+		return FoundSkill{}, err
 	}
 	dir, err := checkout.SkillDir(path)
 	if err != nil {
-		return nil, skill.Skill{}, err
+		return FoundSkill{}, err
 	}
 	loadedSkill, err := skill.LoadDir(dir, checkout.Dir)
 	if err != nil {
-		return nil, skill.Skill{}, fmt.Errorf("skill %s at %s: %w", path, commit, err)
+		return FoundSkill{}, fmt.Errorf("skill %s at %s: %w", path, commit, err)
 	}
 	loadedSkill.Path = path
-	return checkout, loadedSkill, nil
+	return FoundSkill{Checkout: checkout, Skill: loadedSkill}, nil
 }
 
 // keptPin returns the lockfile entry that keeps candidate pinned when it is
@@ -258,8 +270,9 @@ func (a *App) Prepare(ctx context.Context, installer *install.Installer, checkou
 	if !pin.Pinned {
 		return request, nil
 	}
-	var err error
-	if request.Checkout, request.Skill, err = a.loadPin(ctx, checkout, candidate, pin, refresh); err != nil {
+	pinned, err := a.loadPin(ctx, checkout, candidate, pin, refresh)
+	request.Checkout, request.Skill = pinned.Checkout, pinned.Skill
+	if err != nil {
 		return request, err
 	}
 	request.Pinned = true
@@ -267,21 +280,20 @@ func (a *App) Prepare(ctx context.Context, installer *install.Installer, checkou
 }
 
 // loadPin fetches candidate, a skill of checkout, at the version of pin.
-func (a *App) loadPin(ctx context.Context, checkout *source.Checkout, candidate skill.Skill, pin Pin, refresh bool) (*source.Checkout, skill.Skill, error) {
+func (a *App) loadPin(ctx context.Context, checkout *source.Checkout, candidate skill.Skill, pin Pin, refresh bool) (FoundSkill, error) {
 	var (
-		pinnedCheckout *source.Checkout
-		pinnedSkill    skill.Skill
-		err            error
+		pinned FoundSkill
+		err    error
 	)
 	if pin.Commit != "" {
-		pinnedCheckout, pinnedSkill, err = a.LoadCommit(ctx, checkout.URL, checkout.Ref, candidate.Path, pin.Commit)
+		pinned, err = a.LoadCommit(ctx, checkout.URL, checkout.Ref, candidate.Path, pin.Commit)
 	} else {
-		pinnedCheckout, pinnedSkill, err = a.loadVersion(ctx, checkout.URL, checkout.Ref, candidate.Path, pin.Version, refresh)
+		pinned, err = a.loadVersion(ctx, checkout.URL, checkout.Ref, candidate.Path, pin.Version, refresh)
 	}
 	if err != nil {
-		return nil, skill.Skill{}, fmt.Errorf("%s at %s: %w", candidate.Name, pin.Version, err)
+		return FoundSkill{}, fmt.Errorf("%s at %s: %w", candidate.Name, pin.Version, err)
 	}
-	return pinnedCheckout, pinnedSkill, nil
+	return pinned, nil
 }
 
 // Latest is the version selector for the newest, unpinned skill.

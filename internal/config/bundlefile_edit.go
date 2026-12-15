@@ -155,32 +155,39 @@ func (f *EditableBundleFile) bundleNodes() []*yaml.Node {
 	return []*yaml.Node{f.top()}
 }
 
+// locatedBundle is a bundle found in the file: its mapping node and its name
+// as the file has it.
+type locatedBundle struct {
+	node *yaml.Node
+	name string
+}
+
 // bundleNode returns the node of the bundle named name, ignoring case, and its
 // name as the file has it; an empty name picks the only bundle.
-func (f *EditableBundleFile) bundleNode(name string) (*yaml.Node, string, error) {
+func (f *EditableBundleFile) bundleNode(name string) (locatedBundle, error) {
 	file, err := f.Parse()
 	if err != nil {
-		return nil, "", err
+		return locatedBundle{}, err
 	}
 	nodes := f.bundleNodes()
 	if name == "" {
 		if len(file.Bundles) == 1 {
-			return nodes[0], file.Bundles[0].Name, nil
+			return locatedBundle{node: nodes[0], name: file.Bundles[0].Name}, nil
 		}
-		return nil, "", fmt.Errorf("%w (%s)", ErrBundleAmbiguous, strings.Join(file.Names(), ", "))
+		return locatedBundle{}, fmt.Errorf("%w (%s)", ErrBundleAmbiguous, strings.Join(file.Names(), ", "))
 	}
 	for i, bundle := range file.Bundles {
 		if strings.EqualFold(bundle.Name, name) {
-			return nodes[i], bundle.Name, nil
+			return locatedBundle{node: nodes[i], name: bundle.Name}, nil
 		}
 	}
-	return nil, "", fmt.Errorf("%w: the bundle file defines no bundle %s (it has %s)", ErrBundleNotFound, name, strings.Join(file.Names(), ", "))
+	return locatedBundle{}, fmt.Errorf("%w: the bundle file defines no bundle %s (it has %s)", ErrBundleNotFound, name, strings.Join(file.Names(), ", "))
 }
 
 // Bundle returns the bundle named name, or with an empty name the only one,
 // as the file has it.
 func (f *EditableBundleFile) Bundle(name string) (Bundle, error) {
-	_, found, err := f.bundleNode(name)
+	located, err := f.bundleNode(name)
 	if err != nil {
 		return Bundle{}, err
 	}
@@ -188,7 +195,7 @@ func (f *EditableBundleFile) Bundle(name string) (Bundle, error) {
 	if err != nil {
 		return Bundle{}, err
 	}
-	bundle, _ := file.Find(found)
+	bundle, _ := file.Find(located.name)
 	return bundle, nil
 }
 
@@ -251,18 +258,18 @@ func (f *EditableBundleFile) CreateBundle(bundle Bundle) (converted bool, err er
 // DeleteBundle removes the bundle named name. The only bundle of a file
 // cannot be removed.
 func (f *EditableBundleFile) DeleteBundle(name string) error {
-	node, found, err := f.bundleNode(name)
+	located, err := f.bundleNode(name)
 	if err != nil {
 		return err
 	}
 	if len(f.bundleNodes()) == 1 {
-		return fmt.Errorf("%s is the only bundle of the bundle file: delete the file instead", found)
+		return fmt.Errorf("%s is the only bundle of the bundle file: delete the file instead", located.name)
 	}
-	if extenders := f.extenders(found); len(extenders) > 0 {
-		return fmt.Errorf("%s is extended by %s: change them first", found, strings.Join(extenders, ", "))
+	if extenders := f.extenders(located.name); len(extenders) > 0 {
+		return fmt.Errorf("%s is extended by %s: change them first", located.name, strings.Join(extenders, ", "))
 	}
 	_, list := mapGet(f.top(), "bundles")
-	list.Content = slices.DeleteFunc(list.Content, func(candidate *yaml.Node) bool { return candidate == node })
+	list.Content = slices.DeleteFunc(list.Content, func(candidate *yaml.Node) bool { return candidate == located.node })
 	return nil
 }
 
@@ -271,20 +278,20 @@ func (f *EditableBundleFile) RenameBundle(oldName, name string) error {
 	if err := ValidateBundleName(name); err != nil {
 		return err
 	}
-	node, found, err := f.bundleNode(oldName)
+	located, err := f.bundleNode(oldName)
 	if err != nil {
 		return err
 	}
-	if other, err := f.Bundle(name); err == nil && !strings.EqualFold(other.Name, found) {
+	if other, err := f.Bundle(name); err == nil && !strings.EqualFold(other.Name, located.name) {
 		return fmt.Errorf("%w: %s", ErrBundleExists, name)
 	}
 	file, err := f.Parse()
 	if err != nil {
 		return err
 	}
-	setBundleNodeName(node, name)
+	setBundleNodeName(located.node, name)
 	// Bundles that extend it follow.
-	return f.renameExtendsRefs(file, found, name)
+	return f.renameExtendsRefs(file, located.name, name)
 }
 
 // setBundleNodeName sets the name of the bundle node to name, adding the key
@@ -331,21 +338,21 @@ func (f *EditableBundleFile) extenders(name string) []string {
 // SetExtends replaces the parents of the bundle named name (or the only one);
 // none removes the key. Parents without a source are bundles of the file.
 func (f *EditableBundleFile) SetExtends(name string, refs []BundleRef) error {
-	node, _, err := f.bundleNode(name)
+	located, err := f.bundleNode(name)
 	if err != nil {
 		return err
 	}
-	return setList(node, "extends", refs)
+	return setList(located.node, "extends", refs)
 }
 
 // SetExclude replaces the exclusions of the bundle named name (or the only
 // one); none removes the key.
 func (f *EditableBundleFile) SetExclude(name string, exclusions []BundleExclude) error {
-	node, _, err := f.bundleNode(name)
+	located, err := f.bundleNode(name)
 	if err != nil {
 		return err
 	}
-	return setList(node, "exclude", exclusions)
+	return setList(located.node, "exclude", exclusions)
 }
 
 // setList sets key of the bundle node to the sequence of items, placed
@@ -386,37 +393,37 @@ func setList[T any](bundleNode *yaml.Node, key string, items []T) error {
 // SetDescription sets the description of the bundle named name; "" removes
 // it.
 func (f *EditableBundleFile) SetDescription(name, description string) error {
-	node, _, err := f.bundleNode(name)
+	located, err := f.bundleNode(name)
 	if err != nil {
 		return err
 	}
 	if description == "" {
-		mapDelete(node, "description")
+		mapDelete(located.node, "description")
 		return nil
 	}
-	if descriptionKey, descriptionValue := mapGet(node, "description"); descriptionKey != nil {
+	if descriptionKey, descriptionValue := mapGet(located.node, "description"); descriptionKey != nil {
 		descriptionValue.Value, descriptionValue.Tag, descriptionValue.Style = description, "!!str", 0
 		return nil
 	}
 	// After the name, if there is one.
 	position := 0
-	if nameIndex := mapIndex(node, "name"); nameIndex >= 0 {
+	if nameIndex := mapIndex(located.node, "name"); nameIndex >= 0 {
 		position = nameIndex + 2
 	}
-	node.Content = slices.Insert(node.Content, position, stringNode("description"), stringNode(description))
+	located.node.Content = slices.Insert(located.node.Content, position, stringNode("description"), stringNode(description))
 	return nil
 }
 
 // SetSkills replaces the skills of the bundle named name.
 func (f *EditableBundleFile) SetSkills(name string, skills []BundleSkill) error {
-	node, found, err := f.bundleNode(name)
+	located, err := f.bundleNode(name)
 	if err != nil {
 		return err
 	}
-	sequence := skillsNode(node)
+	sequence := skillsNode(located.node)
 	sequence.Content, sequence.Style = nil, yaml.FlowStyle
 	for _, skill := range skills {
-		if _, err := f.PutSkill(found, skill); err != nil {
+		if _, err := f.PutSkill(located.name, skill); err != nil {
 			return err
 		}
 	}
@@ -427,12 +434,12 @@ func (f *EditableBundleFile) SetSkills(name string, skills []BundleSkill) error 
 // the skill of the bundle with the same url and path. A skill without a url
 // is a skill of the bundle repository itself.
 func (f *EditableBundleFile) PutSkill(name string, skill BundleSkill) (BundleChange, error) {
-	node, _, err := f.bundleNode(name)
+	located, err := f.bundleNode(name)
 	if err != nil {
 		return BundleUnchanged, err
 	}
 	skill.Path = cleanSkillPath(skill.Path)
-	sequence := skillsNode(node)
+	sequence := skillsNode(located.node)
 	for _, item := range sequence.Content {
 		var current BundleSkill
 		if err := item.Decode(&current); err != nil {
@@ -459,11 +466,11 @@ func (f *EditableBundleFile) PutSkill(name string, skill BundleSkill) (BundleCha
 // of the bundle repository) from the bundle named name, and reports whether
 // it was there.
 func (f *EditableBundleFile) RemoveSkill(name, url, path string) (bool, error) {
-	node, _, err := f.bundleNode(name)
+	located, err := f.bundleNode(name)
 	if err != nil {
 		return false, err
 	}
-	_, sequence := mapGet(node, "skills")
+	_, sequence := mapGet(located.node, "skills")
 	if sequence == nil || sequence.Kind != yaml.SequenceNode {
 		return false, nil
 	}

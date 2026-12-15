@@ -304,18 +304,25 @@ func (o *bundleRepoAddOptions) validate(argCount int) error {
 // selection returns the source and the selectors of the skills to add to the
 // bundle named name of bundleDir: those of args, or with --local and no
 // args, the skills of the repository that the bundle does not list.
-func (o *bundleRepoAddOptions) selection(bundleDir *app.BundleDir, name string, args []string) (string, []string, error) {
+func (o *bundleRepoAddOptions) selection(bundleDir *app.BundleDir, name string, args []string) (addSelection, error) {
 	if !o.local {
-		return args[0], args[1:], nil
+		return addSelection{sourceArg: args[0], selectors: args[1:]}, nil
 	}
 	if len(args) > 0 {
-		return bundleDir.Dir, args, nil
+		return addSelection{sourceArg: bundleDir.Dir, selectors: args}, nil
 	}
 	selectors, err := unlistedSelectors(bundleDir, name)
 	if err != nil {
-		return "", nil, err
+		return addSelection{}, err
 	}
-	return bundleDir.Dir, selectors, nil
+	return addSelection{sourceArg: bundleDir.Dir, selectors: selectors}, nil
+}
+
+// addSelection is a source and the selectors (skill[@version]) of the skills
+// to add from it.
+type addSelection struct {
+	sourceArg string
+	selectors []string
 }
 
 // runBundleRepoAdd adds the skills named by args to a bundle of the bundle
@@ -336,11 +343,11 @@ func runBundleRepoAdd(cmd *cobra.Command, args []string, dir string, options *bu
 	if err != nil {
 		return err
 	}
-	sourceArg, selectors, err := options.selection(bundleDir, name, args)
+	selection, err := options.selection(bundleDir, name, args)
 	if err != nil {
 		return err
 	}
-	found, err := sourceBundleSkills(cmd, application, sourceArg, options.ref, selectors)
+	found, err := sourceBundleSkills(cmd, application, selection.sourceArg, options.ref, selection.selectors)
 	if err != nil {
 		return err
 	}
@@ -581,7 +588,7 @@ func bundleRepoPublish(out io.Writer, bundleDir *app.BundleDir, appConfig *confi
 	if len(config.BundleFilesIn(bundleDir.Dir)) > 0 {
 		return publishInto(out, bundleDir.Dir, appConfig, saved, name, force)
 	}
-	refs, excludes, err := publishedInheritance(bundleDir, appConfig, saved, []string{name})
+	inherited, err := publishedInheritance(bundleDir, appConfig, saved, []string{name})
 	if err != nil {
 		return nil, err
 	}
@@ -589,10 +596,10 @@ func bundleRepoPublish(out io.Writer, bundleDir *app.BundleDir, appConfig *confi
 	if err != nil {
 		return nil, err
 	}
-	if len(refs) == 0 && len(excludes) == 0 {
+	if len(inherited.extends) == 0 && len(inherited.exclude) == 0 {
 		return created, nil
 	}
-	if err := cmp.Or(created.File.SetExtends(name, refs), created.File.SetExclude(name, excludes)); err != nil {
+	if err := cmp.Or(created.File.SetExtends(name, inherited.extends), created.File.SetExclude(name, inherited.exclude)); err != nil {
 		return nil, err
 	}
 	if err := created.File.Save(); err != nil {
@@ -634,7 +641,7 @@ func publishInto(out io.Writer, dir string, appConfig *config.Config, saved conf
 	if err != nil {
 		return nil, err
 	}
-	refs, excludes, err := publishedInheritance(bundleDir, appConfig, saved, append(file.Names(), name))
+	inherited, err := publishedInheritance(bundleDir, appConfig, saved, append(file.Names(), name))
 	if err != nil {
 		return nil, err
 	}
@@ -655,7 +662,7 @@ func publishInto(out io.Writer, dir string, appConfig *config.Config, saved conf
 	if existing.Name == "" {
 		existing.Name = name
 	}
-	if err := cmp.Or(bundleDir.File.SetExtends(existing.Name, refs), bundleDir.File.SetExclude(existing.Name, excludes)); err != nil {
+	if err := cmp.Or(bundleDir.File.SetExtends(existing.Name, inherited.extends), bundleDir.File.SetExclude(existing.Name, inherited.exclude)); err != nil {
 		return nil, err
 	}
 	return bundleDir, bundleDir.File.Save()
@@ -785,10 +792,11 @@ func runBundleRepoCheck(cmd *cobra.Command, dir string, offline bool) error {
 	if err != nil {
 		return err
 	}
-	file, problems, err := application.CheckBundleDir(cmd.Context(), bundleDir, offline)
+	check, err := application.CheckBundleDir(cmd.Context(), bundleDir, offline)
 	if err != nil {
 		return err
 	}
+	file, problems := check.File, check.Problems
 	out := cmd.OutOrStdout()
 	errorCount, warningCount := 0, 0
 	for _, problem := range problems {

@@ -144,12 +144,12 @@ show" or as they were given to "faehigkeiten bundle extend".`,
 				if err != nil {
 					return err
 				}
-				var parents []config.BundleRef
-				parents, removed, err = bundleRemoveParents(extended.Name, extended.Extends, args[1:], matchesParent)
+				removal, err := bundleRemoveParents(extended.Name, extended.Extends, args[1:], matchesParent)
+				removed = removal.removed
 				if err != nil {
 					return err
 				}
-				return appConfig.SetBundleExtends(extended.Name, parents)
+				return appConfig.SetBundleExtends(extended.Name, removal.left)
 			})
 			if err != nil {
 				return err
@@ -162,21 +162,28 @@ show" or as they were given to "faehigkeiten bundle extend".`,
 	}
 }
 
+// parentRemoval is the outcome of removing parents of a bundle.
+type parentRemoval struct {
+	// left are the parents left.
+	left []config.BundleRef
+	// removed are the removed parents as they are written.
+	removed []string
+}
+
 // bundleRemoveParents removes, for each of args, the first of parents that
 // matches it, from the bundle named bundleName. It returns the parents left
 // and the removed ones as they are written.
-func bundleRemoveParents(bundleName string, parents []config.BundleRef, args []string, matches func(config.BundleRef, string) bool) ([]config.BundleRef, []string, error) {
-	left := slices.Clone(parents)
-	var removed []string
+func bundleRemoveParents(bundleName string, parents []config.BundleRef, args []string, matches func(config.BundleRef, string) bool) (parentRemoval, error) {
+	removal := parentRemoval{left: slices.Clone(parents)}
 	for _, arg := range args {
-		index := slices.IndexFunc(left, func(parent config.BundleRef) bool { return matches(parent, arg) })
+		index := slices.IndexFunc(removal.left, func(parent config.BundleRef) bool { return matches(parent, arg) })
 		if index < 0 {
-			return nil, nil, fmt.Errorf("%s does not extend %s (it extends %s)", bundleName, arg, refsColumn(parents))
+			return parentRemoval{}, fmt.Errorf("%s does not extend %s (it extends %s)", bundleName, arg, refsColumn(parents))
 		}
-		removed = append(removed, left[index].String())
-		left = slices.Delete(left, index, index+1)
+		removal.removed = append(removal.removed, removal.left[index].String())
+		removal.left = slices.Delete(removal.left, index, index+1)
 	}
-	return left, removed, nil
+	return removal, nil
 }
 
 // matchesParent reports whether arg names the parent: as parent is written,

@@ -487,46 +487,50 @@ func (in *Installer) installedCopy(entry lock.Entry) installedCopy {
 }
 
 func (c installedCopy) retracked(tracking lock.Tracking) Choice {
-	entry, upstream, err := c.switched(tracking)
+	choice, err := c.switched(tracking)
 	if err != nil {
 		return Choice{Tracking: tracking, Err: err}
 	}
-	return Choice{Tracking: tracking, Entry: entry, NeedsUpstream: upstream}
+	return choice
 }
 
-func (c installedCopy) switched(tracking lock.Tracking) (entry lock.Entry, needsUpstream bool, err error) {
-	entry = c.entry
+// switched returns the choice of switching the entry to tracking, with its
+// entry and NeedsUpstream set; failures are returned as the error.
+func (c installedCopy) switched(tracking lock.Tracking) (Choice, error) {
+	choice := Choice{Tracking: tracking, Entry: c.entry}
+	entry := &choice.Entry
 	if _, err := lock.ParseTracking(string(tracking)); err != nil {
-		return entry, false, err
+		return choice, err
 	}
 	switch {
 	case entry.Tracking == tracking:
-		return entry, false, nil
+		return choice, nil
 	case entry.Pinned:
-		return entry, false, fmt.Errorf("%s is %s; unpin it first (faehigkeiten update %s --unpin)", entry.Name, PinLabel(entry.Version), entry.Name)
+		return choice, fmt.Errorf("%s is %s; unpin it first (faehigkeiten update %s --unpin)", entry.Name, PinLabel(entry.Version), entry.Name)
 	case tracking == lock.TrackNone:
 		entry.Tracking, entry.Version, entry.Hash = tracking, "", ""
-		return entry, false, nil
+		return choice, nil
 	case entry.Source == "":
-		return entry, false, fmt.Errorf("%s is managed without a source and cannot be tracked for updates", entry.Name)
+		return choice, fmt.Errorf("%s is managed without a source and cannot be tracked for updates", entry.Name)
 	}
 	if tracking == lock.TrackVersion && entry.Version == "" {
 		installedSkill, err := c.load()
 		if err != nil {
-			return entry, false, err
+			return choice, err
 		}
 		entry.Version = installedSkill.Version
 		if !installedSkill.HasVersion() {
-			entry.Version, needsUpstream = UnknownVersion, true
+			entry.Version, choice.NeedsUpstream = UnknownVersion, true
 		}
 	}
 	if entry.Hash == "" {
+		var err error
 		if entry.Hash, err = c.hash(); err != nil {
-			return entry, false, err
+			return choice, err
 		}
 	}
 	entry.Tracking = tracking
-	return entry, needsUpstream, nil
+	return choice, nil
 }
 
 // License returns the license recorded for an entry.
@@ -780,32 +784,41 @@ func (in *Installer) unmanagedSkill(managed map[string]bool, name, dir string) (
 	return parsed, true
 }
 
+// Adoption is the outcome of adopting several skills.
+type Adoption struct {
+	// Entries are the adopted skills.
+	Entries []lock.Entry
+	// Errors are the requests that failed, each naming its skill.
+	Errors []error
+}
+
 // AdoptAll adopts each request and saves the lockfile once. A request that
-// fails is reported in errs and does not stop the others. If saving fails, the
-// adopted entries are removed again so that a later save does not record them
-// unnoticed, and err is set.
-func (in *Installer) AdoptAll(requests []AdoptRequest) (entries []lock.Entry, errs []error, err error) {
+// fails is reported in Errors and does not stop the others. If saving fails,
+// the adopted entries are removed again so that a later save does not record
+// them unnoticed, and the error is returned.
+func (in *Installer) AdoptAll(requests []AdoptRequest) (Adoption, error) {
+	var adoption Adoption
 	for _, request := range requests {
 		entry, err := in.Adopt(request)
 		if err != nil {
-			errs = append(errs, fmt.Errorf("%s: %w", request.Found.Name, err))
+			adoption.Errors = append(adoption.Errors, fmt.Errorf("%s: %w", request.Found.Name, err))
 			continue
 		}
-		entries = append(entries, entry)
+		adoption.Entries = append(adoption.Entries, entry)
 	}
-	if len(entries) == 0 {
-		return nil, errs, nil
+	if len(adoption.Entries) == 0 {
+		return Adoption{Errors: adoption.Errors}, nil
 	}
 	if err := in.Lock.Save(); err != nil {
 		if errors.Is(err, lock.ErrNotShared) {
-			return entries, errs, err // adopted, only not shared yet
+			return adoption, err // adopted, only not shared yet
 		}
-		for _, entry := range entries {
+		for _, entry := range adoption.Entries {
 			in.Lock.Remove(entry.Name)
 		}
-		return nil, errs, err
+		return Adoption{Errors: adoption.Errors}, err
 	}
-	return entries, errs, nil
+	return adoption, nil
 }
 
 // Adoptable returns the unmanaged skills that can be adopted. Copies of a

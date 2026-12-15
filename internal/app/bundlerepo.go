@@ -18,33 +18,43 @@ import (
 	"github.com/Joessst-Dev/faehigkeiten/internal/source"
 )
 
+// SelectedSkills are skills chosen from a source, each with a version.
+type SelectedSkills struct {
+	Checkout *source.Checkout
+	Skills   []skill.Skill
+	// Versions holds the version of each of Skills, "" or Latest for the
+	// newest.
+	Versions []string
+}
+
 // SelectVersions fetches sourceURL at the branch or tag ref, updating a cached
 // clone, and returns the skills named by selectors (skill[@version]) with the
 // version of each ("" or Latest for the newest). Versions are checked against
 // the history of each skill.
-func (a *App) SelectVersions(ctx context.Context, sourceURL, ref string, selectors []string) (*source.Checkout, []skill.Skill, []string, error) {
+func (a *App) SelectVersions(ctx context.Context, sourceURL, ref string, selectors []string) (SelectedSkills, error) {
 	// Refreshed like install does, so skills added upstream are found.
-	checkout, available, err := a.Load(ctx, sourceURL, ref, true)
+	loaded, err := a.Load(ctx, sourceURL, ref, true)
 	if err != nil {
-		return nil, nil, nil, err
+		return SelectedSkills{}, err
 	}
+	checkout := loaded.Checkout
 	names := make([]string, len(selectors))
 	versions := make([]string, len(selectors))
 	for i, selector := range selectors {
 		names[i], versions[i] = SplitVersion(selector)
 	}
-	selected, err := Select(available, names)
+	selected, err := Select(loaded.Skills, names)
 	if err != nil {
-		return nil, nil, nil, err
+		return SelectedSkills{}, err
 	}
 	refresher := HistoryRefresher{}
 	for i, selectedSkill := range selected {
 		version := versions[i]
 		if err := a.CheckVersion(ctx, checkout, selectedSkill, version, refresher.Refresh(checkout, Selector{Version: version})); err != nil {
-			return nil, nil, nil, err
+			return SelectedSkills{}, err
 		}
 	}
-	return checkout, selected, versions, nil
+	return SelectedSkills{Checkout: checkout, Skills: selected, Versions: versions}, nil
 }
 
 // CheckVersion checks that version is in the history of candidate in
@@ -391,19 +401,25 @@ func (p Problem) Error() string {
 // Offline only skills of bundleDir itself are looked up. It also warns about
 // skills of bundleDir in no bundle and, in a git repository, about changes not
 // committed.
-func (a *App) CheckBundleDir(ctx context.Context, bundleDir *BundleDir, offline bool) (config.BundleFile, []Problem, error) {
-	file, problems, _, err := a.checkBundleDir(ctx, bundleDir, offline)
-	return file, problems, err
+func (a *App) CheckBundleDir(ctx context.Context, bundleDir *BundleDir, offline bool) (BundleCheck, error) {
+	return a.checkBundleDir(ctx, a.newExpander(ctx, !offline, offline), bundleDir, offline)
 }
 
-// checkBundleDir is CheckBundleDir, and also returns the sources it fetched.
-// It fetches each source and bundle repository once, however many bundles
-// name or extend it, and the independent ones concurrently.
-func (a *App) checkBundleDir(ctx context.Context, bundleDir *BundleDir, offline bool) (config.BundleFile, []Problem, *sourceCache, error) {
-	bundleExpander := a.newExpander(ctx, !offline, offline)
+// BundleCheck is the outcome of checking a bundle directory.
+type BundleCheck struct {
+	// File is its bundle file as it was read.
+	File config.BundleFile
+	// Problems are the problems found, errors and warnings.
+	Problems []Problem
+}
+
+// checkBundleDir is CheckBundleDir with bundleExpander, which fetches each
+// source and bundle repository once, however many bundles name or extend it,
+// and the independent ones concurrently.
+func (a *App) checkBundleDir(ctx context.Context, bundleExpander *expander, bundleDir *BundleDir, offline bool) (BundleCheck, error) {
 	file, err := bundleDir.Read()
 	if err != nil {
-		return file, nil, bundleExpander.sources, err
+		return BundleCheck{File: file}, err
 	}
 	self := bundleExpander.addDir(bundleDir, file)
 	entries := listedSkills(file)
@@ -412,15 +428,15 @@ func (a *App) checkBundleDir(ctx context.Context, bundleDir *BundleDir, offline 
 		fetch = append(fetch, remoteParents(file)...)
 	}
 	bundleExpander.sources.prefetch(ctx, fetch)
-	_, items, err := a.loadBundle(bundleExpander, all)
+	loaded, err := a.loadBundle(bundleExpander, all)
 	if err != nil {
-		return file, nil, bundleExpander.sources, err
+		return BundleCheck{File: file}, err
 	}
-	problems := a.checkBundleItems(ctx, entries, items)
+	problems := a.checkBundleItems(ctx, entries, loaded.Items)
 	problems = append(problems, bundleExpander.checkInheritance(self)...)
 	unlisted, err := bundleDir.Unlisted()
 	if err != nil {
-		return file, problems, bundleExpander.sources, err
+		return BundleCheck{File: file, Problems: problems}, err
 	}
 	for _, unlistedSkill := range unlisted {
 		problems = append(problems, Problem{Skill: unlistedSkill.Name, Err: fmt.Errorf("%s is in no bundle", unlistedSkill.Path), Warning: true})
@@ -428,7 +444,7 @@ func (a *App) checkBundleDir(ctx context.Context, bundleDir *BundleDir, offline 
 	if bundleDir.Git {
 		problems = append(problems, bundleDir.uncommitted(file)...)
 	}
-	return file, problems, bundleExpander.sources, nil
+	return BundleCheck{File: file, Problems: problems}, nil
 }
 
 // listedSkill is a skill of a bundle file with the bundles listing it.
@@ -530,7 +546,7 @@ func (x *expander) checkInheritance(self *BundleRepo) []Problem {
 		if !bundle.Inherits() && len(bundle.Exclude) == 0 {
 			continue
 		}
-		_, _, unmatched, err := x.expand(node{bundle: bundle, repo: self, label: bundle.Name})
+		result, err := x.expand(node{bundle: bundle, repo: self, label: bundle.Name})
 		if err != nil {
 			problems = append(problems, Problem{Bundles: []string{bundle.Name}, Err: err})
 			continue
@@ -538,7 +554,7 @@ func (x *expander) checkInheritance(self *BundleRepo) []Problem {
 		if x.offline {
 			continue
 		}
-		for _, exclude := range unmatched {
+		for _, exclude := range result.unmatched {
 			problems = append(problems, Problem{Bundles: []string{bundle.Name}, Err: fmt.Errorf("excludes %s, which it does not inherit", exclude), Warning: true})
 		}
 	}

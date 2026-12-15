@@ -105,12 +105,12 @@ func collectDir(dir, realDir, prefix, root string, ancestors map[string]bool, fi
 	for _, dirEntry := range entries {
 		name := dirEntry.Name()
 		full := filepath.Join(dir, name)
-		childReal, isDir, include := resolveCollectedEntry(dirEntry, full, filepath.Join(realDir, name), root)
+		child, include := resolveCollectedEntry(dirEntry, full, filepath.Join(realDir, name), root)
 		if !include {
 			continue
 		}
-		if isDir {
-			if err := collectDir(full, childReal, prefix+name+"/", root, ancestors, files); err != nil {
+		if child.isDir {
+			if err := collectDir(full, child.realPath, prefix+name+"/", root, ancestors, files); err != nil {
 				return err
 			}
 			continue
@@ -124,40 +124,47 @@ func collectDir(dir, realDir, prefix, root string, ancestors map[string]bool, fi
 	return nil
 }
 
+// collectedEntry is a directory entry that is hashed: its resolved path and
+// whether it is a directory.
+type collectedEntry struct {
+	realPath string
+	isDir    bool
+}
+
 // resolveCollectedEntry decides whether the directory entry at full is hashed
 // and returns its resolved path and whether it is a directory. Excluded names,
 // non-regular files and symlinks pointing outside root are left out.
-func resolveCollectedEntry(dirEntry fs.DirEntry, full, childReal, root string) (resolved string, isDir, include bool) {
+func resolveCollectedEntry(dirEntry fs.DirEntry, full, childReal, root string) (collectedEntry, bool) {
 	name := dirEntry.Name()
-	isDir = dirEntry.IsDir()
+	isDir := dirEntry.IsDir()
 	if excludedFiles[name] && !isDir || isDir && excludedDirs[name] {
-		return "", false, false
+		return collectedEntry{}, false
 	}
 	if dirEntry.Type()&fs.ModeSymlink != 0 {
 		return resolveCollectedSymlink(name, full, root)
 	}
 	if !isDir && !dirEntry.Type().IsRegular() {
-		return "", false, false
+		return collectedEntry{}, false
 	}
-	return childReal, isDir, true
+	return collectedEntry{realPath: childReal, isDir: isDir}, true
 }
 
 // resolveCollectedSymlink follows the symlink full when its target is allowed
 // and is a directory or a regular file.
-func resolveCollectedSymlink(name, full, root string) (target string, isDir, include bool) {
+func resolveCollectedSymlink(name, full, root string) (collectedEntry, bool) {
 	target, err := filepath.EvalSymlinks(full)
 	if err != nil || !allowedTarget(root, target) {
-		return "", false, false
+		return collectedEntry{}, false
 	}
 	fileInfo, err := os.Stat(target)
 	if err != nil {
-		return "", false, false
+		return collectedEntry{}, false
 	}
-	isDir = fileInfo.IsDir()
+	isDir := fileInfo.IsDir()
 	if isDir && excludedDirs[name] || !isDir && !fileInfo.Mode().IsRegular() {
-		return "", false, false
+		return collectedEntry{}, false
 	}
-	return target, isDir, true
+	return collectedEntry{realPath: target, isDir: isDir}, true
 }
 
 // allowedTarget reports whether the resolved path target is root or inside

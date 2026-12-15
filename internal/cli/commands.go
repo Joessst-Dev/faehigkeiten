@@ -122,10 +122,11 @@ func runInstall(cmd *cobra.Command, args []string, flags *installFlags) error {
 	if err != nil {
 		return err
 	}
-	checkout, skills, err := application.Load(cmd.Context(), args[0], flags.ref, true)
+	loaded, err := application.Load(cmd.Context(), args[0], flags.ref, true)
 	if err != nil {
 		return err
 	}
+	checkout, skills := loaded.Checkout, loaded.Skills
 	if flags.listOnly {
 		if flags.favouritesOnly {
 			skills = slices.DeleteFunc(skills, func(listed skill.Skill) bool {
@@ -135,15 +136,15 @@ func runInstall(cmd *cobra.Command, args []string, flags *installFlags) error {
 		printSkills(cmd.OutOrStdout(), skills)
 		return nil
 	}
-	names, pins, pinned := parseSelectors(args[1:])
+	selectors := parseSelectors(args[1:])
 	if flags.versions {
-		return printInstallVersions(cmd, application, checkout, skills, names, pins)
+		return printInstallVersions(cmd, application, checkout, skills, selectors.names, selectors.pins)
 	}
-	selected, pins, err := selectInstallSkills(skills, names, pins, pinned, flags.all)
+	selection, err := selectInstallSkills(skills, selectors, flags.all)
 	if err != nil {
 		return err
 	}
-	return installSelected(cmd, application, checkout, selected, pins, flags)
+	return installSelected(cmd, application, checkout, selection.skills, selection.pins, flags)
 }
 
 // printInstallVersions lists the versions of the one skill named with
@@ -165,27 +166,34 @@ func printInstallVersions(cmd *cobra.Command, application *app.App, checkout *so
 	return nil
 }
 
+// installSelection is the skills to install with the version selector of
+// each.
+type installSelection struct {
+	skills []skill.Skill
+	pins   []string
+}
+
 // selectInstallSkills returns the skills to install and their version
-// selectors: every skill with all, else the named ones.
-func selectInstallSkills(skills []skill.Skill, names, pins []string, pinned, all bool) ([]skill.Skill, []string, error) {
+// selectors: every skill with all, else the ones selectors name.
+func selectInstallSkills(skills []skill.Skill, selectors skillSelectors, all bool) (installSelection, error) {
 	if all {
-		if pinned {
-			return nil, nil, errors.New("--all cannot be combined with @version")
+		if selectors.pinned() {
+			return installSelection{}, errors.New("--all cannot be combined with @version")
 		}
-		allSkillPins, err := allPins(skills, names, pins)
+		allSkillPins, err := allPins(skills, selectors.names, selectors.pins)
 		if err != nil {
-			return nil, nil, err
+			return installSelection{}, err
 		}
-		return skills, allSkillPins, nil
+		return installSelection{skills: skills, pins: allSkillPins}, nil
 	}
-	if len(names) == 0 {
-		return nil, nil, fmt.Errorf("name the skills to install or pass --all (use --list to see %d available skills)", len(skills))
+	if len(selectors.names) == 0 {
+		return installSelection{}, fmt.Errorf("name the skills to install or pass --all (use --list to see %d available skills)", len(skills))
 	}
-	selected, err := app.Select(skills, names)
+	selected, err := app.Select(skills, selectors.names)
 	if err != nil {
-		return nil, nil, err
+		return installSelection{}, err
 	}
-	return selected, pins, nil
+	return installSelection{skills: selected, pins: selectors.pins}, nil
 }
 
 // installSelected installs the selected skills of checkout at the versions in
@@ -232,10 +240,11 @@ func installSelected(cmd *cobra.Command, application *app.App, checkout *source.
 // restoreMissing installs the skills of the target's lockfiles that have no
 // copy on disk.
 func restoreMissing(cmd *cobra.Command, scope scopeFlags, frozen bool) error {
-	application, installer, err := scope.open()
+	opened, err := scope.open()
 	if err != nil {
 		return err
 	}
+	application, installer := opened.app, opened.installer
 	out, errOut := cmd.OutOrStdout(), cmd.ErrOrStderr()
 	printNotes(errOut, installer)
 	missing := app.Missing(installer)
@@ -288,16 +297,26 @@ func missingHint(out io.Writer, installer *install.Installer, scope scopeFlags) 
 	}
 }
 
+// skillSelectors are parsed skill[@version] arguments: the names and the
+// version selector of each.
+type skillSelectors struct {
+	names []string
+	pins  []string
+}
+
 // parseSelectors splits skill[@version] arguments into names and version
-// selectors, and reports whether any selects a specific version.
-func parseSelectors(args []string) (names, pins []string, pinned bool) {
-	names = make([]string, len(args))
-	pins = make([]string, len(args))
+// selectors.
+func parseSelectors(args []string) skillSelectors {
+	selectors := skillSelectors{names: make([]string, len(args)), pins: make([]string, len(args))}
 	for i, arg := range args {
-		names[i], pins[i] = app.SplitVersion(arg)
-		pinned = pinned || (pins[i] != "" && pins[i] != app.Latest)
+		selectors.names[i], selectors.pins[i] = app.SplitVersion(arg)
 	}
-	return names, pins, pinned
+	return selectors
+}
+
+// pinned reports whether any of the selectors selects a specific version.
+func (s skillSelectors) pinned() bool {
+	return slices.ContainsFunc(s.pins, func(pin string) bool { return pin != "" && pin != app.Latest })
 }
 
 // parseTrack parses an optional --track value; empty means not given.
@@ -417,10 +436,11 @@ func newListCommand() *cobra.Command {
 }
 
 func runList(cmd *cobra.Command, scope scopeFlags, favouritesOnly bool, bundle string) error {
-	application, installer, err := scope.open()
+	opened, err := scope.open()
 	if err != nil {
 		return err
 	}
+	application, installer := opened.app, opened.installer
 	out := cmd.OutOrStdout()
 	entries, found := installer.Lock.Skills, installer.Unmanaged()
 	if favouritesOnly {
@@ -531,11 +551,11 @@ func licenseText(cmd *cobra.Command, application *app.App, args []string, scope 
 	}
 	name := args[0]
 	if entry, ok := installer.Lock.Get(name); ok {
-		text, note, err := application.EntryLicenseText(cmd.Context(), installer, entry)
-		if note != "" {
-			fmt.Fprintln(cmd.ErrOrStderr(), "note: "+note)
+		license, err := application.EntryLicenseText(cmd.Context(), installer, entry)
+		if license.Note != "" {
+			fmt.Fprintln(cmd.ErrOrStderr(), "note: "+license.Note)
 		}
-		return text, wrapSkillError(name, err)
+		return license.Text, wrapSkillError(name, err)
 	}
 	unmanaged, ok := unmanagedNamed(installer, name)
 	if !ok {
@@ -785,10 +805,11 @@ locally are flagged, because updating them overwrites those edits.
 Exits with status 1 if any skill could not be checked.`,
 		Args: cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error {
-			application, installer, err := scope.open()
+			opened, err := scope.open()
 			if err != nil {
 				return err
 			}
+			application, installer := opened.app, opened.installer
 			printNotes(cmd.ErrOrStderr(), installer)
 			missingHint(cmd.ErrOrStderr(), installer, scope)
 			statuses := update.Check(cmd.Context(), application.Sources, installer)
@@ -885,10 +906,11 @@ Exits with status 1 if any skill could not be checked or updated.`,
 }
 
 func runUpdate(cmd *cobra.Command, args []string, scope scopeFlags, unpin, force bool) error {
-	application, installer, err := scope.open()
+	opened, err := scope.open()
 	if err != nil {
 		return err
 	}
+	application, installer := opened.app, opened.installer
 	printNotes(cmd.ErrOrStderr(), installer)
 	missingHint(cmd.ErrOrStderr(), installer, scope)
 	if unpin && len(args) == 0 {
@@ -964,9 +986,10 @@ func updateOne(out, errOut io.Writer, installer *install.Installer, status updat
 		err   error
 	)
 	if status.Entry.Pinned {
-		var reinstalled bool
-		entry, reinstalled, err = update.Unpin(installer, status)
-		if err == nil && !reinstalled {
+		var unpinned update.Unpinned
+		unpinned, err = update.Unpin(installer, status)
+		entry = unpinned.Entry
+		if err == nil && !unpinned.Reinstalled {
 			fmt.Fprintf(out, "unpinned %s (already at the latest version %s)\n", entry.Name, entry.Version)
 			return resultUnpinned
 		}
@@ -992,10 +1015,11 @@ func newRemoveCommand() *cobra.Command {
 		Short:   "Remove installed skills",
 		Args:    cobra.MinimumNArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
-			_, installer, err := scope.open()
+			opened, err := scope.open()
 			if err != nil {
 				return err
 			}
+			installer := opened.installer
 			for _, name := range args {
 				if err := installer.Uninstall(name); err != nil {
 					return err
@@ -1037,10 +1061,11 @@ when the file exists already.`,
 }
 
 func runInit(cmd *cobra.Command, scope scopeFlags, skillsLock bool) error {
-	application, installer, err := scope.open()
+	opened, err := scope.open()
 	if err != nil {
 		return err
 	}
+	application, installer := opened.app, opened.installer
 	out := cmd.OutOrStdout()
 	if skillsLock {
 		if err := initSkillsLock(out, application, installer); err != nil {
@@ -1142,10 +1167,11 @@ func runTrack(cmd *cobra.Command, args []string, scope scopeFlags, all bool) err
 	if err != nil {
 		return err
 	}
-	application, installer, err := scope.open()
+	opened, err := scope.open()
 	if err != nil {
 		return err
 	}
+	application, installer := opened.app, opened.installer
 	names, err := trackNames(installer, args[1:], all)
 	if err != nil {
 		return err
@@ -1402,11 +1428,12 @@ func newFavouriteAddCommand() *cobra.Command {
 			if err != nil {
 				return err
 			}
-			checkout, skills, err := application.Load(cmd.Context(), args[0], ref, false)
+			loaded, err := application.Load(cmd.Context(), args[0], ref, false)
 			if err != nil {
 				return err
 			}
-			selected, err := app.Select(skills, args[1:])
+			checkout := loaded.Checkout
+			selected, err := app.Select(loaded.Skills, args[1:])
 			if err != nil {
 				return err
 			}
@@ -1623,8 +1650,8 @@ func runAdopt(cmd *cobra.Command, args []string, flags *adoptFlags) error {
 	out, errOut := cmd.OutOrStdout(), cmd.ErrOrStderr()
 	resolutions := resolveAdoptions(cmd.Context(), application, found, flags, tracking)
 	requests, errs := adoptRequests(errOut, found, resolutions, tracking, flags.scope.args())
-	entries, adoptErrs, err := installer.AdoptAll(requests)
-	errs = append(errs, adoptErrs...)
+	adoption, err := installer.AdoptAll(requests)
+	errs = append(errs, adoption.Errors...)
 	if len(found) == 1 && len(errs) == 1 {
 		// A single skill: its own error says it all.
 		return errors.Unwrap(errs[0])
@@ -1635,7 +1662,7 @@ func runAdopt(cmd *cobra.Command, args []string, flags *adoptFlags) error {
 	if err != nil && !errors.Is(err, lock.ErrNotShared) {
 		return err
 	}
-	printAdopted(out, entries)
+	printAdopted(out, adoption.Entries)
 	if err != nil {
 		return err // adopted, but not yet in the skills CLI's lockfile
 	}

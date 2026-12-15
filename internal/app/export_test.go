@@ -18,11 +18,19 @@ func (c *memo[V]) Get(ctx context.Context, key string, compute func() (V, error)
 	return c.get(ctx, key, compute)
 }
 
+// CountedCheck is the outcome of CheckBundleDirFetches: the check and how
+// many sources it fetched.
+type CountedCheck struct {
+	BundleCheck
+	Fetched int
+}
+
 // CheckBundleDirFetches is CheckBundleDir, and also reports how many sources
 // it fetched.
-func (a *App) CheckBundleDirFetches(ctx context.Context, bundleDir *BundleDir, offline bool) ([]Problem, int, error) {
-	_, problems, cache, err := a.checkBundleDir(ctx, bundleDir, offline)
-	return problems, int(cache.fetched.Load()), err
+func (a *App) CheckBundleDirFetches(ctx context.Context, bundleDir *BundleDir, offline bool) (CountedCheck, error) {
+	bundleExpander := a.newExpander(ctx, !offline, offline)
+	check, err := a.checkBundleDir(ctx, bundleExpander, bundleDir, offline)
+	return CountedCheck{BundleCheck: check, Fetched: int(bundleExpander.sources.fetched.Load())}, err
 }
 
 // SourceKeyOf exposes the key of a source in a sourceCache.

@@ -126,15 +126,16 @@ func (s *adoptScreen) loadUpstream(sourceURL, ref, path string) tea.Cmd {
 	return tea.Batch(s.spin.Tick, async(s, func() tea.Msg {
 		if path == "" {
 			// Unknown location: list the repository so the user can pick.
-			checkout, skills, err := resolver.Load(screenEnv.ctx, sourceURL, ref)
-			return upstreamMsg{checkout: checkout, skills: skills, err: err}
+			loaded, err := resolver.Load(screenEnv.ctx, sourceURL, ref)
+			return upstreamMsg{checkout: loaded.Checkout, skills: loaded.Skills, err: err}
 		}
 		// Reuses the repository and hashes from Init when they are known.
-		checkout, upstream, err := resolver.Upstream(screenEnv.ctx, sourceURL, ref, path, name)
+		located, err := resolver.Upstream(screenEnv.ctx, sourceURL, ref, path, name)
 		if err != nil {
 			return upstreamMsg{err: err}
 		}
-		return upstreamMsg{checkout: checkout, upstream: upstream, identical: resolver.Identical(upstream.Dir, local)}
+		upstream := &located.Skill
+		return upstreamMsg{checkout: located.Checkout, upstream: upstream, identical: resolver.Identical(upstream.Dir, local)}
 	}))
 }
 
@@ -539,11 +540,12 @@ func (s *adoptManyScreen) adopt(local bool) tea.Cmd {
 	}
 	installer := s.installer
 	return tea.Batch(s.spin.Tick, async(s, func() tea.Msg {
-		entries, errs, err := installer.AdoptAll(requests)
+		adoption, err := installer.AdoptAll(requests)
+		errs := adoption.Errors
 		if err != nil {
 			errs = append(errs, err)
 		}
-		return adoptedManyMsg{entries, errs}
+		return adoptedManyMsg{adoption.Entries, errs}
 	}))
 }
 

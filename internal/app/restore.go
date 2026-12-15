@@ -33,10 +33,11 @@ func (a *App) Restore(ctx context.Context, installer *install.Installer, entry l
 	if entry.Source == "" {
 		return lock.Entry{}, fmt.Errorf("%s is managed without a source and cannot be restored", entry.Name)
 	}
-	checkout, restored, err := a.restoreSource(ctx, entry)
+	restoredSource, err := a.restoreSource(ctx, entry)
 	if err != nil {
 		return lock.Entry{}, fmt.Errorf("%s: %w", entry.Name, err)
 	}
+	checkout, restored := restoredSource.Checkout, restoredSource.Skill
 	if frozen {
 		if err := checkFrozen(installer, entry, restored); err != nil {
 			return lock.Entry{}, err
@@ -75,20 +76,20 @@ func (a *App) restoreAgents(installer *install.Installer, entry lock.Entry) ([]a
 	return a.Agents.Lookup(a.DefaultAgents(installer.Target))
 }
 
-func (a *App) restoreSource(ctx context.Context, entry lock.Entry) (*source.Checkout, skill.Skill, error) {
+func (a *App) restoreSource(ctx context.Context, entry lock.Entry) (FoundSkill, error) {
 	if entry.Commit != "" {
 		return a.LoadCommit(ctx, entry.Source, entry.Ref, entry.Path, entry.Commit)
 	}
-	checkout, skills, err := a.Load(ctx, entry.Source, entry.Ref, false)
+	loaded, err := a.Load(ctx, entry.Source, entry.Ref, false)
 	if err != nil {
-		return nil, skill.Skill{}, err
+		return FoundSkill{}, err
 	}
-	for _, candidate := range skills {
+	for _, candidate := range loaded.Skills {
 		if entry.Path != "" && candidate.Path == entry.Path || entry.Path == "" && install.DirName(candidate.Name) == entry.Name {
-			return checkout, candidate, nil
+			return FoundSkill{Checkout: loaded.Checkout, Skill: candidate}, nil
 		}
 	}
-	return nil, skill.Skill{}, fmt.Errorf("skill %q not found in %s", entry.Path, source.DisplayName(checkout.URL))
+	return FoundSkill{}, fmt.Errorf("skill %q not found in %s", entry.Path, source.DisplayName(loaded.Checkout.URL))
 }
 
 // checkFrozen fails when restored differs from what the lockfiles record for

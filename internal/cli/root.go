@@ -56,17 +56,23 @@ func (f *scopeFlags) target(application *app.App) (install.Target, error) {
 	return application.Target(agent.ScopeProject, f.project)
 }
 
+// openedTarget is the app and the installer of the selected target.
+type openedTarget struct {
+	app       *app.App
+	installer *install.Installer
+}
+
 // open creates the app and the installer of the selected target.
-func (f *scopeFlags) open() (*app.App, *install.Installer, error) {
+func (f *scopeFlags) open() (openedTarget, error) {
 	application, err := app.New()
 	if err != nil {
-		return nil, nil, err
+		return openedTarget{}, err
 	}
 	installer, err := f.installer(application)
 	if err != nil {
-		return nil, nil, err
+		return openedTarget{}, err
 	}
-	return application, installer, nil
+	return openedTarget{app: application, installer: installer}, nil
 }
 
 // agentTargets returns the agents named in flag (comma separated lists), or

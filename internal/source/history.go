@@ -40,6 +40,17 @@ type history struct {
 	prefix string
 	// ref is the followed branch or tag.
 	ref string
+	// unlock releases the lock on the cached clone; nil for local
+	// repositories, which are not locked.
+	unlock func()
+}
+
+// release releases the lock on the cached clone. It does nothing on a nil
+// history and on local repositories.
+func (h *history) release() {
+	if h != nil && h.unlock != nil {
+		h.unlock()
+	}
 }
 
 // Versions lists the versions of the skill at the slash-separated path in the
@@ -53,11 +64,11 @@ func (m *Manager) Versions(ctx context.Context, sourceURL, ref, skillPath string
 	if err != nil {
 		return nil, err
 	}
-	repoHistory, unlock, err := m.history(ctx, sourceURL, ref, refresh, false)
+	repoHistory, err := m.history(ctx, sourceURL, ref, refresh, false)
 	if err != nil {
 		return nil, err
 	}
-	defer unlock()
+	defer repoHistory.release()
 	return repoHistory.versions(skillPath)
 }
 
@@ -86,15 +97,15 @@ func (m *Manager) FetchCommit(ctx context.Context, sourceURL, ref, commit, skill
 			return &Checkout{URL: sourceURL, Ref: ref, Commit: commit, Dir: dir}, nil
 		}
 	}
-	repoHistory, unlock, err := m.history(ctx, sourceURL, ref, false, true)
+	repoHistory, err := m.history(ctx, sourceURL, ref, false, true)
 	if err != nil {
 		if _, statErr := os.Stat(legacy); remote && statErr == nil {
 			return &Checkout{URL: sourceURL, Ref: ref, Commit: commit, Dir: legacy}, nil
 		}
 		return nil, err
 	}
-	// unlock is replaced when the history is refreshed below.
-	defer func() { unlock() }()
+	// repoHistory is replaced when the history is refreshed below.
+	defer func() { repoHistory.release() }()
 	checkout := &Checkout{URL: sourceURL, Ref: repoHistory.ref, Commit: commit, Dir: filepath.Join(dir, filepath.FromSlash(repoHistory.prefix))}
 	if _, err := os.Stat(dir); err == nil {
 		os.RemoveAll(legacy)
@@ -103,10 +114,8 @@ func (m *Manager) FetchCommit(ctx context.Context, sourceURL, ref, commit, skill
 	commitObject, err := repoHistory.repo.CommitObject(plumbing.NewHash(commit))
 	if errors.Is(err, plumbing.ErrObjectNotFound) && !IsLocal(sourceURL) {
 		// The commit may be newer than the cached history.
-		unlock()
-		unlock = func() {}
-		if repoHistory, unlock, err = m.history(ctx, sourceURL, ref, true, true); err != nil {
-			unlock = func() {}
+		repoHistory.release()
+		if repoHistory, err = m.history(ctx, sourceURL, ref, true, true); err != nil {
 			return nil, err
 		}
 		commitObject, err = repoHistory.repo.CommitObject(plumbing.NewHash(commit))
@@ -124,12 +133,11 @@ func (m *Manager) FetchCommit(ctx context.Context, sourceURL, ref, commit, skill
 // history opens the full history of ref. Local directories use their own
 // repository; remote sources keep a bare clone in the cache, which is updated
 // when refresh is set. Callers that only read known commits pass anyBranch,
-// so local repositories may have another branch checked out. The returned
-// function releases the clone.
-func (m *Manager) history(ctx context.Context, sourceURL, ref string, refresh, anyBranch bool) (*history, func(), error) {
+// so local repositories may have another branch checked out. The caller
+// releases the clone with release.
+func (m *Manager) history(ctx context.Context, sourceURL, ref string, refresh, anyBranch bool) (*history, error) {
 	if IsLocal(sourceURL) {
-		repoHistory, err := localHistory(sourceURL, ref, anyBranch)
-		return repoHistory, func() {}, err
+		return localHistory(sourceURL, ref, anyBranch)
 	}
 	dir := m.cachePath(sourceURL, ref) + ".history"
 	if ref != "" {
@@ -147,7 +155,7 @@ func (m *Manager) history(ctx context.Context, sourceURL, ref string, refresh, a
 	if err == nil && refresh {
 		if err := fetchHistory(ctx, repoHistory.repo); isAuthErr(err) {
 			unlock()
-			return nil, nil, fmt.Errorf("update %s: %w", sourceURL, err)
+			return nil, fmt.Errorf("update %s: %w", sourceURL, err)
 		}
 		// Other failures (e.g. being offline) keep the cached history; a
 		// fresh clone would most likely fail the same way.
@@ -156,14 +164,15 @@ func (m *Manager) history(ctx context.Context, sourceURL, ref string, refresh, a
 		// Missing or broken; clone it again.
 		if err := cloneInto(ctx, sourceURL, ref, dir, true, 0); err != nil {
 			unlock()
-			return nil, nil, err
+			return nil, err
 		}
 		if repoHistory, err = openHistory(dir, ref); err != nil {
 			unlock()
-			return nil, nil, err
+			return nil, err
 		}
 	}
-	return repoHistory, unlock, nil
+	repoHistory.unlock = unlock
+	return repoHistory, nil
 }
 
 func openHistory(dir, ref string) (*history, error) {

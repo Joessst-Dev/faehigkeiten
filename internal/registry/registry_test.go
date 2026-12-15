@@ -242,12 +242,12 @@ var _ = Describe("Index", func() {
 		Expect(registry.Build(context.Background(), fetcher, repos, false, nil).Save(indexPath)).To(Succeed())
 
 		// when
-		loaded, fresh, err := registry.LoadIndexAny(indexPath, time.Hour)
+		loaded, err := registry.LoadIndexAny(indexPath, time.Hour)
 
 		// then
 		Expect(err).NotTo(HaveOccurred())
-		Expect(fresh).To(BeTrue())
-		Expect(loaded.Entries).To(HaveLen(3))
+		Expect(loaded.Fresh).To(BeTrue())
+		Expect(loaded.Index.Entries).To(HaveLen(3))
 	})
 
 	It("loads a cached index older than the TTL as stale", func() {
@@ -258,21 +258,21 @@ var _ = Describe("Index", func() {
 		Expect(index.Save(indexPath)).To(Succeed())
 
 		// when
-		stale, fresh, err := registry.LoadIndexAny(indexPath, time.Hour)
+		stale, err := registry.LoadIndexAny(indexPath, time.Hour)
 
 		// then
 		Expect(err).NotTo(HaveOccurred())
-		Expect(fresh).To(BeFalse())
-		Expect(stale.Entries).To(HaveLen(3), "stale indexes are still returned")
+		Expect(stale.Fresh).To(BeFalse())
+		Expect(stale.Index.Entries).To(HaveLen(3), "stale indexes are still returned")
 	})
 
 	It("loads no index when there is no cache", func() {
 		// when
-		missing, _, err := registry.LoadIndexAny(filepath.Join(GinkgoT().TempDir(), "none.json"), time.Hour)
+		missing, err := registry.LoadIndexAny(filepath.Join(GinkgoT().TempDir(), "none.json"), time.Hour)
 
 		// then
 		Expect(err).NotTo(HaveOccurred())
-		Expect(missing).To(BeNil())
+		Expect(missing.Index).To(BeNil())
 	})
 
 	It("merges per-repository results without touching the original", func() {
@@ -432,12 +432,12 @@ var _ = Describe("Index", func() {
 		Expect(os.WriteFile(indexPath, []byte(`{"built_at":"2020-01-01T00:00:00Z","entries":[{"name":"pdf","path":"pdf","repo":{"name":"a","url":"https://x/a"}}],"errors":{"https://x/down":"x"}}`), 0o644)).To(Succeed())
 
 		// when
-		index, fresh, err := registry.LoadIndexAny(indexPath, time.Hour)
+		cached, err := registry.LoadIndexAny(indexPath, time.Hour)
 
 		// then
 		Expect(err).NotTo(HaveOccurred())
-		Expect(fresh).To(BeFalse())
-		Expect(index.Missing(repos)).To(Equal([]registry.Repo{repos[1], repos[2]}))
+		Expect(cached.Fresh).To(BeFalse())
+		Expect(cached.Index.Missing(repos)).To(Equal([]registry.Repo{repos[1], repos[2]}))
 	})
 
 	It("saves atomically without leaving temp files", func() {
@@ -598,12 +598,12 @@ var _ = Describe("Indexer", func() {
 
 		It("serves the cache as stale", func() {
 			// when
-			cached, fresh, err := registry.LoadIndexAny(indexer.Path, time.Hour)
+			cached, err := registry.LoadIndexAny(indexer.Path, time.Hour)
 
 			// then
 			Expect(err).NotTo(HaveOccurred())
-			Expect(fresh).To(BeFalse())
-			Expect(cached.Entries).To(HaveLen(1), "still served while it is rebuilt")
+			Expect(cached.Fresh).To(BeFalse())
+			Expect(cached.Index.Entries).To(HaveLen(1), "still served while it is rebuilt")
 		})
 
 		It("rebuilds the cache", func() {
@@ -998,16 +998,16 @@ func indexOf(indexer *registry.Indexer) *registry.Index {
 // loadCache returns the index cached at indexPath.
 func loadCache(indexPath string) *registry.Index {
 	GinkgoHelper()
-	cached, _, err := registry.LoadIndexAny(indexPath, time.Hour)
+	cached, err := registry.LoadIndexAny(indexPath, time.Hour)
 	Expect(err).NotTo(HaveOccurred())
-	return cached
+	return cached.Index
 }
 
 // cacheIsFresh reports whether the index cached at indexPath is younger than
 // an hour.
 func cacheIsFresh(indexPath string) bool {
 	GinkgoHelper()
-	_, fresh, err := registry.LoadIndexAny(indexPath, time.Hour)
+	cached, err := registry.LoadIndexAny(indexPath, time.Hour)
 	Expect(err).NotTo(HaveOccurred())
-	return fresh
+	return cached.Fresh
 }

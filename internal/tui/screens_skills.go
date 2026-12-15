@@ -61,8 +61,8 @@ func (s *skillsScreen) load(refresh bool) tea.Cmd {
 	s.loading, s.err = true, nil
 	screenEnv := s.env
 	return tea.Batch(s.spin.Tick, async(s, func() tea.Msg {
-		checkout, skills, err := screenEnv.app.Load(screenEnv.ctx, s.sourceURL, s.ref, refresh)
-		return skillsLoadedMsg{checkout, skills, err}
+		loaded, err := screenEnv.app.Load(screenEnv.ctx, s.sourceURL, s.ref, refresh)
+		return skillsLoadedMsg{loaded.Checkout, loaded.Skills, err}
 	}))
 }
 
@@ -406,8 +406,8 @@ func (s *versionsScreen) install(version source.Version) tea.Cmd {
 	s.busy, s.err = "fetching "+versionBadge(version.Version), nil
 	screenEnv := s.env
 	return tea.Batch(s.spin.Tick, async(s, func() tea.Msg {
-		checkout, latest, err := screenEnv.app.LoadCommit(screenEnv.ctx, s.checkout.URL, s.checkout.Ref, s.skill.Path, version.Commit)
-		return latestLoadedMsg{checkout, latest, err}
+		latest, err := screenEnv.app.LoadCommit(screenEnv.ctx, s.checkout.URL, s.checkout.Ref, s.skill.Path, version.Commit)
+		return latestLoadedMsg{latest.Checkout, latest.Skill, err}
 	}))
 }
 
@@ -426,11 +426,11 @@ func (s *versionsScreen) preview(version source.Version) *previewScreen {
 	// As enter does, the newest commit, which the checkout may be older than.
 	path := s.skill.Path
 	return newPreviewScreen(screenEnv, s.skill.Name, noWarn(func() (app.Preview, error) {
-		versionCheckout, latest, err := screenEnv.app.LoadCommit(screenEnv.ctx, checkout.URL, checkout.Ref, path, version.Commit)
+		latest, err := screenEnv.app.LoadCommit(screenEnv.ctx, checkout.URL, checkout.Ref, path, version.Commit)
 		if err != nil {
 			return app.Preview{}, err
 		}
-		return app.NewPreview(versionCheckout, latest)
+		return app.NewPreview(latest.Checkout, latest.Skill)
 	}), func(preview app.Preview) *wizardScreen { return s.latestWizard(preview.Checkout, preview.Skill) })
 }
 

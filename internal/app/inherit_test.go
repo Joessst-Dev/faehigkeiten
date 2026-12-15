@@ -91,13 +91,13 @@ var _ = Describe("Bundle inheritance", func() {
 
 		It("loads the inherited and own skills, then the excluded ones", func() {
 			// when
-			got, items, err := application.LoadBundle(ctx, bundle, false)
+			loaded, err := application.LoadBundle(ctx, bundle, false)
 
 			// then
 			Expect(err).NotTo(HaveOccurred())
-			Expect(got.Skills).To(Equal([]config.BundleSkill{beta, pinned}))
-			Expect(names(items)).To(Equal([]string{"beta<mid", "alpha<", "gamma<base excluded"}))
-			Expect(items[1].Selector()).To(Equal(app.Selector{Version: "1.0.0"}), "its own version wins")
+			Expect(loaded.Bundle.Skills).To(Equal([]config.BundleSkill{beta, pinned}))
+			Expect(names(loaded.Items)).To(Equal([]string{"beta<mid", "alpha<", "gamma<base excluded"}))
+			Expect(loaded.Items[1].Selector()).To(Equal(app.Selector{Version: "1.0.0"}), "its own version wins")
 		})
 	})
 
@@ -139,7 +139,7 @@ var _ = Describe("Bundle inheritance", func() {
 		put(config.Bundle{Name: "mid", Extends: []config.BundleRef{{Bundle: "nope"}}})
 
 		// when
-		_, _, err := application.LoadBundle(ctx, config.Bundle{Name: "go", Extends: []config.BundleRef{{Bundle: "mid"}}}, false)
+		_, err := application.LoadBundle(ctx, config.Bundle{Name: "go", Extends: []config.BundleRef{{Bundle: "mid"}}}, false)
 
 		// then
 		Expect(err).To(MatchError(config.ErrBundleNotFound))
@@ -173,15 +173,15 @@ var _ = Describe("Bundle inheritance", func() {
 			linked := config.Bundle{Name: "mine", Source: testutil.FileURL(teamDir), RepoBundle: "go"}
 
 			// when
-			got, items, err := application.LoadBundle(ctx, linked, false)
+			loaded, err := application.LoadBundle(ctx, linked, false)
 
 			// then
 			Expect(err).NotTo(HaveOccurred())
-			Expect(got.Name).To(Equal("mine"))
+			Expect(loaded.Bundle.Name).To(Equal("mine"))
 			web := source.DisplayName(testutil.FileURL(webDir)) + "#web"
-			Expect(names(items)).To(Equal([]string{"ours<base", "site<" + web, "alpha<", "gamma<" + web + " excluded"}))
-			Expect(items[0].Checkout.URL).To(Equal(testutil.FileURL(teamDir)), "skills of a repository come from its checkout")
-			Expect(items[1].Checkout.URL).To(Equal(testutil.FileURL(webDir)))
+			Expect(names(loaded.Items)).To(Equal([]string{"ours<base", "site<" + web, "alpha<", "gamma<" + web + " excluded"}))
+			Expect(loaded.Items[0].Checkout.URL).To(Equal(testutil.FileURL(teamDir)), "skills of a repository come from its checkout")
+			Expect(loaded.Items[1].Checkout.URL).To(Equal(testutil.FileURL(webDir)))
 		})
 
 		It("expands saved bundles that extend linked bundles and repositories", func() {
@@ -191,12 +191,12 @@ var _ = Describe("Bundle inheritance", func() {
 				Exclude: []config.BundleExclude{{Name: "site"}}}
 
 			// when
-			_, items, err := application.LoadBundle(ctx, bundle, false)
+			loaded, err := application.LoadBundle(ctx, bundle, false)
 
 			// then
 			Expect(err).NotTo(HaveOccurred())
 			web := source.DisplayName(testutil.FileURL(webDir)) + "#web"
-			Expect(names(items)).To(Equal([]string{"ours<team", "gamma<" + web, "site<" + web + " excluded"}))
+			Expect(names(loaded.Items)).To(Equal([]string{"ours<team", "gamma<" + web, "site<" + web + " excluded"}))
 		})
 
 		It("finds bundles of several repositories that extend each other", func() {
@@ -284,12 +284,12 @@ var _ = Describe("Bundle inheritance", func() {
 
 			It("checks the parents and exclusions of its bundles", func() {
 				// when
-				_, problems, err := application.CheckBundleDir(ctx, bundleDir, false)
+				check, err := application.CheckBundleDir(ctx, bundleDir, false)
 
 				// then
 				Expect(err).NotTo(HaveOccurred())
 				var messages []string
-				for _, problem := range problems {
+				for _, problem := range check.Problems {
 					messages = append(messages, problem.Error())
 				}
 				Expect(messages).To(ContainElement("bundle go: excludes zeta, which it does not inherit"))
@@ -298,11 +298,11 @@ var _ = Describe("Bundle inheritance", func() {
 
 			It("reads no other repositories offline", func() {
 				// when
-				_, problems, err := application.CheckBundleDir(ctx, bundleDir, true)
+				check, err := application.CheckBundleDir(ctx, bundleDir, true)
 
 				// then
 				Expect(err).NotTo(HaveOccurred())
-				Expect(problems).To(BeEmpty(), "offline, other repositories are not read")
+				Expect(check.Problems).To(BeEmpty(), "offline, other repositories are not read")
 			})
 		})
 
@@ -321,12 +321,12 @@ var _ = Describe("Bundle inheritance", func() {
 			Expect(err).NotTo(HaveOccurred())
 
 			// when
-			problems, fetched, err := application.CheckBundleDirFetches(ctx, bundleDir, false)
+			check, err := application.CheckBundleDirFetches(ctx, bundleDir, false)
 
 			// then
 			Expect(err).NotTo(HaveOccurred())
-			Expect(problems).To(BeEmpty())
-			Expect(fetched).To(Equal(2), "team and web, once each")
+			Expect(check.Problems).To(BeEmpty())
+			Expect(check.Fetched).To(Equal(2), "team and web, once each")
 		})
 
 		It("does not try a failed fetch again for each bundle", func() {
@@ -341,14 +341,14 @@ var _ = Describe("Bundle inheritance", func() {
 			Expect(err).NotTo(HaveOccurred())
 
 			// when
-			problems, fetched, err := application.CheckBundleDirFetches(ctx, bundleDir, false)
+			check, err := application.CheckBundleDirFetches(ctx, bundleDir, false)
 
 			// then
 			Expect(err).NotTo(HaveOccurred())
-			Expect(problems).To(HaveLen(2), "the failure is reported for each bundle")
-			Expect(problems[0].Error()).To(HavePrefix("bundle a: a extends"))
-			Expect(problems[1].Error()).To(HavePrefix("bundle b: b extends"))
-			Expect(fetched).To(Equal(1), "a failed fetch is not tried again")
+			Expect(check.Problems).To(HaveLen(2), "the failure is reported for each bundle")
+			Expect(check.Problems[0].Error()).To(HavePrefix("bundle a: a extends"))
+			Expect(check.Problems[1].Error()).To(HavePrefix("bundle b: b extends"))
+			Expect(check.Fetched).To(Equal(1), "a failed fetch is not tried again")
 		})
 	})
 })

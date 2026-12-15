@@ -324,13 +324,13 @@ var _ = Describe("Check and Apply", func() {
 			status := checkSkill("ver")
 
 			// when
-			updated, reinstalled, err := update.Unpin(installer, status)
+			unpinned, err := update.Unpin(installer, status)
 
 			// then
 			Expect(err).NotTo(HaveOccurred())
-			Expect(reinstalled).To(BeTrue())
-			Expect(updated.Pinned).To(BeFalse())
-			Expect(updated.Version).To(Equal("1.1.0"))
+			Expect(unpinned.Reinstalled).To(BeTrue())
+			Expect(unpinned.Entry.Pinned).To(BeFalse())
+			Expect(unpinned.Entry.Version).To(Equal("1.1.0"))
 		})
 	})
 
@@ -340,11 +340,11 @@ var _ = Describe("Check and Apply", func() {
 		status := checkSkill("ver")
 
 		// when
-		_, reinstalled, err := update.Unpin(installer, status)
+		unpinned, err := update.Unpin(installer, status)
 
 		// then
 		Expect(err).NotTo(HaveOccurred())
-		Expect(reinstalled).To(BeFalse())
+		Expect(unpinned.Reinstalled).To(BeFalse())
 		stored, _ := lockfile.Get("ver")
 		Expect(stored.Pinned).To(BeFalse())
 		Expect(stored.Version).To(Equal("1.0.0"))
@@ -380,11 +380,11 @@ var _ = Describe("Check and Apply", func() {
 			status := checkSkill("ver")
 
 			// when
-			_, reinstalled, err := update.Unpin(installer, status)
+			unpinned, err := update.Unpin(installer, status)
 
 			// then
 			Expect(err).NotTo(HaveOccurred())
-			Expect(reinstalled).To(BeTrue())
+			Expect(unpinned.Reinstalled).To(BeTrue())
 			Expect(filepath.Join(project, ".claude", "skills", "ver", "fix.md")).To(BeAnExistingFile())
 		})
 	})
@@ -418,12 +418,12 @@ var _ = Describe("Check and Apply", func() {
 			status := checkSkill("ver")
 
 			// when
-			updated, reinstalled, err := update.Unpin(installer, status)
+			unpinned, err := update.Unpin(installer, status)
 
 			// then
 			Expect(err).NotTo(HaveOccurred())
-			Expect(reinstalled).To(BeTrue())
-			Expect(updated.Version).To(Equal("1.0.0"))
+			Expect(unpinned.Reinstalled).To(BeTrue())
+			Expect(unpinned.Entry.Version).To(Equal("1.0.0"))
 		})
 	})
 
