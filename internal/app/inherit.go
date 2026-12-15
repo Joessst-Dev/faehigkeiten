@@ -199,10 +199,9 @@ func (n node) identity() string {
 	return repoKey(n.repo.Checkout.URL, n.repo.Ref) + "\x00" + strings.ToLower(n.bundle.Name)
 }
 
-// expansion is the outcome of expanding a bundle or of applying its
-// exclusions.
+// expansion is the outcome of expanding a bundle.
 type expansion struct {
-	// skills are the skills kept: when expanding, its own and inherited ones.
+	// skills are the bundle's own skills and the inherited ones it keeps.
 	skills []ExpandedSkill
 	// excluded are the inherited skills its exclusions drop.
 	excluded []ExpandedSkill
@@ -227,14 +226,15 @@ func (x *expander) expand(current node) (expansion, error) {
 	if err != nil {
 		return expansion{}, err
 	}
-	result := excludeInherited(inherited, current.bundle.Exclude)
+	applied := excludeInherited(inherited, current.bundle.Exclude)
+	skills := applied.kept
 	for _, own := range current.bundle.Skills {
-		result.skills = slices.DeleteFunc(result.skills, func(candidate ExpandedSkill) bool { return candidate.Skill.Is(own.URL, own.Path) })
+		skills = slices.DeleteFunc(skills, func(candidate ExpandedSkill) bool { return candidate.Skill.Is(own.URL, own.Path) })
 	}
 	for _, own := range current.bundle.Skills {
-		result.skills = append(result.skills, ExpandedSkill{Skill: own})
+		skills = append(skills, ExpandedSkill{Skill: own})
 	}
-	return result, nil
+	return expansion{skills: skills, excluded: applied.excluded, unmatched: applied.unmatched}, nil
 }
 
 // inherit returns the skills current inherits from its parents, merged in
@@ -278,9 +278,20 @@ func mergeInherited(inherited, parentSkills []ExpandedSkill, parentLabel string)
 	return inherited
 }
 
+// exclusion is the outcome of applying a bundle's exclusions to the skills it
+// inherits.
+type exclusion struct {
+	// kept are the inherited skills no exclusion matches.
+	kept []ExpandedSkill
+	// excluded are the inherited skills the exclusions drop.
+	excluded []ExpandedSkill
+	// unmatched are the exclusions that drop nothing.
+	unmatched []config.BundleExclude
+}
+
 // excludeInherited drops the skills of inherited that excludes match, and
 // returns the rest, the dropped skills and the exclusions that drop nothing.
-func excludeInherited(inherited []ExpandedSkill, excludes []config.BundleExclude) expansion {
+func excludeInherited(inherited []ExpandedSkill, excludes []config.BundleExclude) exclusion {
 	var excluded []ExpandedSkill
 	var unmatched []config.BundleExclude
 	for _, exclude := range excludes {
@@ -297,7 +308,7 @@ func excludeInherited(inherited []ExpandedSkill, excludes []config.BundleExclude
 			unmatched = append(unmatched, exclude)
 		}
 	}
-	return expansion{skills: inherited, excluded: excluded, unmatched: unmatched}
+	return exclusion{kept: inherited, excluded: excluded, unmatched: unmatched}
 }
 
 // parent returns the bundle ref names as a parent of child.
