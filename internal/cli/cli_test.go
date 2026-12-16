@@ -2353,6 +2353,53 @@ var _ = Describe("CLI", func() {
 								"      - name: ours\n        path: skills/ours\n"))
 						})
 
+						It("removes several skills, keeping those listed after them", func() {
+							// when
+							result := repoCmd("remove", "-b", "team-bundle", "ours", "alpha")
+
+							// then
+							Expect(result.code).To(Equal(0), result.errOut)
+							Expect(result.out).To(Equal("removed ours\nremoved alpha\n"))
+							Expect(readFile()).To(ContainSubstring("  - name: team-bundle\n    description: Team skills\n    skills:\n" +
+								"      - name: beta\n        url: ../origin\n        path: skills/beta\n" +
+								"  - name: web\n"))
+						})
+
+						It("removes every skill of the bundle at once", func() {
+							// when
+							result := repoCmd("remove", "-b", "team-bundle", "ours", "alpha", "beta")
+
+							// then
+							Expect(result.code).To(Equal(0), result.errOut)
+							Expect(result.out).To(Equal("removed ours\nremoved alpha\nremoved beta\n"))
+							Expect(readFile()).To(ContainSubstring("  - name: team-bundle\n    description: Team skills\n    skills: []\n" +
+								"  - name: web\n"))
+						})
+
+						It("removes a skill named twice once", func() {
+							// when
+							result := repoCmd("remove", "-b", "team-bundle", "beta", "skills/beta")
+
+							// then
+							Expect(result.code).To(Equal(0), result.errOut)
+							Expect(result.out).To(Equal("removed beta\n"))
+							Expect(readFile()).To(ContainSubstring("      - name: alpha\n        url: ../origin\n        path: skills/alpha\n        version: 1.0.0\n" +
+								"  - name: web\n"))
+						})
+
+						It("removes nothing when one of the skills is not in the bundle", func() {
+							// given
+							before := readFile()
+
+							// when
+							result := repoCmd("remove", "-b", "team-bundle", "alpha", "missing")
+
+							// then
+							Expect(result.code).To(Equal(1))
+							Expect(result.errOut).To(ContainSubstring("missing is not in bundle team-bundle"))
+							Expect(readFile()).To(Equal(before))
+						})
+
 						Context("and a skill removed", func() {
 							BeforeEach(func() {
 								repoSucceed("remove", "-b", "team-bundle", "beta")
