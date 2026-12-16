@@ -425,42 +425,72 @@ itself stay in it; delete their directories to remove them.`,
 
 // bundleRepoRemoveSkills removes the skills named by selectors, from the
 // source from if it is set, from the bundle named name of bundleDir and
-// returns their names.
+// returns their names. Every selector is resolved before any skill is
+// removed, so all of them are matched against the same state of the file.
 func bundleRepoRemoveSkills(bundleDir *app.BundleDir, name, from string, selectors []string) ([]string, error) {
-	var removed []string
+	listed, err := bundleRepoListedSkills(bundleDir, name)
+	if err != nil {
+		return nil, err
+	}
+	var chosen []listedBundleSkill
 	for _, selector := range selectors {
-		removedName, err := bundleRepoRemoveSkill(bundleDir, name, from, selector)
+		found, err := selectBundleSkill(listed.normalized, from, selector)
 		if err != nil {
 			return nil, err
 		}
-		removed = append(removed, removedName)
+		skill := listed.written(found)
+		if !slices.Contains(chosen, skill) {
+			chosen = append(chosen, skill)
+		}
+	}
+	removed := make([]string, 0, len(chosen))
+	for _, skill := range chosen {
+		if _, err := bundleDir.File.RemoveSkill(name, skill.written.URL, skill.written.Path); err != nil {
+			return nil, err
+		}
+		removed = append(removed, skill.name)
 	}
 	return removed, nil
 }
 
-// bundleRepoRemoveSkill removes the skill named by selector from the bundle
-// named name of bundleDir and returns its name.
-func bundleRepoRemoveSkill(bundleDir *app.BundleDir, name, from, selector string) (string, error) {
-	// Skills are chosen by their normalized sources and removed as the file
-	// writes them, in the same order.
+// listedBundleSkill is a skill of a bundle file: its name and its entry as
+// the file writes it.
+type listedBundleSkill struct {
+	name    string
+	written config.BundleSkill
+}
+
+// bundleListedSkills holds the skills of a bundle twice, in the same order:
+// with their sources normalized, to choose them by, and as the file writes
+// them, to remove them by.
+type bundleListedSkills struct {
+	normalized config.Bundle
+	raw        config.Bundle
+}
+
+// written returns the entry as the file writes it of found, a skill of the
+// normalized bundle.
+func (l bundleListedSkills) written(found config.BundleSkill) listedBundleSkill {
+	return listedBundleSkill{name: found.Name, written: l.raw.Skills[slices.Index(l.normalized.Skills, found)]}
+}
+
+// bundleRepoListedSkills reads the skills of the bundle named name of
+// bundleDir, which must not have been changed since it was opened: the
+// normalized skills are read from the saved file.
+func bundleRepoListedSkills(bundleDir *app.BundleDir, name string) (bundleListedSkills, error) {
 	raw, err := bundleDir.File.Bundle(name)
 	if err != nil {
-		return "", err
+		return bundleListedSkills{}, err
 	}
 	file, err := bundleDir.Read()
 	if err != nil {
-		return "", err
+		return bundleListedSkills{}, err
 	}
 	normalized, _ := file.Find(name)
-	found, err := selectBundleSkill(normalized, from, selector)
-	if err != nil {
-		return "", err
+	if len(normalized.Skills) != len(raw.Skills) {
+		return bundleListedSkills{}, fmt.Errorf("bundle %s of %s changed while it was read: try again", name, fileName(bundleDir))
 	}
-	written := raw.Skills[slices.Index(normalized.Skills, found)]
-	if _, err := bundleDir.File.RemoveSkill(name, written.URL, written.Path); err != nil {
-		return "", err
-	}
-	return found.Name, nil
+	return bundleListedSkills{normalized: normalized, raw: raw}, nil
 }
 
 func newBundleRepoSkillCommand(dir *string) *cobra.Command {
