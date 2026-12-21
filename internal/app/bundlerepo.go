@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"io/fs"
 	"os"
+	"path"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -291,21 +292,25 @@ func (d *BundleDir) Read() (config.BundleFile, error) {
 	return readBundleFile(d.checkout(), "", d.rules())
 }
 
-// Unlisted returns the skills of d that no bundle of its bundle file lists.
-func (d *BundleDir) Unlisted() ([]skill.Skill, error) {
+// Unlisted returns the skills of d, and those whose SKILL.md could not be
+// parsed, that no bundle of its bundle file lists.
+func (d *BundleDir) Unlisted() (skill.Discovery, error) {
 	file, err := d.Read()
 	if err != nil {
-		return nil, err
+		return skill.Discovery{}, err
 	}
 	discovered, err := d.Skills()
 	if err != nil {
-		return nil, err
+		return skill.Discovery{}, err
 	}
-	return slices.DeleteFunc(discovered.Skills, func(candidate skill.Skill) bool {
+	isListed := func(skillPath string) bool {
 		return slices.ContainsFunc(file.Bundles, func(bundle config.Bundle) bool {
-			return slices.ContainsFunc(bundle.Skills, func(listed config.BundleSkill) bool { return listed.Is(d.Dir, candidate.Path) })
+			return slices.ContainsFunc(bundle.Skills, func(listed config.BundleSkill) bool { return listed.Is(d.Dir, skillPath) })
 		})
-	}), nil
+	}
+	discovered.Skills = slices.DeleteFunc(discovered.Skills, func(candidate skill.Skill) bool { return isListed(candidate.Path) })
+	discovered.Invalid = slices.DeleteFunc(discovered.Invalid, func(invalid skill.Invalid) bool { return isListed(invalid.Path) })
+	return discovered, nil
 }
 
 // Link returns a bundle of the configuration linked to the bundle named name
@@ -438,13 +443,29 @@ func (a *App) checkBundleDir(ctx context.Context, bundleExpander *expander, bund
 	if err != nil {
 		return BundleCheck{File: file, Problems: problems}, err
 	}
-	for _, unlistedSkill := range unlisted {
-		problems = append(problems, Problem{Skill: unlistedSkill.Name, Err: fmt.Errorf("%s is in no bundle", unlistedSkill.Path), Warning: true})
-	}
+	problems = append(problems, unlistedProblems(unlisted)...)
 	if bundleDir.Git {
 		problems = append(problems, bundleDir.uncommitted(file)...)
 	}
 	return BundleCheck{File: file, Problems: problems}, nil
+}
+
+// unlistedProblems warns about the skills of a bundle directory that no
+// bundle lists: that they are in no bundle, that their SKILL.md was read
+// leniently, and that it could not be parsed.
+func unlistedProblems(unlisted skill.Discovery) []Problem {
+	var problems []Problem
+	for _, unlistedSkill := range unlisted.Skills {
+		problems = append(problems, Problem{Skill: unlistedSkill.Name, Err: fmt.Errorf("%s is in no bundle", unlistedSkill.Path), Warning: true})
+		if unlistedSkill.Lenient != "" {
+			warning := unlistedSkill.LenientWarning(path.Join(unlistedSkill.Path, skill.FileName))
+			problems = append(problems, Problem{Skill: unlistedSkill.Name, Err: errors.New(warning), Warning: true})
+		}
+	}
+	for _, invalid := range unlisted.Invalid {
+		problems = append(problems, Problem{Err: fmt.Errorf("%s has %w", invalid.File(), invalid.Err), Warning: true})
+	}
+	return problems
 }
 
 // listedSkill is a skill of a bundle file with the bundles listing it.
@@ -526,6 +547,10 @@ func (a *App) checkBundleItems(ctx context.Context, entries []*listedSkill, item
 		}
 		if item.Skill.Path != item.Entry.Path {
 			report(fmt.Errorf("found at %s, not at %s: correct its path", item.Skill.Path, item.Entry.Path), true)
+		}
+		if item.Skill.Lenient != "" {
+			subject := path.Join(item.Skill.Path, skill.FileName) + " in " + source.DisplayName(item.Checkout.URL)
+			report(errors.New(item.Skill.LenientWarning(subject)), true)
 		}
 		selector := item.Selector()
 		if err := a.checkVersion(ctx, item.Checkout, item.Skill, selector.Version, refresher.Refresh(item.Checkout, selector), &histories); err != nil {

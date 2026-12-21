@@ -144,7 +144,12 @@ file by then (publish it first), or a linked bundle, which is written as its bun
 that are not found, pinned versions that are not in their history, and bundles that bundles extend that
 cannot be read. It also warns about skills of the repository that no bundle lists, about exclusions that
 leave out no inherited skill and, in a git repository, about changes that are not committed, which others
-do not get. `--offline` checks only the bundle file, the repository's own skills and the bundles of its
+do not get.
+
+A skill whose `SKILL.md` frontmatter cannot be parsed is an error when a bundle lists it and a warning
+otherwise. A skill whose frontmatter is not valid YAML but could be read with its values quoted (usually a
+`description` with an unquoted `: `) gets a warning: Claude Code reads it, but other agents may skip it, so
+quote the value. `--offline` checks only the bundle file, the repository's own skills and the bundles of its
 own that its bundles extend. It exits with
 status 1 if there are errors, so it can run in CI: [install faehigkeiten](./installation) there and run
 `faehigkeiten bundle repo check` in the repository.
