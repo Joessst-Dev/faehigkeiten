@@ -762,6 +762,7 @@ func (b *bundleInstaller) installItem(cmd *cobra.Command, item app.BundleItem) (
 	}
 	request.Agents, request.Tracking, request.Force, request.Bundle = b.agents, b.tracking, b.force, b.bundleName
 	applyTracking(cmd.ErrOrStderr(), &request, item.Skill, selector.Version)
+	warnLenient(cmd.ErrOrStderr(), request.Skill)
 	entry, err := b.installer.Install(request)
 	if err != nil {
 		return lock.Entry{}, fmt.Errorf("%s: %w", item.Entry.Name, err)

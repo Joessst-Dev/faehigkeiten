@@ -71,6 +71,13 @@ Wherever a `<source>` is expected, give `owner/repo` (GitHub), any git URL (`htt
 source. Git sources are cloned shallowly into the [cache](./configuration#cache-and-environment-variables);
 local directories are used in place. HTTPS credentials come from your git credential helpers.
 
+A skill is a directory with a `SKILL.md`. When its frontmatter is not valid YAML, most often because a
+`description` contains an unquoted `: `, it is read again with its values quoted, as Claude Code reads it;
+installing such a skill prints a warning that other agents may skip it. A `SKILL.md` that cannot be read
+even then is reported with its file and the parse error wherever the skill is named, for example
+`skipping setup: skills/setup/SKILL.md in owner/repo has invalid frontmatter: yaml: line 2: …`, and
+`install --list` and `install --all` name it as skipped on standard error.
+
 ## Exit status
 
 | Status | Meaning |
@@ -101,7 +108,8 @@ fgk install [<source> [skill[@version]...]] [flags]
 
 Install skills from a source. Select skills by name or path, or use `--all`. Append `@version` to install
 an older version from the history of its `SKILL.md`; such installs are [pinned](../guide/versions).
-`@latest` installs the newest version and removes the pin.
+`@latest` installs the newest version and removes the pin. `--all` skips skills whose `SKILL.md` cannot be
+parsed (see [Sources](#sources)) with a warning and still succeeds; naming such a skill is an error.
 
 Without a source, `install` restores the skills of the lockfiles that have no copy on disk, e.g. after
 cloning a project whose skill directories are not committed: each one is fetched at its recorded commit

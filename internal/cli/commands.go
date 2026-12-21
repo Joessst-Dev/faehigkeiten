@@ -133,27 +133,32 @@ func runInstall(cmd *cobra.Command, args []string, flags *installFlags) error {
 				return !application.Config.IsFavourite(checkout.URL, listed.Path)
 			})
 		}
+		warnSkipped(cmd.ErrOrStderr(), loaded.Invalid)
 		printSkills(cmd.OutOrStdout(), skills)
 		return nil
 	}
 	selectors := parseSelectors(args[1:])
 	if flags.versions {
-		return printInstallVersions(cmd, application, checkout, skills, selectors.names, selectors.pins)
+		return printInstallVersions(cmd, application, loaded, selectors.names, selectors.pins)
 	}
-	selection, err := selectInstallSkills(skills, selectors, flags.all)
+	selection, err := selectInstallSkills(loaded, selectors, flags.all)
 	if err != nil {
 		return err
+	}
+	if flags.all {
+		warnSkipped(cmd.ErrOrStderr(), loaded.Invalid)
 	}
 	return installSelected(cmd, application, checkout, selection.skills, selection.pins, flags)
 }
 
 // printInstallVersions lists the versions of the one skill named with
 // --versions.
-func printInstallVersions(cmd *cobra.Command, application *app.App, checkout *source.Checkout, skills []skill.Skill, names, pins []string) error {
+func printInstallVersions(cmd *cobra.Command, application *app.App, loaded app.LoadedSource, names, pins []string) error {
 	if len(names) != 1 || pins[0] != "" {
 		return errors.New("--versions needs exactly one skill name")
 	}
-	selected, err := app.Select(skills, names)
+	checkout := loaded.Checkout
+	selected, err := loaded.Select(names)
 	if err != nil {
 		return err
 	}
@@ -173,23 +178,23 @@ type installSelection struct {
 	pins   []string
 }
 
-// selectInstallSkills returns the skills to install and their version
-// selectors: every skill with all, else the ones selectors name.
-func selectInstallSkills(skills []skill.Skill, selectors skillSelectors, all bool) (installSelection, error) {
+// selectInstallSkills returns the skills of loaded to install and their
+// version selectors: every skill with all, else the ones selectors name.
+func selectInstallSkills(loaded app.LoadedSource, selectors skillSelectors, all bool) (installSelection, error) {
 	if all {
 		if selectors.pinned() {
 			return installSelection{}, errors.New("--all cannot be combined with @version")
 		}
-		allSkillPins, err := allPins(skills, selectors.names, selectors.pins)
+		allSkillPins, err := allPins(loaded, selectors.names, selectors.pins)
 		if err != nil {
 			return installSelection{}, err
 		}
-		return installSelection{skills: skills, pins: allSkillPins}, nil
+		return installSelection{skills: loaded.Skills, pins: allSkillPins}, nil
 	}
 	if len(selectors.names) == 0 {
-		return installSelection{}, fmt.Errorf("name the skills to install or pass --all (use --list to see %d available skills)", len(skills))
+		return installSelection{}, fmt.Errorf("name the skills to install or pass --all (use --list to see %d available skills)", len(loaded.Skills))
 	}
-	selected, err := app.Select(skills, selectors.names)
+	selected, err := loaded.Select(selectors.names)
 	if err != nil {
 		return installSelection{}, err
 	}
@@ -228,6 +233,7 @@ func installSelected(cmd *cobra.Command, application *app.App, checkout *source.
 		refreshed = refreshed || (version != "" && version != app.Latest)
 		request.Agents, request.Tracking, request.Force = targetAgents, tracking, flags.force
 		applyTracking(cmd.ErrOrStderr(), &request, selectedSkill, version)
+		warnLenient(cmd.ErrOrStderr(), request.Skill)
 		entry, err := installer.Install(request)
 		if err != nil {
 			return err
@@ -346,6 +352,22 @@ func applyTracking(out io.Writer, request *install.Request, selectedSkill skill.
 	}
 }
 
+// warnSkipped tells that the skills in invalid are skipped because their
+// SKILL.md could not be parsed.
+func warnSkipped(out io.Writer, invalid []skill.Invalid) {
+	for _, skipped := range invalid {
+		fmt.Fprintf(out, "warning: skipping %s\n", skipped)
+	}
+}
+
+// warnLenient tells that the SKILL.md of installed, a skill being installed,
+// is not valid YAML and was read leniently.
+func warnLenient(out io.Writer, installed skill.Skill) {
+	if installed.Lenient != "" {
+		fmt.Fprintf(out, "warning: %s: %s\n", installed.Name, installed.LenientWarning("its SKILL.md"))
+	}
+}
+
 // newTable returns a tabwriter for a table on out with its header written.
 func newTable(out io.Writer, header string) *tabwriter.Writer {
 	table := tabwriter.NewWriter(out, 0, 2, 2, ' ', 0)
@@ -363,20 +385,20 @@ func printSkills(out io.Writer, skills []skill.Skill) {
 
 // allPins maps the version selectors given with --all (only @latest is
 // allowed there) to every skill, so naming pdf@latest unpins pdf.
-func allPins(skills []skill.Skill, names, versions []string) ([]string, error) {
+func allPins(loaded app.LoadedSource, names, versions []string) ([]string, error) {
 	latest := map[string]bool{}
 	for i, name := range names {
 		if versions[i] != app.Latest {
 			continue
 		}
-		named, err := app.Select(skills, []string{name})
+		named, err := loaded.Select([]string{name})
 		if err != nil {
 			return nil, err
 		}
 		latest[named[0].Path] = true
 	}
-	out := make([]string, len(skills))
-	for i, listed := range skills {
+	out := make([]string, len(loaded.Skills))
+	for i, listed := range loaded.Skills {
 		if latest[listed.Path] {
 			out[i] = app.Latest
 		}
@@ -1433,7 +1455,7 @@ func newFavouriteAddCommand() *cobra.Command {
 				return err
 			}
 			checkout := loaded.Checkout
-			selected, err := app.Select(loaded.Skills, args[1:])
+			selected, err := loaded.Select(args[1:])
 			if err != nil {
 				return err
 			}
