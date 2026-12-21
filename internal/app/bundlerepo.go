@@ -210,7 +210,7 @@ func (d *BundleDir) checkout() *source.Checkout {
 }
 
 // Skills discovers the skills of the bundle repository itself.
-func (d *BundleDir) Skills() ([]skill.Skill, error) { return skill.Discover(d.Dir) }
+func (d *BundleDir) Skills() (skill.Discovery, error) { return skill.Discover(d.Dir) }
 
 // Own reports whether the source url (normalized) at the branch or tag ref is
 // the bundle repository itself, whose skills are written without a url.
@@ -297,11 +297,11 @@ func (d *BundleDir) Unlisted() ([]skill.Skill, error) {
 	if err != nil {
 		return nil, err
 	}
-	skills, err := d.Skills()
+	discovered, err := d.Skills()
 	if err != nil {
 		return nil, err
 	}
-	return slices.DeleteFunc(skills, func(candidate skill.Skill) bool {
+	return slices.DeleteFunc(discovered.Skills, func(candidate skill.Skill) bool {
 		return slices.ContainsFunc(file.Bundles, func(bundle config.Bundle) bool {
 			return slices.ContainsFunc(bundle.Skills, func(listed config.BundleSkill) bool { return listed.Is(d.Dir, candidate.Path) })
 		})

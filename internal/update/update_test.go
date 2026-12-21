@@ -85,9 +85,9 @@ var _ = Describe("Check and Apply", func() {
 	upstreamSkill := func(name string) (skill.Skill, *source.Checkout) {
 		checkout, err := manager.Fetch(ctx, originURL, "", false)
 		Expect(err).NotTo(HaveOccurred())
-		skills, err := skill.Discover(checkout.Dir)
+		found, err := skill.Discover(checkout.Dir)
 		Expect(err).NotTo(HaveOccurred())
-		for _, candidate := range skills {
+		for _, candidate := range found.Skills {
 			if candidate.Name == name {
 				return candidate, checkout
 			}

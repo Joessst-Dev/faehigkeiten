@@ -29,9 +29,9 @@ var _ = Describe("Installer", func() {
 	)
 
 	find := func(name string) skill.Skill {
-		skills, err := skill.Discover(repoDir)
+		found, err := skill.Discover(repoDir)
 		Expect(err).NotTo(HaveOccurred())
-		for _, discovered := range skills {
+		for _, discovered := range found.Skills {
 			if discovered.Name == name {
 				return discovered
 			}

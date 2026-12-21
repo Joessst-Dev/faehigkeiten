@@ -235,12 +235,12 @@ func scan(ctx context.Context, fetcher Fetcher, repo Repo, refresh bool) ([]Entr
 	if err != nil {
 		return nil, err
 	}
-	skills, err := skill.Discover(checkout.Dir)
+	discovered, err := skill.Discover(checkout.Dir)
 	if err != nil {
 		return nil, err
 	}
-	entries := make([]Entry, 0, len(skills))
-	for _, found := range skills {
+	entries := make([]Entry, 0, len(discovered.Skills))
+	for _, found := range discovered.Skills {
 		entries = append(entries, Entry{Name: found.Name, Description: found.Description, Version: found.Version, License: found.License.Label(), Path: found.Path, Repo: repo})
 	}
 	return entries, nil

@@ -137,6 +137,8 @@ func (a *App) Index(ctx context.Context, refresh bool, progress registry.Progres
 type LoadedSource struct {
 	Checkout *source.Checkout
 	Skills   []skill.Skill
+	// Invalid are the skills whose SKILL.md frontmatter could not be parsed.
+	Invalid []skill.Invalid
 }
 
 // Load fetches a source and discovers its skills.
@@ -145,11 +147,11 @@ func (a *App) Load(ctx context.Context, sourceURL, ref string, refresh bool) (Lo
 	if err != nil {
 		return LoadedSource{}, err
 	}
-	skills, err := skill.Discover(checkout.Dir)
+	discovered, err := skill.Discover(checkout.Dir)
 	if err != nil {
 		return LoadedSource{}, err
 	}
-	return LoadedSource{Checkout: checkout, Skills: skills}, nil
+	return LoadedSource{Checkout: checkout, Skills: discovered.Skills, Invalid: discovered.Invalid}, nil
 }
 
 // FoundSkill is a skill and the checkout of its source it was found in.

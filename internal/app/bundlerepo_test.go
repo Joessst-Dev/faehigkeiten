@@ -124,9 +124,9 @@ var _ = Describe("Bundle directories", func() {
 
 			// then
 			Expect(err).NotTo(HaveOccurred())
-			Expect(found).To(HaveLen(1))
-			Expect(found[0].Description).To(Equal("How we write Go: services and tests"))
-			Expect(found[0].Version).To(Equal("0.1.0"))
+			Expect(found.Skills).To(HaveLen(1))
+			Expect(found.Skills[0].Description).To(Equal("How we write Go: services and tests"))
+			Expect(found.Skills[0].Version).To(Equal("0.1.0"))
 		})
 
 		It("refuses to scaffold a skill that exists", func() {

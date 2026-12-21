@@ -235,49 +235,98 @@ func walkRegularFiles(root string, visit func(filePath string, entry fs.DirEntry
 	})
 }
 
-// Discover walks root and returns every skill directory below it, sorted by path.
-// Skills nested inside another skill directory are not reported separately.
-func Discover(root string) ([]Skill, error) {
+// Discovery is what Discover found below a root.
+type Discovery struct {
+	// Skills are the skills it could read, sorted by path.
+	Skills []Skill
+	// Invalid are the skill directories whose SKILL.md frontmatter it could
+	// not parse, sorted by path.
+	Invalid []Invalid
+}
+
+// Invalid is a skill directory whose SKILL.md frontmatter is not valid YAML,
+// even read with its values quoted.
+type Invalid struct {
+	// Path is the directory relative to the scanned root, using forward slashes.
+	Path string
+	// Dir is the absolute directory on disk.
+	Dir string
+	// Err is why its frontmatter could not be parsed.
+	Err *FrontmatterError
+}
+
+// File is the SKILL.md of i relative to the scanned root, using forward
+// slashes: "SKILL.md" for the root itself.
+func (i Invalid) File() string { return path.Join(i.Path, FileName) }
+
+// String describes i and why it could not be parsed.
+func (i Invalid) String() string { return i.File() + ": " + i.Err.Error() }
+
+// Discover walks root and returns every skill directory below it, and those
+// whose SKILL.md it could not parse. Skills nested inside another skill
+// directory, valid or not, are not reported separately.
+func Discover(root string) (Discovery, error) {
 	root, err := filepath.Abs(root)
 	if err != nil {
-		return nil, err
+		return Discovery{}, err
 	}
-	var skills []Skill
-	licenses := licenseFinder{}
+	walker := &discoverer{root: root, licenses: licenseFinder{}}
 	// A symlinked SKILL.md in an untrusted repository could point anywhere
 	// on disk, and symlinks are not copied on install anyway.
-	err = walkRegularFiles(root, func(filePath string, entry fs.DirEntry) error {
-		if entry.Name() != FileName {
-			return nil
-		}
-		found, err := ParseFile(filePath)
-		if err != nil {
-			// A malformed skill should not break discovery of the others.
-			return nil
-		}
-		dir := filepath.Dir(filePath)
-		relativePath, err := filepath.Rel(root, dir)
-		if err != nil {
-			return err
-		}
-		if hasControl(relativePath) {
-			// Such paths cannot be printed safely or recorded in a lockfile.
-			return filepath.SkipDir
-		}
-		found.Dir = dir
-		found.Path = filepath.ToSlash(relativePath)
-		found.resolveLicense(root, licenses)
-		skills = append(skills, found)
-		if dir != root {
-			return filepath.SkipDir
-		}
-		return nil
-	})
-	if err != nil {
-		return nil, err
+	if err := walkRegularFiles(root, walker.visit); err != nil {
+		return Discovery{}, err
 	}
-	sort.Slice(skills, func(i, j int) bool { return skills[i].Path < skills[j].Path })
-	return skills, nil
+	found := walker.found
+	sort.Slice(found.Skills, func(i, j int) bool { return found.Skills[i].Path < found.Skills[j].Path })
+	sort.Slice(found.Invalid, func(i, j int) bool { return found.Invalid[i].Path < found.Invalid[j].Path })
+	return found, nil
+}
+
+// discoverer collects the skills below root for Discover.
+type discoverer struct {
+	root     string
+	licenses licenseFinder
+	found    Discovery
+}
+
+// visit records the skill whose SKILL.md is filePath and skips the rest of
+// its directory, unless that is the root.
+func (d *discoverer) visit(filePath string, entry fs.DirEntry) error {
+	if entry.Name() != FileName {
+		return nil
+	}
+	found, parseErr := ParseFile(filePath)
+	var invalid *FrontmatterError
+	if parseErr != nil && !errors.As(parseErr, &invalid) {
+		// A SKILL.md that cannot be read should not break discovery of the others.
+		return nil
+	}
+	dir := filepath.Dir(filePath)
+	relativePath, err := filepath.Rel(d.root, dir)
+	if err != nil {
+		return err
+	}
+	if hasControl(relativePath) {
+		// Such paths cannot be printed safely or recorded in a lockfile.
+		return filepath.SkipDir
+	}
+	d.record(found, invalid, dir, filepath.ToSlash(relativePath))
+	if dir != d.root {
+		return filepath.SkipDir
+	}
+	return nil
+}
+
+// record adds the skill in dir, at relativePath below the root: found, or
+// an invalid one when its frontmatter could not be parsed.
+func (d *discoverer) record(found Skill, invalid *FrontmatterError, dir, relativePath string) {
+	if invalid != nil {
+		d.found.Invalid = append(d.found.Invalid, Invalid{Path: relativePath, Dir: dir, Err: invalid})
+		return
+	}
+	found.Dir, found.Path = dir, relativePath
+	found.resolveLicense(d.root, d.licenses)
+	d.found.Skills = append(d.found.Skills, found)
 }
 
 // Hash returns a deterministic content hash of the skill directory: SHA-256

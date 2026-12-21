@@ -369,10 +369,11 @@ func unlistedSelectors(bundleDir *app.BundleDir, name string) ([]string, error) 
 		return nil, err
 	}
 	listed, _ := file.Find(name)
-	skills, err := bundleDir.Skills()
+	discovered, err := bundleDir.Skills()
 	if err != nil {
 		return nil, err
 	}
+	skills := discovered.Skills
 	var paths []string
 	for _, ownSkill := range skills {
 		isListed := func(listedSkill config.BundleSkill) bool { return listedSkill.Is(bundleDir.Dir, ownSkill.Path) }
