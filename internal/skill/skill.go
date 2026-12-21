@@ -283,8 +283,9 @@ func (i Invalid) File() string { return path.Join(i.Path, FileName) }
 func (i Invalid) String() string { return i.File() + ": " + i.Err.Error() }
 
 // Discover walks root and returns every skill directory below it, and those
-// whose SKILL.md it could not parse. Skills nested inside another skill
-// directory, valid or not, are not reported separately.
+// whose SKILL.md it could not parse. Skills nested inside another valid skill
+// directory, other than root itself, are not reported separately; a SKILL.md
+// that cannot be parsed hides nothing below it.
 func Discover(root string) (Discovery, error) {
 	root, err := filepath.Abs(root)
 	if err != nil {
