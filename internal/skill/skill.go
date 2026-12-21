@@ -14,6 +14,7 @@ import (
 	"os"
 	"path"
 	"path/filepath"
+	"regexp"
 	"sort"
 	"strings"
 	"unicode"
@@ -39,6 +40,10 @@ type Skill struct {
 	// License is the license of the skill. Parse only records the license
 	// field of the frontmatter; LoadDir and Discover complete it.
 	License License
+	// Lenient is the YAML parser's message when the frontmatter is not valid
+	// YAML and was read with its values quoted, as Claude Code reads it; ""
+	// for valid frontmatter.
+	Lenient string
 }
 
 // ShortHash abbreviates a content hash to its first twelve hex digits,
@@ -51,6 +56,15 @@ func ShortHash(hash string) string {
 // HasVersion reports whether the skill declares a version in its frontmatter.
 func (s Skill) HasVersion() bool { return s.Version != "" }
 
+// LenientWarning tells that the frontmatter of s, the SKILL.md named by
+// subject, is not valid YAML and was read leniently; "" when it is valid.
+func (s Skill) LenientWarning(subject string) string {
+	if s.Lenient == "" {
+		return ""
+	}
+	return fmt.Sprintf("%s is not valid YAML (%s): it was read with its values quoted, as Claude Code reads it, but other agents may skip the skill", subject, s.Lenient)
+}
+
 type frontmatter struct {
 	Name        string         `yaml:"name"`
 	Description string         `yaml:"description"`
@@ -61,6 +75,15 @@ type frontmatter struct {
 
 // ErrNoFrontmatter is returned when a SKILL.md has no YAML frontmatter block.
 var ErrNoFrontmatter = errors.New("no frontmatter")
+
+// FrontmatterError reports frontmatter that is not valid YAML, even when
+// read with its values quoted.
+type FrontmatterError struct {
+	// Reason is the YAML parser's message, safe to print.
+	Reason string
+}
+
+func (e *FrontmatterError) Error() string { return "invalid frontmatter: " + e.Reason }
 
 // ParseFile reads a SKILL.md and returns its metadata. Name falls back to the
 // directory name when the frontmatter omits it.
@@ -98,16 +121,32 @@ func hasControl(text string) bool {
 	return Clean(text) != text
 }
 
-// Parse extracts metadata from SKILL.md content.
+// Parse extracts metadata from SKILL.md content. Frontmatter that is not
+// valid YAML is read again with its values quoted, as Claude Code reads it,
+// and the skill is marked Lenient; when that fails too, Parse returns a
+// *FrontmatterError.
 func Parse(data []byte) (Skill, error) {
 	block, ok := extractFrontmatter(data)
 	if !ok {
 		return Skill{}, ErrNoFrontmatter
 	}
 	var fields frontmatter
-	if err := yaml.Unmarshal(block, &fields); err != nil {
-		return Skill{}, err
+	strictErr := yaml.Unmarshal(block, &fields)
+	if strictErr == nil {
+		return fields.skill(), nil
 	}
+	reason := strings.TrimSpace(Clean(strictErr.Error()))
+	var quoted frontmatter
+	if err := yaml.Unmarshal(quoteValues(block), &quoted); err != nil {
+		return Skill{}, &FrontmatterError{Reason: reason}
+	}
+	parsed := quoted.skill()
+	parsed.Lenient = reason
+	return parsed, nil
+}
+
+// skill returns the metadata of the frontmatter fields.
+func (fields frontmatter) skill() Skill {
 	parsed := Skill{
 		Name:        strings.TrimSpace(Clean(fields.Name)),
 		Description: strings.TrimSpace(Clean(fields.Description)),
@@ -117,7 +156,33 @@ func Parse(data []byte) (Skill, error) {
 	if parsed.Version == "" && fields.Metadata != nil {
 		parsed.Version = scalar(fields.Metadata["version"])
 	}
-	return parsed, nil
+	return parsed
+}
+
+// topLevelValue matches a "key: value" line at the top level of the frontmatter.
+var topLevelValue = regexp.MustCompile(`^([A-Za-z_][A-Za-z0-9_-]*):[ \t]+(\S.*?)[ \t]*$`)
+
+// keptValueStarts are the first characters of values quoteValues leaves as
+// they are: quoted scalars, flow collections, block scalars, anchors, aliases,
+// tags, comments and reserved indicators.
+const keptValueStarts = "\"'[{|>&*!%@#`"
+
+// doubleQuoted escapes text for a double-quoted YAML scalar.
+var doubleQuoted = strings.NewReplacer(`\`, `\\`, `"`, `\"`)
+
+// quoteValues returns block with the value of every top-level key that
+// starts as a plain scalar written as a double-quoted string, as Claude
+// Code does before it gives up on a SKILL.md.
+func quoteValues(block []byte) []byte {
+	lines := strings.Split(string(block), "\n")
+	for i, line := range lines {
+		match := topLevelValue.FindStringSubmatch(line)
+		if match == nil || strings.ContainsRune(keptValueStarts, rune(match[2][0])) {
+			continue
+		}
+		lines[i] = match[1] + `: "` + doubleQuoted.Replace(match[2]) + `"`
+	}
+	return []byte(strings.Join(lines, "\n"))
 }
 
 func scalar(value any) string {

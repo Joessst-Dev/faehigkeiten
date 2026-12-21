@@ -1,6 +1,7 @@
 package skill_test
 
 import (
+	"errors"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -23,6 +24,7 @@ var _ = Describe("Parse", func() {
 		Expect(parsed.Description).To(Equal("Work with PDFs"))
 		Expect(parsed.Version).To(Equal("1.2.0"))
 		Expect(parsed.HasVersion()).To(BeTrue())
+		Expect(parsed.Lenient).To(BeEmpty())
 	})
 
 	It("strips terminal escape sequences and bidi overrides", func() {
@@ -69,6 +71,81 @@ var _ = Describe("Parse", func() {
 
 		// then
 		Expect(err).To(MatchError(skill.ErrNoFrontmatter))
+	})
+
+	It("reads frontmatter with an unquoted colon in a value leniently", func() {
+		// when
+		parsed, err := skill.Parse([]byte("---\nname: setup\ndescription: Use when integrating a library: installing the CLI, GinkgoT()/GinkgoTB().\nversion: 1.2.0\n---\n"))
+
+		// then
+		Expect(err).NotTo(HaveOccurred())
+		Expect(parsed.Name).To(Equal("setup"))
+		Expect(parsed.Description).To(Equal("Use when integrating a library: installing the CLI, GinkgoT()/GinkgoTB()."))
+		Expect(parsed.Version).To(Equal("1.2.0"))
+		Expect(parsed.Lenient).To(Equal("yaml: line 2: mapping values are not allowed in this context"))
+	})
+
+	It("keeps quotes and backslashes of a value read leniently", func() {
+		// when
+		parsed, err := skill.Parse([]byte("---\nname: x\ndescription: Say \"hi\": C:\\tmp\n---\n"))
+
+		// then
+		Expect(err).NotTo(HaveOccurred())
+		Expect(parsed.Description).To(Equal(`Say "hi": C:\tmp`))
+	})
+
+	It("leaves block scalars and nested maps alone when reading leniently", func() {
+		// when
+		parsed, err := skill.Parse([]byte("---\nname: x\ndescription: a: b\nnotes: >\n  folded: text\nmetadata:\n  version: \"2.0.1\"\n---\n"))
+
+		// then
+		Expect(err).NotTo(HaveOccurred())
+		Expect(parsed.Description).To(Equal("a: b"))
+		Expect(parsed.Version).To(Equal("2.0.1"))
+		Expect(parsed.Lenient).NotTo(BeEmpty())
+	})
+
+	It("reads CRLF frontmatter leniently", func() {
+		// when
+		parsed, err := skill.Parse([]byte("---\r\nname: x\r\ndescription: a: b\r\n---\r\n"))
+
+		// then
+		Expect(err).NotTo(HaveOccurred())
+		Expect(parsed.Description).To(Equal("a: b"))
+	})
+
+	It("fails on frontmatter that stays invalid when read leniently", func() {
+		// when
+		_, err := skill.Parse([]byte("---\nname: [unclosed\n---\n"))
+
+		// then
+		var invalid *skill.FrontmatterError
+		Expect(errors.As(err, &invalid)).To(BeTrue())
+		Expect(err).To(MatchError("invalid frontmatter: yaml: line 1: did not find expected ',' or ']'"))
+	})
+
+	It("reports a parse error on one line", func() {
+		// when
+		_, err := skill.Parse([]byte("---\nname: {a: b}\n---\n"))
+
+		// then
+		var invalid *skill.FrontmatterError
+		Expect(errors.As(err, &invalid)).To(BeTrue())
+		Expect(invalid.Reason).To(ContainSubstring("cannot unmarshal !!map into string"))
+		Expect(invalid.Reason).NotTo(ContainSubstring("\n"))
+	})
+
+	It("describes a skill read leniently", func() {
+		// given
+		parsed, err := skill.Parse([]byte("---\nname: x\ndescription: a: b\n---\n"))
+		Expect(err).NotTo(HaveOccurred())
+
+		// when
+		warning := parsed.LenientWarning("skills/x/SKILL.md")
+
+		// then
+		Expect(warning).To(Equal("skills/x/SKILL.md is not valid YAML (yaml: line 2: mapping values are not allowed in this context): it was read with its values quoted, as Claude Code reads it, but other agents may skip the skill"))
+		Expect(skill.Skill{}.LenientWarning("SKILL.md")).To(BeEmpty())
 	})
 })
 
