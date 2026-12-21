@@ -54,7 +54,10 @@ var policies = []trackingPolicy{
 type installResult struct {
 	name  string
 	entry lock.Entry
-	err   error
+	// warning is a note on the installed skill, e.g. that its SKILL.md was
+	// read leniently.
+	warning string
+	err     error
 }
 
 type installDoneMsg struct {
@@ -295,7 +298,7 @@ func (w *wizardScreen) run() tea.Cmd {
 			}
 			request.Agents, request.Tracking, request.Force, request.Bundle = agents, tracking[i], force, bundle
 			entry, err := installer.Install(request)
-			results = append(results, installResult{name: item.skill.Name, entry: entry, err: err})
+			results = append(results, installResult{name: item.skill.Name, entry: entry, err: err, warning: request.Skill.LenientWarning("its SKILL.md")})
 		}
 		return installDoneMsg{results: results, saveErr: installer.Lock.Save()}
 	}))
@@ -452,6 +455,9 @@ func (w *wizardScreen) writeDone(view *strings.Builder) {
 		}
 		label := install.Describe(result.entry)
 		fmt.Fprintf(view, "%s %s %s\n", okStyle.Render("✓"), result.name, subtleStyle.Render(label))
+		if result.warning != "" {
+			fmt.Fprintf(view, "  %s\n", warnStyle.Render(result.warning))
+		}
 	}
 	if w.result.saveErr != nil {
 		fmt.Fprintf(view, "\n%s\n", errStyle.Render("lockfile: "+w.result.saveErr.Error()))

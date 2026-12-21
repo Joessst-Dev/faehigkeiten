@@ -690,6 +690,36 @@ var _ = Describe("TUI", func() {
 		})
 	})
 
+	Context("with skills whose SKILL.md is not valid YAML", func() {
+		BeforeEach(func() {
+			Expect(testutil.Commit(repo, origin, map[string]string{
+				"skills/broken/SKILL.md": "---\nname: [unclosed\n---\n",
+				"skills/colon/SKILL.md":  "---\nname: colon\ndescription: Use when wiring: install it.\n---\n",
+			}, "frontmatter")).To(Succeed())
+			addRepo()
+		})
+
+		It("names the skills it skipped", func() {
+			// when
+			view := session.flatView()
+
+			// then
+			Expect(view).To(ContainSubstring("skipping skills/broken/SKILL.md: invalid frontmatter: yaml: line 1: did not find expected ',' or ']'"))
+		})
+
+		It("warns after installing a skill read leniently", func() {
+			// given
+			session.keys("down", "down", "enter", "enter", "enter", "enter") // colon, project, keep directory, agents
+
+			// when
+			session.keys("enter", "enter") // tracking + confirm
+
+			// then
+			Expect(session.flatView()).To(ContainSubstring("✓ colon"))
+			Expect(session.flatView()).To(ContainSubstring("its SKILL.md is not valid YAML"))
+		})
+	})
+
 	Context("installing several skills globally", func() {
 		BeforeEach(func() {
 			addRepo()

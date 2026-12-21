@@ -22,6 +22,9 @@ In the skills of a repository:
 | <kbd>b</kbd> | add the selected skills to a [bundle](./bundles) |
 | <kbd>r</kbd> | fetch the repository again |
 
+A line above the list names skills that are skipped because their `SKILL.md` frontmatter cannot be parsed
+(see [Sources](../reference/cli#sources)).
+
 In the version list, <kbd>enter</kbd> installs a version, <kbd>p</kbd> previews it and <kbd>b</kbd> adds it
 to a bundle (installed pinned). *latest (unpinned)* installs the newest version and removes a pin.
 
@@ -130,3 +133,6 @@ Installing asks for:
 2. the **agents** (<kbd>space</kbd> toggles, <kbd>a</kbd> selects all); agents whose directories already
    exist, or your [default agents](../reference/configuration), are preselected,
 3. the **tracking mode** (see [Update tracking](./update-tracking)).
+
+After installing, a skill whose `SKILL.md` frontmatter is not valid YAML but could be read with its values
+quoted shows a warning under its line: Claude Code reads it, but other agents may skip it.
