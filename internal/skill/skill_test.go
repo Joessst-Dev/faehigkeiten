@@ -1,6 +1,7 @@
 package skill_test
 
 import (
+	"errors"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -23,6 +24,7 @@ var _ = Describe("Parse", func() {
 		Expect(parsed.Description).To(Equal("Work with PDFs"))
 		Expect(parsed.Version).To(Equal("1.2.0"))
 		Expect(parsed.HasVersion()).To(BeTrue())
+		Expect(parsed.Lenient).To(BeEmpty())
 	})
 
 	It("strips terminal escape sequences and bidi overrides", func() {
@@ -70,6 +72,108 @@ var _ = Describe("Parse", func() {
 		// then
 		Expect(err).To(MatchError(skill.ErrNoFrontmatter))
 	})
+
+	It("reads frontmatter with an unquoted colon in a value leniently", func() {
+		// when
+		parsed, err := skill.Parse([]byte("---\nname: setup\ndescription: Use when integrating a library: installing the CLI, GinkgoT()/GinkgoTB().\nversion: 1.2.0\n---\n"))
+
+		// then
+		Expect(err).NotTo(HaveOccurred())
+		Expect(parsed.Name).To(Equal("setup"))
+		Expect(parsed.Description).To(Equal("Use when integrating a library: installing the CLI, GinkgoT()/GinkgoTB()."))
+		Expect(parsed.Version).To(Equal("1.2.0"))
+		Expect(parsed.Lenient).To(Equal("yaml: line 2: mapping values are not allowed in this context"))
+	})
+
+	It("keeps quotes and backslashes of a value read leniently", func() {
+		// when
+		parsed, err := skill.Parse([]byte("---\nname: x\ndescription: Say \"hi\": C:\\tmp\n---\n"))
+
+		// then
+		Expect(err).NotTo(HaveOccurred())
+		Expect(parsed.Description).To(Equal(`Say "hi": C:\tmp`))
+	})
+
+	It("leaves block scalars and nested maps alone when reading leniently", func() {
+		// when
+		parsed, err := skill.Parse([]byte("---\nname: x\ndescription: a: b\nnotes: >\n  folded: text\nmetadata:\n  version: \"2.0.1\"\n---\n"))
+
+		// then
+		Expect(err).NotTo(HaveOccurred())
+		Expect(parsed.Description).To(Equal("a: b"))
+		Expect(parsed.Version).To(Equal("2.0.1"))
+		Expect(parsed.Lenient).NotTo(BeEmpty())
+	})
+
+	It("keeps trailing comments out of values that need no quotes when reading leniently", func() {
+		// when
+		parsed, err := skill.Parse([]byte("---\nname: x\ndescription: a: b # kept\nversion: 1.2.0 # bumped, see: notes\nlicense: MIT # SPDX\n---\n"))
+
+		// then
+		Expect(err).NotTo(HaveOccurred())
+		Expect(parsed.Description).To(Equal("a: b # kept"))
+		Expect(parsed.Version).To(Equal("1.2.0"))
+		Expect(parsed.License.ID).To(Equal("MIT"))
+	})
+
+	DescribeTable("reads values that start with a reserved indicator leniently",
+		func(description string) {
+			// when
+			parsed, err := skill.Parse([]byte("---\nname: x\ndescription: " + description + "\n---\n"))
+
+			// then
+			Expect(err).NotTo(HaveOccurred())
+			Expect(parsed.Description).To(Equal(description))
+			Expect(parsed.Lenient).NotTo(BeEmpty())
+		},
+		Entry("a backtick", "`fgk` installs skills"),
+		Entry("an at sign", "@team owns it"),
+		Entry("a percent sign", "%d placeholders"),
+		Entry("bold text", "**Important**: read first"),
+	)
+
+	It("reads CRLF frontmatter leniently", func() {
+		// when
+		parsed, err := skill.Parse([]byte("---\r\nname: x\r\ndescription: a: b\r\n---\r\n"))
+
+		// then
+		Expect(err).NotTo(HaveOccurred())
+		Expect(parsed.Description).To(Equal("a: b"))
+	})
+
+	It("fails on frontmatter that stays invalid when read leniently", func() {
+		// when
+		_, err := skill.Parse([]byte("---\nname: [unclosed\n---\n"))
+
+		// then
+		var invalid *skill.FrontmatterError
+		Expect(errors.As(err, &invalid)).To(BeTrue())
+		Expect(err).To(MatchError("invalid frontmatter: yaml: line 1: did not find expected ',' or ']'"))
+	})
+
+	It("reports a parse error on one line", func() {
+		// when
+		_, err := skill.Parse([]byte("---\nname: {a: b}\n---\n"))
+
+		// then
+		var invalid *skill.FrontmatterError
+		Expect(errors.As(err, &invalid)).To(BeTrue())
+		Expect(invalid.Reason).To(ContainSubstring("cannot unmarshal !!map into string"))
+		Expect(invalid.Reason).NotTo(ContainSubstring("\n"))
+	})
+
+	It("describes a skill read leniently", func() {
+		// given
+		parsed, err := skill.Parse([]byte("---\nname: x\ndescription: a: b\n---\n"))
+		Expect(err).NotTo(HaveOccurred())
+
+		// when
+		warning := parsed.LenientWarning("skills/x/SKILL.md")
+
+		// then
+		Expect(warning).To(Equal("skills/x/SKILL.md is not valid YAML (yaml: line 2: mapping values are not allowed in this context): it was read with its values quoted, as Claude Code reads it, but other agents may skip the skill"))
+		Expect(skill.Skill{}.LenientWarning("SKILL.md")).To(BeEmpty())
+	})
 })
 
 var _ = Describe("Discover", func() {
@@ -91,11 +195,11 @@ var _ = Describe("Discover", func() {
 
 	It("finds all skill directories sorted by path", func() {
 		// when
-		skills, err := skill.Discover(root)
+		found, err := skill.Discover(root)
 
 		// then
 		Expect(err).NotTo(HaveOccurred())
-		Expect(skills).To(HaveExactElements(
+		Expect(found.Skills).To(HaveExactElements(
 			HaveField("Path", "other/deep/web"),
 			HaveField("Path", "skills/docx"),
 			HaveField("Path", "skills/pdf"),
@@ -104,21 +208,21 @@ var _ = Describe("Discover", func() {
 
 	It("falls back to the directory name", func() {
 		// when
-		skills, err := skill.Discover(root)
+		found, err := skill.Discover(root)
 
 		// then
 		Expect(err).NotTo(HaveOccurred())
-		Expect(skills[1].Name).To(Equal("docx"), "name falls back to the directory")
+		Expect(found.Skills[1].Name).To(Equal("docx"), "name falls back to the directory")
 	})
 
 	It("reads the version and directory of each skill", func() {
 		// when
-		skills, err := skill.Discover(root)
+		found, err := skill.Discover(root)
 
 		// then
 		Expect(err).NotTo(HaveOccurred())
-		Expect(skills[2].Version).To(Equal("1.0.0"))
-		Expect(skills[2].Dir).To(Equal(filepath.Join(root, "skills", "pdf")))
+		Expect(found.Skills[2].Version).To(Equal("1.0.0"))
+		Expect(found.Skills[2].Dir).To(Equal(filepath.Join(root, "skills", "pdf")))
 	})
 
 	It("ignores symlinked SKILL.md files", func() {
@@ -132,11 +236,11 @@ var _ = Describe("Discover", func() {
 		Expect(os.Symlink(secret, filepath.Join(root, "evil", "SKILL.md"))).To(Succeed())
 
 		// when
-		skills, err := skill.Discover(root)
+		found, err := skill.Discover(root)
 
 		// then
 		Expect(err).NotTo(HaveOccurred())
-		Expect(skills).NotTo(ContainElement(HaveField("Name", "leaked")))
+		Expect(found.Skills).NotTo(ContainElement(HaveField("Name", "leaked")))
 	})
 
 	It("skips skills whose path contains control characters", func() {
@@ -144,14 +248,18 @@ var _ = Describe("Discover", func() {
 		if runtime.GOOS == "windows" {
 			Skip("control characters are not allowed in Windows file names")
 		}
-		Expect(testutil.WriteFiles(root, map[string]string{"evil\x1b[2J/SKILL.md": testutil.SkillMD("evil", "", "")})).To(Succeed())
+		Expect(testutil.WriteFiles(root, map[string]string{
+			"evil\x1b[2J/SKILL.md":  testutil.SkillMD("evil", "", ""),
+			"worse\x1b[2J/SKILL.md": "---\nname: [unclosed\n---\n",
+		})).To(Succeed())
 
 		// when
-		skills, err := skill.Discover(root)
+		found, err := skill.Discover(root)
 
 		// then
 		Expect(err).NotTo(HaveOccurred())
-		Expect(skills).NotTo(ContainElement(HaveField("Name", "evil")))
+		Expect(found.Skills).NotTo(ContainElement(HaveField("Name", "evil")))
+		Expect(found.Invalid).NotTo(ContainElement(HaveField("Path", ContainSubstring("worse"))))
 	})
 
 	It("treats a root SKILL.md as a single skill", func() {
@@ -160,12 +268,65 @@ var _ = Describe("Discover", func() {
 		Expect(testutil.WriteFiles(single, map[string]string{"SKILL.md": testutil.SkillMD("solo", "", "")})).To(Succeed())
 
 		// when
-		skills, err := skill.Discover(single)
+		found, err := skill.Discover(single)
 
 		// then
 		Expect(err).NotTo(HaveOccurred())
-		Expect(skills).To(HaveLen(1))
-		Expect(skills[0].Path).To(Equal("."))
+		Expect(found.Skills).To(HaveLen(1))
+		Expect(found.Skills[0].Path).To(Equal("."))
+	})
+
+	It("reports skills whose frontmatter cannot be parsed", func() {
+		// when
+		found, err := skill.Discover(root)
+
+		// then
+		Expect(err).NotTo(HaveOccurred())
+		Expect(found.Invalid).To(HaveExactElements(SatisfyAll(
+			HaveField("Path", "skills/broken"),
+			HaveField("Dir", filepath.Join(root, "skills", "broken")),
+		)))
+		Expect(found.Invalid[0].String()).To(Equal("skills/broken/SKILL.md: invalid frontmatter: yaml: line 1: did not find expected ',' or ']'"))
+	})
+
+	It("finds skills nested in a skill whose SKILL.md cannot be parsed", func() {
+		// given
+		Expect(testutil.WriteFiles(root, map[string]string{"skills/broken/examples/SKILL.md": testutil.SkillMD("example", "", "")})).To(Succeed())
+
+		// when
+		found, err := skill.Discover(root)
+
+		// then
+		Expect(err).NotTo(HaveOccurred())
+		Expect(found.Skills).To(ContainElement(HaveField("Path", "skills/broken/examples")))
+		Expect(found.Invalid).To(ContainElement(HaveField("Path", "skills/broken")))
+	})
+
+	It("finds skills read leniently", func() {
+		// given
+		Expect(testutil.WriteFiles(root, map[string]string{"skills/colon/SKILL.md": "---\nname: colon\ndescription: Use when wiring: install it.\n---\n"})).To(Succeed())
+
+		// when
+		found, err := skill.Discover(root)
+
+		// then
+		Expect(err).NotTo(HaveOccurred())
+		Expect(found.Skills).To(ContainElement(SatisfyAll(HaveField("Path", "skills/colon"), HaveField("Lenient", Not(BeEmpty())))))
+		Expect(found.Invalid).To(HaveLen(1))
+	})
+
+	It("names the SKILL.md of an invalid root skill", func() {
+		// given
+		single := GinkgoT().TempDir()
+		Expect(testutil.WriteFiles(single, map[string]string{"SKILL.md": "---\nname: [unclosed\n---\n"})).To(Succeed())
+
+		// when
+		found, err := skill.Discover(single)
+
+		// then
+		Expect(err).NotTo(HaveOccurred())
+		Expect(found.Invalid).To(HaveLen(1))
+		Expect(found.Invalid[0].File()).To(Equal("SKILL.md"))
 	})
 })
 

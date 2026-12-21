@@ -44,8 +44,9 @@ var _ = Describe("Bundles", func() {
 		GinkgoT().Setenv(config.EnvCacheDir, filepath.Join(base, "cache"))
 		one, other = filepath.Join(base, "one"), filepath.Join(base, "other")
 		_, err := testutil.InitRepo(one, map[string]string{
-			"skills/alpha/SKILL.md": testutil.SkillMD("alpha", "A", "1.0.0"),
-			"moved/beta/SKILL.md":   testutil.SkillMD("beta", "B", ""),
+			"skills/alpha/SKILL.md":  testutil.SkillMD("alpha", "A", "1.0.0"),
+			"moved/beta/SKILL.md":    testutil.SkillMD("beta", "B", ""),
+			"skills/broken/SKILL.md": "---\nname: [unclosed\n---\n",
 		})
 		Expect(err).NotTo(HaveOccurred())
 		_, err = testutil.InitRepo(other, map[string]string{"gamma/SKILL.md": testutil.SkillMD("gamma", "G", "")})
@@ -118,6 +119,50 @@ var _ = Describe("Bundles", func() {
 			Expect(err).NotTo(HaveOccurred())
 			Expect(loaded.Items[4].Err).To(HaveOccurred())
 			Expect(loaded.Items[4].Checkout).To(BeNil())
+		})
+	})
+
+	Describe("loading a bundle with a skill whose SKILL.md cannot be parsed", func() {
+		DescribeTable("reports the parse error",
+			func(skillPath string) {
+				// given
+				bundle := config.Bundle{Name: "b", Skills: []config.BundleSkill{{Name: "broken", URL: testutil.FileURL(one), Path: skillPath}}}
+
+				// when
+				loaded, err := application.LoadBundle(context.Background(), bundle, false)
+
+				// then
+				Expect(err).NotTo(HaveOccurred())
+				Expect(loaded.Items).To(HaveLen(1))
+				Expect(loaded.Items[0].Err).To(MatchError(ContainSubstring("skills/broken/SKILL.md in ")))
+				Expect(loaded.Items[0].Err).To(MatchError(ContainSubstring("has invalid frontmatter: yaml: line 1: did not find expected ',' or ']'")))
+			},
+			Entry("by its path", "skills/broken"),
+			Entry("by its name when its path is stale", "skills/old"),
+		)
+
+		It("does not take another skill with its name for it", func() {
+			// given
+			repo, err := git.PlainOpen(one)
+			Expect(err).NotTo(HaveOccurred())
+			Expect(testutil.Commit(repo, one, map[string]string{"copies/broken/SKILL.md": testutil.SkillMD("broken", "A copy", "")}, "copy")).To(Succeed())
+			bundle := config.Bundle{Name: "b", Skills: []config.BundleSkill{{Name: "broken", URL: testutil.FileURL(one), Path: "skills/broken"}}}
+
+			// when
+			loaded, err := application.LoadBundle(context.Background(), bundle, false)
+
+			// then
+			Expect(err).NotTo(HaveOccurred())
+			Expect(loaded.Items).To(HaveLen(1))
+			Expect(loaded.Items[0].Err).To(MatchError(ContainSubstring("skills/broken/SKILL.md in ")))
+		})
+
+		It("reports it to adopt", func() {
+			// when
+			_, err := application.NewResolver().Upstream(context.Background(), one, "", "skills/broken", "broken")
+
+			// then
+			Expect(err).To(MatchError("skills/broken/SKILL.md in one has invalid frontmatter: yaml: line 1: did not find expected ',' or ']'"))
 		})
 	})
 

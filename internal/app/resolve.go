@@ -296,6 +296,9 @@ func (r *Resolver) Upstream(ctx context.Context, sourceURL, ref, skillPath, name
 	}
 	index := slices.IndexFunc(skills, matches)
 	if index < 0 {
+		if err := loaded.invalidError(wanted); err != nil {
+			return FoundSkill{}, err
+		}
 		return FoundSkill{}, fmt.Errorf("skill %q not found in %s", wanted, source.DisplayName(checkout.URL))
 	}
 	// Skill is a copy, so that callers cannot change the skills of the

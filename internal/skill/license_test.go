@@ -59,10 +59,10 @@ var _ = Describe("license detection", func() {
 	})
 
 	resolve := func() skill.License {
-		skills, err := skill.Discover(root)
+		found, err := skill.Discover(root)
 		Expect(err).NotTo(HaveOccurred())
-		Expect(skills).To(HaveLen(1))
-		return skills[0].License
+		Expect(found.Skills).To(HaveLen(1))
+		return found.Skills[0].License
 	}
 
 	It("prefers an SPDX identifier in the frontmatter and its license file", func() {

@@ -54,7 +54,10 @@ var policies = []trackingPolicy{
 type installResult struct {
 	name  string
 	entry lock.Entry
-	err   error
+	// warning is a note on the installed skill, e.g. that its SKILL.md was
+	// read leniently.
+	warning string
+	err     error
 }
 
 type installDoneMsg struct {
@@ -295,7 +298,7 @@ func (w *wizardScreen) run() tea.Cmd {
 			}
 			request.Agents, request.Tracking, request.Force, request.Bundle = agents, tracking[i], force, bundle
 			entry, err := installer.Install(request)
-			results = append(results, installResult{name: item.skill.Name, entry: entry, err: err})
+			results = append(results, installResult{name: item.skill.Name, entry: entry, err: err, warning: request.Skill.LenientWarning("its SKILL.md")})
 		}
 		return installDoneMsg{results: results, saveErr: installer.Lock.Save()}
 	}))
@@ -451,7 +454,14 @@ func (w *wizardScreen) writeDone(view *strings.Builder) {
 			continue
 		}
 		label := install.Describe(result.entry)
-		fmt.Fprintf(view, "%s %s %s\n", okStyle.Render("✓"), result.name, subtleStyle.Render(label))
+		marker := ""
+		if result.warning != "" {
+			marker = warnStyle.Render(" (read leniently)")
+		}
+		fmt.Fprintf(view, "%s %s %s%s\n", okStyle.Render("✓"), result.name, subtleStyle.Render(label), marker)
+	}
+	if summary := lenientSummary(w.result.results); summary != "" {
+		fmt.Fprintf(view, "\n%s\n", warnStyle.Render(summary))
 	}
 	if w.result.saveErr != nil {
 		fmt.Fprintf(view, "\n%s\n", errStyle.Render("lockfile: "+w.result.saveErr.Error()))
@@ -460,6 +470,25 @@ func (w *wizardScreen) writeDone(view *strings.Builder) {
 		view.WriteString("\n")
 		view.WriteString(warnStyle.Render("Some directories already exist. Press f to overwrite them."))
 	}
+}
+
+// lenientSummary tells that the skills of results installed from a SKILL.md
+// read leniently may be skipped by other agents: the warning of one of them,
+// or a count of several, so that the results stay on screen.
+func lenientSummary(results []installResult) string {
+	var lenient []installResult
+	for _, result := range results {
+		if result.err == nil && result.warning != "" {
+			lenient = append(lenient, result)
+		}
+	}
+	switch len(lenient) {
+	case 0:
+		return ""
+	case 1:
+		return lenient[0].name + ": " + lenient[0].warning
+	}
+	return fmt.Sprintf("%d skills have a SKILL.md that is not valid YAML: they were read with their values quoted, as Claude Code reads them, but other agents may skip them", len(lenient))
 }
 
 // ---- installed skills ----

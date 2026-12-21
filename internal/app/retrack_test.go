@@ -28,9 +28,9 @@ var _ = Describe("Retracker", func() {
 
 	// installHashed installs the named skill of origin with hash tracking.
 	installHashed := func(name string) lock.Entry {
-		skills, err := skill.Discover(origin)
+		found, err := skill.Discover(origin)
 		Expect(err).NotTo(HaveOccurred())
-		selected, err := app.Select(skills, []string{name})
+		selected, err := app.Select(found.Skills, []string{name})
 		Expect(err).NotTo(HaveOccurred())
 		claude, _ := application.Agents.Get("claude-code")
 		entry, err := installer.Install(install.Request{

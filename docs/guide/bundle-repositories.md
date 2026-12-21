@@ -52,7 +52,7 @@ git init && git add -A && git commit -m "Add the team bundle"     # …then push
 - `add <source> <skill[@version]>...` adds skills of another repository, like [`fgk bundle
   add`](./bundles): `@version` installs that version pinned, `--ref` picks a branch or tag.
   `add --local [skill...]` adds skills of the repository itself; without names, all that the bundle does
-  not list yet.
+  not list yet, with a warning for each one skipped because its `SKILL.md` cannot be parsed.
 - `remove <skill>...` (alias `rm`) takes skills out of a bundle again.
 
 In a git repository, which others clone, skills can only come from `owner/repo` and git URLs (see
@@ -144,7 +144,12 @@ file by then (publish it first), or a linked bundle, which is written as its bun
 that are not found, pinned versions that are not in their history, and bundles that bundles extend that
 cannot be read. It also warns about skills of the repository that no bundle lists, about exclusions that
 leave out no inherited skill and, in a git repository, about changes that are not committed, which others
-do not get. `--offline` checks only the bundle file, the repository's own skills and the bundles of its
+do not get.
+
+A skill whose `SKILL.md` frontmatter cannot be parsed is an error when a bundle lists it and a warning
+otherwise. A skill whose frontmatter is not valid YAML but could be read with its values quoted (usually a
+`description` with an unquoted `: `) gets a warning: Claude Code reads it, but other agents may skip it, so
+quote the value. `--offline` checks only the bundle file, the repository's own skills and the bundles of its
 own that its bundles extend. It exits with
 status 1 if there are errors, so it can run in CI: [install faehigkeiten](./installation) there and run
 `faehigkeiten bundle repo check` in the repository.

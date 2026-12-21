@@ -93,9 +93,9 @@ var _ = Describe("Shared skills CLI lockfile", func() {
 		registry = agent.NewRegistry(nil)
 		claude, _ = registry.Get("claude-code")
 		checkout = &source.Checkout{URL: "https://github.com/o/r", Ref: "main", Commit: "c1", Dir: repoDir}
-		skills, err := skill.Discover(repoDir)
+		found, err := skill.Discover(repoDir)
 		Expect(err).NotTo(HaveOccurred())
-		pdf = skills[0]
+		pdf = found.Skills[0]
 	})
 
 	It("is not attached without a skills CLI lockfile", func() {
@@ -480,11 +480,11 @@ var _ = Describe("Shared skills CLI lockfile", func() {
 		BeforeEach(func() {
 			local = filepath.Join(project, "my-skills")
 			Expect(testutil.WriteFiles(local, map[string]string{"mine/SKILL.md": testutil.SkillMD("mine", "Mine", "")})).To(Succeed())
-			skills, err := skill.Discover(local)
+			found, err := skill.Discover(local)
 			Expect(err).NotTo(HaveOccurred())
 			writeShared(map[string]map[string]string{})
 			installer = open()
-			_, err = installer.Install(install.Request{Skill: skills[0], Checkout: &source.Checkout{URL: local, Dir: local}, Agents: []agent.Agent{claude}})
+			_, err = installer.Install(install.Request{Skill: found.Skills[0], Checkout: &source.Checkout{URL: local, Dir: local}, Agents: []agent.Agent{claude}})
 			Expect(err).NotTo(HaveOccurred())
 		})
 

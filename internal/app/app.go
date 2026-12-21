@@ -6,6 +6,7 @@ import (
 	"context"
 	"fmt"
 	"os"
+	"path"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -137,6 +138,8 @@ func (a *App) Index(ctx context.Context, refresh bool, progress registry.Progres
 type LoadedSource struct {
 	Checkout *source.Checkout
 	Skills   []skill.Skill
+	// Invalid are the skills whose SKILL.md frontmatter could not be parsed.
+	Invalid []skill.Invalid
 }
 
 // Load fetches a source and discovers its skills.
@@ -145,11 +148,11 @@ func (a *App) Load(ctx context.Context, sourceURL, ref string, refresh bool) (Lo
 	if err != nil {
 		return LoadedSource{}, err
 	}
-	skills, err := skill.Discover(checkout.Dir)
+	discovered, err := skill.Discover(checkout.Dir)
 	if err != nil {
 		return LoadedSource{}, err
 	}
-	return LoadedSource{Checkout: checkout, Skills: skills}, nil
+	return LoadedSource{Checkout: checkout, Skills: discovered.Skills, Invalid: discovered.Invalid}, nil
 }
 
 // FoundSkill is a skill and the checkout of its source it was found in.
@@ -312,18 +315,70 @@ func SplitVersion(selector string) (name, version string) {
 
 // Select picks skills by name or path. An empty selection is an error.
 func Select(skills []skill.Skill, names []string) ([]skill.Skill, error) {
+	return LoadedSource{Skills: skills}.Select(names)
+}
+
+// Select picks skills of l by name or path, as the package's Select does,
+// and reports a named skill whose SKILL.md could not be parsed.
+func (l LoadedSource) Select(names []string) ([]skill.Skill, error) {
 	var selected []skill.Skill
 	for _, name := range names {
-		index := slices.IndexFunc(skills, func(candidate skill.Skill) bool { return selectMatches(candidate, name) })
-		if index < 0 {
-			return nil, fmt.Errorf("skill %q not found in source", name)
+		index := slices.IndexFunc(l.Skills, func(candidate skill.Skill) bool { return selectMatches(candidate, name) })
+		if index >= 0 {
+			selected = append(selected, l.Skills[index])
+			continue
 		}
-		selected = append(selected, skills[index])
+		if err := l.invalidError(name); err != nil {
+			return nil, err
+		}
+		return nil, fmt.Errorf("skill %q not found in source", name)
 	}
 	if len(selected) == 0 {
 		return nil, fmt.Errorf("no skills selected")
 	}
 	return selected, nil
+}
+
+// invalidError reports the skill of l whose SKILL.md could not be parsed and
+// that one of selectors names, trying them in order: by its path, or by the
+// name of its directory, ignoring case. It is nil when none does.
+//
+// A source with no skill but a root SKILL.md that could not be parsed has
+// nothing else to name, so any selector names that.
+func (l LoadedSource) invalidError(selectors ...string) error {
+	for _, selector := range selectors {
+		if err := l.findInvalid(func(invalid skill.Invalid) bool { return invalidMatches(invalid, selector) }); err != nil {
+			return err
+		}
+	}
+	if len(l.Skills) > 0 || len(selectors) == 0 {
+		return nil
+	}
+	return l.invalidAt(".")
+}
+
+// invalidAt reports the skill of l at skillPath when its SKILL.md could not
+// be parsed. It is nil otherwise.
+func (l LoadedSource) invalidAt(skillPath string) error {
+	skillPath = strings.Trim(skillPath, "/")
+	return l.findInvalid(func(invalid skill.Invalid) bool { return invalid.Path == skillPath })
+}
+
+// findInvalid reports the first skill of l whose SKILL.md could not be
+// parsed and that matches. It is nil when none does.
+func (l LoadedSource) findInvalid(matches func(skill.Invalid) bool) error {
+	index := slices.IndexFunc(l.Invalid, matches)
+	if index < 0 {
+		return nil
+	}
+	invalid := l.Invalid[index]
+	return fmt.Errorf("%s in %s has %w", invalid.File(), source.DisplayName(l.Checkout.URL), invalid.Err)
+}
+
+// invalidMatches reports whether selector names invalid: by its path, or by
+// the name of its directory, ignoring case.
+func invalidMatches(invalid skill.Invalid, selector string) bool {
+	return invalid.Path == strings.Trim(selector, "/") || strings.EqualFold(path.Base(invalid.Path), selector)
 }
 
 // selectMatches reports whether Select picks candidate for name: by its name,

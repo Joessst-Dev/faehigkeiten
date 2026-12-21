@@ -119,6 +119,86 @@ var _ = Describe("CLI", func() {
 		Expect(result.out).To(ContainSubstring("skills/beta"))
 	})
 
+	Describe("skills whose SKILL.md is not valid YAML", func() {
+		const brokenReason = "invalid frontmatter: yaml: line 1: did not find expected ',' or ']'"
+
+		BeforeEach(func() {
+			Expect(testutil.Commit(repo, origin, map[string]string{
+				"skills/broken/SKILL.md": "---\nname: [unclosed\n---\n",
+				"skills/colon/SKILL.md":  "---\nname: colon\ndescription: Use when wiring: install it.\n---\n",
+			}, "frontmatter")).To(Succeed())
+		})
+
+		It("lists the skills it cannot parse as skipped", func() {
+			// when
+			result := run("install", origin, "--list")
+
+			// then
+			Expect(result.code).To(Equal(0))
+			Expect(result.out).To(ContainSubstring("skills/colon"))
+			Expect(result.errOut).To(ContainSubstring("warning: skipping skills/broken/SKILL.md: " + brokenReason))
+		})
+
+		It("reports a named skill it cannot parse", func() {
+			// when
+			result := run("install", origin, "broken", "-p", project, "-a", "claude-code")
+
+			// then
+			Expect(result.code).To(Equal(1))
+			Expect(result.errOut).To(ContainSubstring("skills/broken/SKILL.md in origin has " + brokenReason))
+		})
+
+		It("installs every skill it can parse with --all", func() {
+			// when
+			result := run("install", origin, "--all", "-p", project, "-a", "claude-code")
+
+			// then
+			Expect(result.code).To(Equal(0), result.errOut)
+			Expect(lockedNames()).To(ConsistOf("alpha", "beta", "colon"))
+			Expect(result.errOut).To(ContainSubstring("warning: skipping skills/broken/SKILL.md"))
+		})
+
+		It("warns when it installs a skill read leniently", func() {
+			// when
+			result := run("install", origin, "colon", "-p", project, "-a", "claude-code")
+
+			// then
+			Expect(result.code).To(Equal(0), result.errOut)
+			Expect(filepath.Join(project, ".claude", "skills", "colon", "SKILL.md")).To(BeAnExistingFile())
+			Expect(result.errOut).To(ContainSubstring("warning: colon: its SKILL.md is not valid YAML (yaml: line 2: mapping values are not allowed in this context): it was read with its values quoted, as Claude Code reads it, but other agents may skip the skill"))
+		})
+
+		It("skips a bundle skill whose SKILL.md has become invalid", func() {
+			// given
+			succeed("bundle", "add", "web", origin, "alpha", "beta")
+			Expect(testutil.Commit(repo, origin, map[string]string{"skills/beta/SKILL.md": "---\nname: [unclosed\n---\n"}, "break beta")).To(Succeed())
+
+			// when
+			result := run("bundle", "install", "web", "-p", project)
+
+			// then
+			Expect(result.code).To(Equal(1))
+			Expect(result.out).To(ContainSubstring("installed alpha"))
+			Expect(result.errOut).To(ContainSubstring("skipping beta: skills/beta/SKILL.md in origin has " + brokenReason))
+		})
+
+		It("reports a restored skill whose SKILL.md has become invalid", func() {
+			// given: a plain directory source has no commit, so restore reads it as it is now
+			plain := filepath.Join(GinkgoT().TempDir(), "plain")
+			Expect(testutil.WriteFiles(plain, map[string]string{"skills/gamma/SKILL.md": testutil.SkillMD("gamma", "G", "")})).To(Succeed())
+			succeed("install", plain, "gamma", "-p", project, "-a", "claude-code")
+			Expect(os.RemoveAll(filepath.Join(project, ".claude", "skills", "gamma"))).To(Succeed())
+			Expect(testutil.WriteFiles(plain, map[string]string{"skills/gamma/SKILL.md": "---\nname: [unclosed\n---\n"})).To(Succeed())
+
+			// when
+			result := run("install", "-p", project)
+
+			// then
+			Expect(result.code).To(Equal(1))
+			Expect(result.errOut).To(ContainSubstring("skills/gamma/SKILL.md in plain has " + brokenReason))
+		})
+	})
+
 	Describe("licenses", func() {
 		const mit = "MIT License\n\nPermission is hereby granted, free of charge, to any person\nThe above copyright notice and this permission notice shall be included\n"
 
@@ -2320,6 +2400,19 @@ var _ = Describe("CLI", func() {
 						// then
 						Expect(result.code).To(Equal(0), result.errOut)
 						Expect(result.out).To(Equal("added ours (latest)\n"))
+					})
+
+					It("names the skills of the repository it skips with --local because their SKILL.md cannot be parsed", func() {
+						// given
+						Expect(testutil.WriteFiles(dir, map[string]string{"skills/broken/SKILL.md": "---\nname: [unclosed\n---\n"})).To(Succeed())
+
+						// when
+						result := repoCmd("add", "-b", "web", "--local")
+
+						// then
+						Expect(result.code).To(Equal(0), result.errOut)
+						Expect(result.out).To(Equal("added ours (latest)\n"))
+						Expect(result.errOut).To(ContainSubstring("warning: skipping skills/broken/SKILL.md: invalid frontmatter: yaml: line 1: did not find expected ',' or ']'"))
 					})
 
 					Context("with the skills of the repository in both bundles", func() {

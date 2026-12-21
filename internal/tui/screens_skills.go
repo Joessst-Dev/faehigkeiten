@@ -10,6 +10,7 @@ import (
 	"github.com/charmbracelet/bubbles/spinner"
 	"github.com/charmbracelet/bubbles/textinput"
 	tea "github.com/charmbracelet/bubbletea"
+	"github.com/charmbracelet/lipgloss"
 
 	"github.com/Joessst-Dev/faehigkeiten/internal/app"
 	"github.com/Joessst-Dev/faehigkeiten/internal/config"
@@ -23,7 +24,9 @@ import (
 type skillsLoadedMsg struct {
 	checkout *source.Checkout
 	skills   []skill.Skill
-	err      error
+	// invalid are the skills whose SKILL.md could not be parsed.
+	invalid []skill.Invalid
+	err     error
 }
 
 type skillsScreen struct {
@@ -35,8 +38,11 @@ type skillsScreen struct {
 	spin           spinner.Model
 	list           *pickList
 	checkout       *source.Checkout
-	msg            string
-	err            error
+	// invalid are the skills of the source skipped because their SKILL.md
+	// could not be parsed.
+	invalid []skill.Invalid
+	msg     string
+	err     error
 }
 
 // newSkillsScreen lists the skills of a source; focus optionally names a
@@ -62,7 +68,7 @@ func (s *skillsScreen) load(refresh bool) tea.Cmd {
 	screenEnv := s.env
 	return tea.Batch(s.spin.Tick, async(s, func() tea.Msg {
 		loaded, err := screenEnv.app.Load(screenEnv.ctx, s.sourceURL, s.ref, refresh)
-		return skillsLoadedMsg{loaded.Checkout, loaded.Skills, err}
+		return skillsLoadedMsg{checkout: loaded.Checkout, skills: loaded.Skills, invalid: loaded.Invalid, err: err}
 	}))
 }
 
@@ -86,7 +92,7 @@ func (s *skillsScreen) loaded(msg skillsLoadedMsg) {
 		s.err = msg.err
 		return
 	}
-	s.checkout = msg.checkout
+	s.checkout, s.invalid = msg.checkout, msg.invalid
 	items := make([]pickItem, 0, len(msg.skills))
 	for _, found := range msg.skills {
 		items = append(items, pickItem{
@@ -235,10 +241,26 @@ func (s *skillsScreen) View() string {
 		return errStyle.Render("Could not load repository: "+s.err.Error()) + "\n\n" + subtleStyle.Render("press r to retry")
 	}
 	head := subtleStyle.Render(fmt.Sprintf("%s @ %s • %d skills", s.checkout.URL, checkoutLabel(s.checkout), len(s.list.items)))
-	if s.msg == "" {
-		return head + "\n\n" + s.list.View(s.env.bodyWidth(), s.env.bodyHeight()-2)
+	listHeight := s.env.bodyHeight() - 2
+	if len(s.invalid) > 0 {
+		note := warnStyle.Width(s.env.bodyWidth()).Render(skippedNote(s.invalid))
+		head += "\n" + note
+		listHeight -= lipgloss.Height(note)
 	}
-	return head + "\n\n" + s.list.View(s.env.bodyWidth(), s.env.bodyHeight()-3) + "\n" + warnStyle.Render(s.msg)
+	if s.msg == "" {
+		return head + "\n\n" + s.list.View(s.env.bodyWidth(), listHeight)
+	}
+	return head + "\n\n" + s.list.View(s.env.bodyWidth(), listHeight-1) + "\n" + warnStyle.Render(s.msg)
+}
+
+// skippedNote tells that the skills in invalid, at least one, are skipped
+// because their SKILL.md could not be parsed: the first one and how many more.
+func skippedNote(invalid []skill.Invalid) string {
+	note := "skipping " + invalid[0].String()
+	if len(invalid) > 1 {
+		note += fmt.Sprintf(" (and %d more)", len(invalid)-1)
+	}
+	return note
 }
 
 func checkoutLabel(checkout *source.Checkout) string {

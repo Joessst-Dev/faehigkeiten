@@ -124,9 +124,9 @@ var _ = Describe("Bundle directories", func() {
 
 			// then
 			Expect(err).NotTo(HaveOccurred())
-			Expect(found).To(HaveLen(1))
-			Expect(found[0].Description).To(Equal("How we write Go: services and tests"))
-			Expect(found[0].Version).To(Equal("0.1.0"))
+			Expect(found.Skills).To(HaveLen(1))
+			Expect(found.Skills[0].Description).To(Equal("How we write Go: services and tests"))
+			Expect(found.Skills[0].Version).To(Equal("0.1.0"))
 		})
 
 		It("refuses to scaffold a skill that exists", func() {
@@ -168,6 +168,37 @@ var _ = Describe("Bundle directories", func() {
 			// then
 			Expect(err).NotTo(HaveOccurred())
 			Expect(problemsOf(check.Problems)).To(Equal([]string{"warning: our-conventions: skills/our-conventions is in no bundle"}))
+		})
+
+		Context("with skills whose SKILL.md is not valid YAML", func() {
+			BeforeEach(func() {
+				Expect(testutil.WriteFiles(bundleDir.Dir, map[string]string{
+					"skills/colon/SKILL.md":    "---\nname: colon\ndescription: Use when wiring: install it.\n---\n",
+					"skills/broken/SKILL.md":   "---\nname: [unclosed\n---\n",
+					"skills/unlisted/SKILL.md": "---\nname: unlisted\ndescription: Also: unquoted.\n---\n",
+					"skills/lost/SKILL.md":     "---\nname: [unclosed\n---\n",
+				})).To(Succeed())
+				Expect(bundleDir.File.PutSkill("", config.BundleSkill{Name: "colon", Path: "skills/colon"})).To(Equal(config.BundleAdded))
+				Expect(bundleDir.File.PutSkill("", config.BundleSkill{Name: "broken", Path: "skills/broken"})).To(Equal(config.BundleAdded))
+				Expect(bundleDir.File.Save()).To(Succeed())
+			})
+
+			It("reports them, offline too", func() {
+				// when
+				check, err := application.CheckBundleDir(ctx, bundleDir, true)
+
+				// then
+				const lenient = " is not valid YAML (yaml: line 2: mapping values are not allowed in this context): it was read with its values quoted, as Claude Code reads it, but other agents may skip the skill"
+				const broken = "invalid frontmatter: yaml: line 1: did not find expected ',' or ']'"
+				Expect(err).NotTo(HaveOccurred())
+				Expect(problemsOf(check.Problems)).To(ConsistOf(
+					"error: bundle team: broken: skills/broken/SKILL.md in team has "+broken,
+					"warning: bundle team: colon: skills/colon/SKILL.md in team"+lenient,
+					"warning: unlisted: skills/unlisted is in no bundle",
+					"warning: unlisted: skills/unlisted/SKILL.md"+lenient,
+					"warning: skills/lost/SKILL.md has "+broken,
+				))
+			})
 		})
 
 		Context("with skills that cannot be installed", func() {
