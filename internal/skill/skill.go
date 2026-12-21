@@ -310,7 +310,8 @@ type discoverer struct {
 }
 
 // visit records the skill whose SKILL.md is filePath and skips the rest of
-// its directory, unless that is the root.
+// its directory, unless that is the root or the SKILL.md could not be
+// parsed: such a file defines no skill to nest others under.
 func (d *discoverer) visit(filePath string, entry fs.DirEntry) error {
 	if entry.Name() != FileName {
 		return nil
@@ -331,10 +332,10 @@ func (d *discoverer) visit(filePath string, entry fs.DirEntry) error {
 		return filepath.SkipDir
 	}
 	d.record(found, invalid, dir, filepath.ToSlash(relativePath))
-	if dir != d.root {
-		return filepath.SkipDir
+	if invalid != nil || dir == d.root {
+		return nil
 	}
-	return nil
+	return filepath.SkipDir
 }
 
 // record adds the skill in dir, at relativePath below the root: found, or

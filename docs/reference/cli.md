@@ -75,7 +75,7 @@ A skill is a directory with a `SKILL.md`. When its frontmatter is not valid YAML
 `description` contains an unquoted `: `, it is read again with the values YAML rejects quoted, as Claude Code reads it;
 installing such a skill prints a warning that other agents may skip it. A `SKILL.md` that cannot be read
 even then is reported with its file and the parse error wherever the skill is named, for example
-`skipping setup: skills/setup/SKILL.md in owner/repo has invalid frontmatter: yaml: line 2: …`, and
+`skills/setup/SKILL.md in owner/repo has invalid frontmatter: yaml: line 2: …`, and
 `install --list` and `install --all` name it as skipped on standard error.
 
 ## Exit status

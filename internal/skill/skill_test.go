@@ -289,7 +289,7 @@ var _ = Describe("Discover", func() {
 		Expect(found.Invalid[0].String()).To(Equal("skills/broken/SKILL.md: invalid frontmatter: yaml: line 1: did not find expected ',' or ']'"))
 	})
 
-	It("does not report skills nested in a skill that cannot be parsed", func() {
+	It("finds skills nested in a skill whose SKILL.md cannot be parsed", func() {
 		// given
 		Expect(testutil.WriteFiles(root, map[string]string{"skills/broken/examples/SKILL.md": testutil.SkillMD("example", "", "")})).To(Succeed())
 
@@ -298,7 +298,8 @@ var _ = Describe("Discover", func() {
 
 		// then
 		Expect(err).NotTo(HaveOccurred())
-		Expect(found.Skills).NotTo(ContainElement(HaveField("Name", "example")))
+		Expect(found.Skills).To(ContainElement(HaveField("Path", "skills/broken/examples")))
+		Expect(found.Invalid).To(ContainElement(HaveField("Path", "skills/broken")))
 	})
 
 	It("finds skills read leniently", func() {
