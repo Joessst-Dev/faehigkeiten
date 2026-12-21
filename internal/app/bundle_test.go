@@ -141,6 +141,22 @@ var _ = Describe("Bundles", func() {
 			Entry("by its name when its path is stale", "skills/old"),
 		)
 
+		It("does not take another skill with its name for it", func() {
+			// given
+			repo, err := git.PlainOpen(one)
+			Expect(err).NotTo(HaveOccurred())
+			Expect(testutil.Commit(repo, one, map[string]string{"copies/broken/SKILL.md": testutil.SkillMD("broken", "A copy", "")}, "copy")).To(Succeed())
+			bundle := config.Bundle{Name: "b", Skills: []config.BundleSkill{{Name: "broken", URL: testutil.FileURL(one), Path: "skills/broken"}}}
+
+			// when
+			loaded, err := application.LoadBundle(context.Background(), bundle, false)
+
+			// then
+			Expect(err).NotTo(HaveOccurred())
+			Expect(loaded.Items).To(HaveLen(1))
+			Expect(loaded.Items[0].Err).To(MatchError(ContainSubstring("skills/broken/SKILL.md in ")))
+		})
+
 		It("reports it to adopt", func() {
 			// when
 			_, err := application.NewResolver().Upstream(context.Background(), one, "", "skills/broken", "broken")

@@ -10,6 +10,7 @@ import (
 	"github.com/charmbracelet/bubbles/spinner"
 	"github.com/charmbracelet/bubbles/textinput"
 	tea "github.com/charmbracelet/bubbletea"
+	"github.com/charmbracelet/lipgloss"
 
 	"github.com/Joessst-Dev/faehigkeiten/internal/app"
 	"github.com/Joessst-Dev/faehigkeiten/internal/config"
@@ -242,8 +243,9 @@ func (s *skillsScreen) View() string {
 	head := subtleStyle.Render(fmt.Sprintf("%s @ %s • %d skills", s.checkout.URL, checkoutLabel(s.checkout), len(s.list.items)))
 	listHeight := s.env.bodyHeight() - 2
 	if len(s.invalid) > 0 {
-		head += "\n" + warnStyle.Render(skippedNote(s.invalid))
-		listHeight--
+		note := warnStyle.Width(s.env.bodyWidth()).Render(skippedNote(s.invalid))
+		head += "\n" + note
+		listHeight -= lipgloss.Height(note)
 	}
 	if s.msg == "" {
 		return head + "\n\n" + s.list.View(s.env.bodyWidth(), listHeight)

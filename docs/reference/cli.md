@@ -72,7 +72,7 @@ source. Git sources are cloned shallowly into the [cache](./configuration#cache-
 local directories are used in place. HTTPS credentials come from your git credential helpers.
 
 A skill is a directory with a `SKILL.md`. When its frontmatter is not valid YAML, most often because a
-`description` contains an unquoted `: `, it is read again with its values quoted, as Claude Code reads it;
+`description` contains an unquoted `: `, it is read again with the values YAML rejects quoted, as Claude Code reads it;
 installing such a skill prints a warning that other agents may skip it. A `SKILL.md` that cannot be read
 even then is reported with its file and the parse error wherever the skill is named, for example
 `skipping setup: skills/setup/SKILL.md in owner/repo has invalid frontmatter: yaml: line 2: …`, and

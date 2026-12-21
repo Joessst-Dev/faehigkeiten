@@ -2402,6 +2402,19 @@ var _ = Describe("CLI", func() {
 						Expect(result.out).To(Equal("added ours (latest)\n"))
 					})
 
+					It("names the skills of the repository it skips with --local because their SKILL.md cannot be parsed", func() {
+						// given
+						Expect(testutil.WriteFiles(dir, map[string]string{"skills/broken/SKILL.md": "---\nname: [unclosed\n---\n"})).To(Succeed())
+
+						// when
+						result := repoCmd("add", "-b", "web", "--local")
+
+						// then
+						Expect(result.code).To(Equal(0), result.errOut)
+						Expect(result.out).To(Equal("added ours (latest)\n"))
+						Expect(result.errOut).To(ContainSubstring("warning: skipping skills/broken/SKILL.md: invalid frontmatter: yaml: line 1: did not find expected ',' or ']'"))
+					})
+
 					Context("with the skills of the repository in both bundles", func() {
 						BeforeEach(func() {
 							repoSucceed("add", "-b", "web", "--local")

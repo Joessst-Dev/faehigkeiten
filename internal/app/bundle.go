@@ -425,7 +425,8 @@ func IsBundleSource(arg string) bool {
 }
 
 // findBundleSkill finds bundleSkill among skills by its path, or else by its
-// name if exactly one skill has it.
+// name if exactly one skill has it. A skill at its path whose SKILL.md could
+// not be parsed is reported, not replaced by another with its name.
 func findBundleSkill(loaded LoadedSource, bundleSkill config.BundleSkill) (skill.Skill, error) {
 	var named []skill.Skill
 	for _, candidate := range loaded.Skills {
@@ -435,6 +436,9 @@ func findBundleSkill(loaded LoadedSource, bundleSkill config.BundleSkill) (skill
 		if strings.EqualFold(candidate.Name, bundleSkill.Name) {
 			named = append(named, candidate)
 		}
+	}
+	if err := loaded.invalidAt(bundleSkill.Path); err != nil {
+		return skill.Skill{}, err
 	}
 	if len(named) == 1 {
 		return named[0], nil

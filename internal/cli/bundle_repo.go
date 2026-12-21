@@ -303,15 +303,16 @@ func (o *bundleRepoAddOptions) validate(argCount int) error {
 
 // selection returns the source and the selectors of the skills to add to the
 // bundle named name of bundleDir: those of args, or with --local and no
-// args, the skills of the repository that the bundle does not list.
-func (o *bundleRepoAddOptions) selection(bundleDir *app.BundleDir, name string, args []string) (addSelection, error) {
+// args, the skills of the repository that the bundle does not list, warning
+// on warnings about those it skips.
+func (o *bundleRepoAddOptions) selection(warnings io.Writer, bundleDir *app.BundleDir, name string, args []string) (addSelection, error) {
 	if !o.local {
 		return addSelection{sourceArg: args[0], selectors: args[1:]}, nil
 	}
 	if len(args) > 0 {
 		return addSelection{sourceArg: bundleDir.Dir, selectors: args}, nil
 	}
-	selectors, err := unlistedSelectors(bundleDir, name)
+	selectors, err := unlistedSelectors(warnings, bundleDir, name)
 	if err != nil {
 		return addSelection{}, err
 	}
@@ -343,7 +344,7 @@ func runBundleRepoAdd(cmd *cobra.Command, args []string, dir string, options *bu
 	if err != nil {
 		return err
 	}
-	selection, err := options.selection(bundleDir, name, args)
+	selection, err := options.selection(cmd.ErrOrStderr(), bundleDir, name, args)
 	if err != nil {
 		return err
 	}
@@ -362,8 +363,9 @@ func runBundleRepoAdd(cmd *cobra.Command, args []string, dir string, options *bu
 }
 
 // unlistedSelectors returns the paths of the skills of bundleDir that the
-// bundle named name does not list.
-func unlistedSelectors(bundleDir *app.BundleDir, name string) ([]string, error) {
+// bundle named name does not list, and warns on warnings about the skills it
+// skips because their SKILL.md could not be parsed.
+func unlistedSelectors(warnings io.Writer, bundleDir *app.BundleDir, name string) ([]string, error) {
 	file, err := bundleDir.Read()
 	if err != nil {
 		return nil, err
@@ -373,6 +375,7 @@ func unlistedSelectors(bundleDir *app.BundleDir, name string) ([]string, error) 
 	if err != nil {
 		return nil, err
 	}
+	warnSkipped(warnings, discovered.Invalid)
 	skills := discovered.Skills
 	var paths []string
 	for _, ownSkill := range skills {

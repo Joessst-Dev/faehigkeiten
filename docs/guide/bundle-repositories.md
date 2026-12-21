@@ -52,7 +52,7 @@ git init && git add -A && git commit -m "Add the team bundle"     # …then push
 - `add <source> <skill[@version]>...` adds skills of another repository, like [`fgk bundle
   add`](./bundles): `@version` installs that version pinned, `--ref` picks a branch or tag.
   `add --local [skill...]` adds skills of the repository itself; without names, all that the bundle does
-  not list yet.
+  not list yet, with a warning for each one skipped because its `SKILL.md` cannot be parsed.
 - `remove <skill>...` (alias `rm`) takes skills out of a bundle again.
 
 In a git repository, which others clone, skills can only come from `owner/repo` and git URLs (see

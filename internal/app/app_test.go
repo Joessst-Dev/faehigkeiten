@@ -183,6 +183,32 @@ var _ = Describe("LoadedSource.Select", func() {
 		// then
 		Expect(err).To(MatchError(`skill "xlsx" not found in source`))
 	})
+
+	It("reports an invalid root SKILL.md for any name when the source has no other skill", func() {
+		// given
+		single := app.LoadedSource{
+			Checkout: &source.Checkout{URL: "https://github.com/owner/my-skill"},
+			Invalid:  []skill.Invalid{{Path: ".", Err: &skill.FrontmatterError{Reason: "yaml: line 2: bad"}}},
+		}
+
+		// when
+		_, err := single.Select([]string{"my-skill"})
+
+		// then
+		Expect(err).To(MatchError("SKILL.md in owner/my-skill has invalid frontmatter: yaml: line 2: bad"))
+	})
+
+	It("does not report an invalid root SKILL.md for a name when the source has other skills", func() {
+		// given
+		withRoot := loaded
+		withRoot.Invalid = []skill.Invalid{{Path: ".", Err: &skill.FrontmatterError{Reason: "yaml: line 2: bad"}}}
+
+		// when
+		_, err := withRoot.Select([]string{"xlsx"})
+
+		// then
+		Expect(err).To(MatchError(`skill "xlsx" not found in source`))
+	})
 })
 
 var _ = Describe("NoSourceError", func() {

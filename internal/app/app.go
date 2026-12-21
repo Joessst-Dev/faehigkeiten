@@ -342,15 +342,37 @@ func (l LoadedSource) Select(names []string) ([]skill.Skill, error) {
 // invalidError reports the skill of l whose SKILL.md could not be parsed and
 // that one of selectors names, trying them in order: by its path, or by the
 // name of its directory, ignoring case. It is nil when none does.
+//
+// A source with no skill but a root SKILL.md that could not be parsed has
+// nothing else to name, so any selector names that.
 func (l LoadedSource) invalidError(selectors ...string) error {
 	for _, selector := range selectors {
-		index := slices.IndexFunc(l.Invalid, func(invalid skill.Invalid) bool { return invalidMatches(invalid, selector) })
-		if index >= 0 {
-			invalid := l.Invalid[index]
-			return fmt.Errorf("%s in %s has %w", invalid.File(), source.DisplayName(l.Checkout.URL), invalid.Err)
+		if err := l.findInvalid(func(invalid skill.Invalid) bool { return invalidMatches(invalid, selector) }); err != nil {
+			return err
 		}
 	}
-	return nil
+	if len(l.Skills) > 0 || len(selectors) == 0 {
+		return nil
+	}
+	return l.invalidAt(".")
+}
+
+// invalidAt reports the skill of l at skillPath when its SKILL.md could not
+// be parsed. It is nil otherwise.
+func (l LoadedSource) invalidAt(skillPath string) error {
+	skillPath = strings.Trim(skillPath, "/")
+	return l.findInvalid(func(invalid skill.Invalid) bool { return invalid.Path == skillPath })
+}
+
+// findInvalid reports the first skill of l whose SKILL.md could not be
+// parsed and that matches. It is nil when none does.
+func (l LoadedSource) findInvalid(matches func(skill.Invalid) bool) error {
+	index := slices.IndexFunc(l.Invalid, matches)
+	if index < 0 {
+		return nil
+	}
+	invalid := l.Invalid[index]
+	return fmt.Errorf("%s in %s has %w", invalid.File(), source.DisplayName(l.Checkout.URL), invalid.Err)
 }
 
 // invalidMatches reports whether selector names invalid: by its path, or by

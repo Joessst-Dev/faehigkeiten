@@ -105,6 +105,33 @@ var _ = Describe("Parse", func() {
 		Expect(parsed.Lenient).NotTo(BeEmpty())
 	})
 
+	It("keeps trailing comments out of values that need no quotes when reading leniently", func() {
+		// when
+		parsed, err := skill.Parse([]byte("---\nname: x\ndescription: a: b # kept\nversion: 1.2.0 # bumped, see: notes\nlicense: MIT # SPDX\n---\n"))
+
+		// then
+		Expect(err).NotTo(HaveOccurred())
+		Expect(parsed.Description).To(Equal("a: b # kept"))
+		Expect(parsed.Version).To(Equal("1.2.0"))
+		Expect(parsed.License.ID).To(Equal("MIT"))
+	})
+
+	DescribeTable("reads values that start with a reserved indicator leniently",
+		func(description string) {
+			// when
+			parsed, err := skill.Parse([]byte("---\nname: x\ndescription: " + description + "\n---\n"))
+
+			// then
+			Expect(err).NotTo(HaveOccurred())
+			Expect(parsed.Description).To(Equal(description))
+			Expect(parsed.Lenient).NotTo(BeEmpty())
+		},
+		Entry("a backtick", "`fgk` installs skills"),
+		Entry("an at sign", "@team owns it"),
+		Entry("a percent sign", "%d placeholders"),
+		Entry("bold text", "**Important**: read first"),
+	)
+
 	It("reads CRLF frontmatter leniently", func() {
 		// when
 		parsed, err := skill.Parse([]byte("---\r\nname: x\r\ndescription: a: b\r\n---\r\n"))

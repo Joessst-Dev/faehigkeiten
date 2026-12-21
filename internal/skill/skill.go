@@ -163,26 +163,46 @@ func (fields frontmatter) skill() Skill {
 var topLevelValue = regexp.MustCompile(`^([A-Za-z_][A-Za-z0-9_-]*):[ \t]+(\S.*?)[ \t]*$`)
 
 // keptValueStarts are the first characters of values quoteValues leaves as
-// they are: quoted scalars, flow collections, block scalars, anchors, aliases,
-// tags, comments and reserved indicators.
-const keptValueStarts = "\"'[{|>&*!%@#`"
+// they are: quoted scalars, flow collections, block scalars, anchors, tags
+// and comments.
+const keptValueStarts = "\"'[{|>&!#"
+
+// reservedValueStarts are the first characters of values quoteValues always
+// quotes: indicators a plain scalar cannot start with that mean nothing in
+// frontmatter.
+const reservedValueStarts = "@`%*,]}"
 
 // doubleQuoted escapes text for a double-quoted YAML scalar.
 var doubleQuoted = strings.NewReplacer(`\`, `\\`, `"`, `\"`)
 
-// quoteValues returns block with the value of every top-level key that
-// starts as a plain scalar written as a double-quoted string, as Claude
-// Code does before it gives up on a SKILL.md.
+// quoteValues returns block with the values of top-level keys that YAML
+// cannot read as plain scalars written as double-quoted strings, much as
+// Claude Code does before it gives up on a SKILL.md. Other values, and their
+// comments, stay as they are.
 func quoteValues(block []byte) []byte {
 	lines := strings.Split(string(block), "\n")
 	for i, line := range lines {
 		match := topLevelValue.FindStringSubmatch(line)
-		if match == nil || strings.ContainsRune(keptValueStarts, rune(match[2][0])) {
+		if match == nil || !needsQuotes(match[2]) {
 			continue
 		}
 		lines[i] = match[1] + `: "` + doubleQuoted.Replace(match[2]) + `"`
 	}
 	return []byte(strings.Join(lines, "\n"))
+}
+
+// needsQuotes reports whether value, the rest of a "key: value" line, is
+// a plain scalar YAML rejects: one that starts with a reserved indicator, or
+// that has a ": " or ends with ":" before any comment.
+func needsQuotes(value string) bool {
+	if strings.ContainsRune(reservedValueStarts, rune(value[0])) {
+		return true
+	}
+	if strings.ContainsRune(keptValueStarts, rune(value[0])) {
+		return false
+	}
+	beforeComment, _, _ := strings.Cut(strings.ReplaceAll(value, "\t", " "), " #")
+	return strings.Contains(beforeComment, ": ") || strings.HasSuffix(beforeComment, ":")
 }
 
 func scalar(value any) string {

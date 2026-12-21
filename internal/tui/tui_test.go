@@ -2,6 +2,7 @@ package tui
 
 import (
 	"context"
+	"fmt"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -692,11 +693,42 @@ var _ = Describe("TUI", func() {
 
 	Context("with skills whose SKILL.md is not valid YAML", func() {
 		BeforeEach(func() {
-			Expect(testutil.Commit(repo, origin, map[string]string{
+			files := map[string]string{
 				"skills/broken/SKILL.md": "---\nname: [unclosed\n---\n",
 				"skills/colon/SKILL.md":  "---\nname: colon\ndescription: Use when wiring: install it.\n---\n",
-			}, "frontmatter")).To(Succeed())
+			}
+			for i := 1; i <= 8; i++ {
+				files[fmt.Sprintf("skills/wire%d/SKILL.md", i)] = fmt.Sprintf("---\nname: wire%d\ndescription: Wire %d: install it.\n---\n", i, i)
+			}
+			Expect(testutil.Commit(repo, origin, files, "frontmatter")).To(Succeed())
 			addRepo()
+		})
+
+		It("keeps the last skill on screen below the skipped skills on a narrow terminal", func() {
+			// given
+			session.send(tea.WindowSizeMsg{Width: 80, Height: 14})
+
+			// when
+			session.keys("G")
+
+			// then
+			Expect(session.view()).To(ContainSubstring("Wire 8: install it."))
+		})
+
+		It("keeps every result on screen after installing several skills read leniently", func() {
+			// given
+			session.send(tea.WindowSizeMsg{Width: 80, Height: 24})
+			session.keys("a", "enter", "down", "enter", "enter") // select all, install, global, agents
+
+			// when
+			session.keys("enter", "enter") // policy + confirm
+
+			// then
+			view := session.flatView()
+			for _, name := range []string{"alpha", "beta", "colon", "wire1", "wire8"} {
+				Expect(view).To(ContainSubstring("✓ "+name), name)
+			}
+			Expect(strings.Count(view, "other agents may skip")).To(Equal(1))
 		})
 
 		It("names the skills it skipped", func() {

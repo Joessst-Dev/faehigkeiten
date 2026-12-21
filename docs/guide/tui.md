@@ -135,4 +135,5 @@ Installing asks for:
 3. the **tracking mode** (see [Update tracking](./update-tracking)).
 
 After installing, a skill whose `SKILL.md` frontmatter is not valid YAML but could be read with its values
-quoted shows a warning under its line: Claude Code reads it, but other agents may skip it.
+quoted is marked *read leniently*, and a line below the results warns that Claude Code reads such skills
+but other agents may skip them.
