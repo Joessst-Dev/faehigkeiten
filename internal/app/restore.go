@@ -1,6 +1,7 @@
 package app
 
 import (
+	"cmp"
 	"context"
 	"fmt"
 
@@ -88,6 +89,9 @@ func (a *App) restoreSource(ctx context.Context, entry lock.Entry) (FoundSkill, 
 		if entry.Path != "" && candidate.Path == entry.Path || entry.Path == "" && install.DirName(candidate.Name) == entry.Name {
 			return FoundSkill{Checkout: loaded.Checkout, Skill: candidate}, nil
 		}
+	}
+	if err := loaded.invalidError(cmp.Or(entry.Path, entry.Name)); err != nil {
+		return FoundSkill{}, err
 	}
 	return FoundSkill{}, fmt.Errorf("skill %q not found in %s", entry.Path, source.DisplayName(loaded.Checkout.URL))
 }

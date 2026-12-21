@@ -6,6 +6,7 @@ import (
 	"context"
 	"fmt"
 	"os"
+	"path"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -314,18 +315,48 @@ func SplitVersion(selector string) (name, version string) {
 
 // Select picks skills by name or path. An empty selection is an error.
 func Select(skills []skill.Skill, names []string) ([]skill.Skill, error) {
+	return LoadedSource{Skills: skills}.Select(names)
+}
+
+// Select picks skills of l by name or path, as the package's Select does,
+// and reports a named skill whose SKILL.md could not be parsed.
+func (l LoadedSource) Select(names []string) ([]skill.Skill, error) {
 	var selected []skill.Skill
 	for _, name := range names {
-		index := slices.IndexFunc(skills, func(candidate skill.Skill) bool { return selectMatches(candidate, name) })
-		if index < 0 {
-			return nil, fmt.Errorf("skill %q not found in source", name)
+		index := slices.IndexFunc(l.Skills, func(candidate skill.Skill) bool { return selectMatches(candidate, name) })
+		if index >= 0 {
+			selected = append(selected, l.Skills[index])
+			continue
 		}
-		selected = append(selected, skills[index])
+		if err := l.invalidError(name); err != nil {
+			return nil, err
+		}
+		return nil, fmt.Errorf("skill %q not found in source", name)
 	}
 	if len(selected) == 0 {
 		return nil, fmt.Errorf("no skills selected")
 	}
 	return selected, nil
+}
+
+// invalidError reports the skill of l whose SKILL.md could not be parsed and
+// that one of selectors names, trying them in order: by its path, or by the
+// name of its directory, ignoring case. It is nil when none does.
+func (l LoadedSource) invalidError(selectors ...string) error {
+	for _, selector := range selectors {
+		index := slices.IndexFunc(l.Invalid, func(invalid skill.Invalid) bool { return invalidMatches(invalid, selector) })
+		if index >= 0 {
+			invalid := l.Invalid[index]
+			return fmt.Errorf("%s in %s has %w", invalid.File(), source.DisplayName(l.Checkout.URL), invalid.Err)
+		}
+	}
+	return nil
+}
+
+// invalidMatches reports whether selector names invalid: by its path, or by
+// the name of its directory, ignoring case.
+func invalidMatches(invalid skill.Invalid, selector string) bool {
+	return invalid.Path == strings.Trim(selector, "/") || strings.EqualFold(path.Base(invalid.Path), selector)
 }
 
 // selectMatches reports whether Select picks candidate for name: by its name,

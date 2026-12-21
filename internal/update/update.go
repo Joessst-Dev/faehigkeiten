@@ -5,6 +5,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"path"
 	"slices"
 	"strings"
 
@@ -104,6 +105,16 @@ func (st Status) Notes() []string {
 	return notes
 }
 
+// upstreamError describes err, why the skill of entry could not be read in
+// checkout, its upstream source.
+func upstreamError(entry lock.Entry, checkout *source.Checkout, err error) error {
+	var invalid *skill.FrontmatterError
+	if errors.As(err, &invalid) {
+		return fmt.Errorf("skill %s: %s in %s has %w", entry.Name, path.Join(entry.Path, skill.FileName), source.DisplayName(checkout.URL), invalid)
+	}
+	return fmt.Errorf("skill %s no longer found at %s: %w", entry.Name, entry.Path, err)
+}
+
 func compare(status *Status, checkout *source.Checkout) {
 	entry := status.Entry
 	dir, err := checkout.SkillDir(entry.Path)
@@ -113,7 +124,7 @@ func compare(status *Status, checkout *source.Checkout) {
 	}
 	upstream, err := skill.LoadDir(dir, checkout.Dir)
 	if err != nil {
-		status.Err = fmt.Errorf("skill %s no longer found at %s: %w", entry.Name, entry.Path, err)
+		status.Err = upstreamError(entry, checkout, err)
 		return
 	}
 	upstream.Path = entry.Path

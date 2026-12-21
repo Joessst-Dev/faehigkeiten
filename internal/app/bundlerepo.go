@@ -43,7 +43,7 @@ func (a *App) SelectVersions(ctx context.Context, sourceURL, ref string, selecto
 	for i, selector := range selectors {
 		names[i], versions[i] = SplitVersion(selector)
 	}
-	selected, err := Select(loaded.Skills, names)
+	selected, err := loaded.Select(names)
 	if err != nil {
 		return SelectedSkills{}, err
 	}

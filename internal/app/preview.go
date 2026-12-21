@@ -112,7 +112,7 @@ func (a *App) FindSkill(ctx context.Context, sourceURL, ref, name string, refres
 	if err != nil {
 		return FoundSkill{}, err
 	}
-	selected, err := Select(loaded.Skills, []string{name})
+	selected, err := loaded.Select([]string{name})
 	if err == nil {
 		return FoundSkill{Checkout: loaded.Checkout, Skill: selected[0]}, nil
 	}

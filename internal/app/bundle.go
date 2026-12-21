@@ -86,7 +86,7 @@ func (a *App) loadBundle(bundleExpander *expander, bundle config.Bundle) (Loaded
 			continue
 		}
 		items[i].Checkout = loaded.Checkout
-		items[i].Skill, items[i].Err = findBundleSkill(loaded.Skills, bundleSkill)
+		items[i].Skill, items[i].Err = findBundleSkill(loaded, bundleSkill)
 	}
 	return LoadedBundle{Bundle: expanded.Bundle, Items: items}, nil
 }
@@ -426,9 +426,9 @@ func IsBundleSource(arg string) bool {
 
 // findBundleSkill finds bundleSkill among skills by its path, or else by its
 // name if exactly one skill has it.
-func findBundleSkill(skills []skill.Skill, bundleSkill config.BundleSkill) (skill.Skill, error) {
+func findBundleSkill(loaded LoadedSource, bundleSkill config.BundleSkill) (skill.Skill, error) {
 	var named []skill.Skill
-	for _, candidate := range skills {
+	for _, candidate := range loaded.Skills {
 		if candidate.Path == bundleSkill.Path {
 			return candidate, nil
 		}
@@ -438,6 +438,9 @@ func findBundleSkill(skills []skill.Skill, bundleSkill config.BundleSkill) (skil
 	}
 	if len(named) == 1 {
 		return named[0], nil
+	}
+	if err := loaded.invalidError(bundleSkill.Path, bundleSkill.Name); err != nil {
+		return skill.Skill{}, err
 	}
 	return skill.Skill{}, fmt.Errorf("skill %s not found in %s", bundleSkill.Name, source.DisplayName(bundleSkill.URL))
 }

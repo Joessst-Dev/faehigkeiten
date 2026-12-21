@@ -294,6 +294,19 @@ var _ = Describe("Check and Apply", func() {
 		Expect(status.Err).To(HaveOccurred())
 	})
 
+	It("reports a skill whose SKILL.md upstream cannot be parsed", func() {
+		// given
+		Expect(testutil.Commit(repo, origin, map[string]string{"skills/ver/SKILL.md": "---\nname: [unclosed\n---\n"}, "break")).To(Succeed())
+
+		// when
+		status := checkSkill("ver")
+
+		// then
+		Expect(status.Err).To(MatchError(ContainSubstring("skills/ver/SKILL.md in ")))
+		Expect(status.Err).To(MatchError(ContainSubstring("has invalid frontmatter: yaml: line 1: did not find expected ',' or ']'")))
+		Expect(status.Err.Error()).NotTo(ContainSubstring("no longer found"))
+	})
+
 	Context("with a pinned skill and a newer version upstream", func() {
 		BeforeEach(func() {
 			editEntry("ver", pin)

@@ -15,6 +15,7 @@ import (
 	"github.com/Joessst-Dev/faehigkeiten/internal/install"
 	"github.com/Joessst-Dev/faehigkeiten/internal/registry"
 	"github.com/Joessst-Dev/faehigkeiten/internal/skill"
+	"github.com/Joessst-Dev/faehigkeiten/internal/source"
 	"github.com/Joessst-Dev/faehigkeiten/internal/testutil"
 )
 
@@ -138,6 +139,49 @@ var _ = Describe("Select", func() {
 
 		// then
 		Expect(err).To(MatchError(ContainSubstring("xlsx")))
+	})
+})
+
+var _ = Describe("LoadedSource.Select", func() {
+	loaded := app.LoadedSource{
+		Checkout: &source.Checkout{URL: "https://github.com/onsi/ginkgo"},
+		Skills:   []skill.Skill{{Name: "pdf", Path: "skills/pdf"}},
+		Invalid: []skill.Invalid{{Path: "plugins/ginkgo/skills/setup",
+			Err: &skill.FrontmatterError{Reason: "yaml: line 1: did not find expected ',' or ']'"}}},
+	}
+	const reported = "plugins/ginkgo/skills/setup/SKILL.md in onsi/ginkgo has invalid frontmatter: yaml: line 1: did not find expected ',' or ']'"
+
+	It("reports a skill that cannot be parsed by its directory name", func() {
+		// when
+		_, err := loaded.Select([]string{"Setup"})
+
+		// then
+		Expect(err).To(MatchError(reported))
+	})
+
+	It("reports a skill that cannot be parsed by its path", func() {
+		// when
+		_, err := loaded.Select([]string{"plugins/ginkgo/skills/setup/"})
+
+		// then
+		Expect(err).To(MatchError(reported))
+	})
+
+	It("selects the skills it could parse", func() {
+		// when
+		selected, err := loaded.Select([]string{"pdf"})
+
+		// then
+		Expect(err).NotTo(HaveOccurred())
+		Expect(selected).To(HaveExactElements(HaveField("Path", "skills/pdf")))
+	})
+
+	It("still reports unknown skills as not found", func() {
+		// when
+		_, err := loaded.Select([]string{"xlsx"})
+
+		// then
+		Expect(err).To(MatchError(`skill "xlsx" not found in source`))
 	})
 })
 
